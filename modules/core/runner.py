@@ -32,8 +32,10 @@ class PipelineRunResult:
 def run_existing_project(
     config_path: Path,
     limit: int | None = None,
-    annotation_tool: str = "prokka",
+    annotation_tool: str = "bakta",
     cpus: int = 1,
+    annotation_conda_env: str | None = None,
+    annotation_database: Path | None = None,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -231,6 +233,8 @@ def run_existing_project(
             output_root=annotation_root,
             cpus=cpus,
             organism=context.organism,
+            conda_env=annotation_conda_env,
+            database=annotation_database,
         )
     )
 

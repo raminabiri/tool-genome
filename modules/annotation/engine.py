@@ -19,6 +19,8 @@ class AnnotationEngineConfig:
     cpus: int = 1
     organism: str | None = None
     prefix: str = "genome"
+    conda_env: str | None = None
+    database: Path | None = None
 
     def __post_init__(self) -> None:
         if self.cpus < 1:
@@ -78,16 +80,24 @@ class AnnotationEngine:
             ]
             if self.config.organism:
                 command.extend(["--genus", self.config.organism])
-            return tuple(command)
-
-        if self.profile.name == "bakta":
+        elif self.profile.name == "bakta":
             command = [
                 self.profile.executable,
                 "--output", str(output_dir),
                 "--prefix", f"{self.config.prefix}_{genome_id}",
                 "--threads", str(self.config.cpus),
-                str(fasta),
             ]
-            return tuple(command)
+            if self.config.database:
+                command.extend(["--db", str(self.config.database)])
+            if self.config.organism:
+                command.extend(["--genus", self.config.organism])
+            command.append(str(fasta))
+        else:
+            raise ValueError(f"No command builder registered for {self.profile.name}")
 
-        raise ValueError(f"No command builder registered for {self.profile.name}")
+        if self.config.conda_env:
+            command = [
+                "conda", "run", "-n", self.config.conda_env, "--no-capture-output",
+                *command,
+            ]
+        return tuple(command)
