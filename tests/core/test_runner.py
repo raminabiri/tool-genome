@@ -82,6 +82,14 @@ def test_runner_executes_annotation_and_writes_manifest(tmp_path: Path, monkeypa
     config = _write_minimal_project(project)
 
     def fake_execute_plan(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        gff = plan.output_dir / "genome.gff3"
+        gff.write_text(
+            "##gff-version 3\n"
+            "contig1\tprodigal\tCDS\t1\t99\t.\t+\t0\tID=g1;locus_tag=g1;gene=nusB;product=NusB protein\n"
+            "##FASTA\n>contig1\nACGT\n",
+            encoding="utf-8",
+        )
         return AnnotationRunResult(
             genome_id=plan.genome_id,
             executed=True,
@@ -98,6 +106,7 @@ def test_runner_executes_annotation_and_writes_manifest(tmp_path: Path, monkeypa
     assert result.annotation_failed == 0
     assert result.annotation_qc_pass == 1
     assert result.annotation_qc_fail == 0
+    assert result.gene_catalog_entries == 1
 
     manifest_files = list((project / "output" / "annotation").rglob("manifest.json"))
     assert len(manifest_files) == 1
@@ -111,6 +120,13 @@ def test_runner_executes_annotation_and_writes_manifest(tmp_path: Path, monkeypa
     assert summary.exists()
     summary_lines = summary.read_text(encoding="utf-8").splitlines()
     assert summary_lines[0].split("\t")[:2] == ["genome_id", "tool"]
+
+    catalog = project / "output" / "annotation" / "gene_catalog.tsv"
+    assert catalog.exists()
+    catalog_lines = catalog.read_text(encoding="utf-8").splitlines()
+    assert catalog_lines[0].split("\t")[:3] == ["genome_id", "contig", "feature_type"]
+    assert len(catalog_lines) == 2  # header + 1 CDS
+    assert "nusB" in catalog_lines[1]
 
 
 def test_runner_counts_failed_annotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

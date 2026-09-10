@@ -27,6 +27,7 @@ from modules.annotation.annotation_qc import (
     AnnotationQCCriteria,
     assess_annotation_quality,
 )
+from modules.annotation.gene_catalog import build_gene_catalog, write_gene_catalog
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class PipelineRunResult:
     annotation_failed: int = 0
     annotation_qc_pass: int = 0
     annotation_qc_fail: int = 0
+    gene_catalog_entries: int = 0
     provenance: int = 0
 
 
@@ -55,6 +57,7 @@ def run_existing_project(
     annotation_database: Path | None = None,
     execute_annotation: bool = False,
     annotation_qc_criteria: AnnotationQCCriteria | None = None,
+    gene_catalog_feature_types: tuple[str, ...] = ("CDS",),
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -310,6 +313,7 @@ def run_existing_project(
     annotation_failed = 0
     annotation_qc_pass = 0
     annotation_qc_fail = 0
+    gene_catalog_entries = 0
     summary_rows = []
 
     if execute_annotation:
@@ -369,6 +373,17 @@ def run_existing_project(
             annotation_root / "annotation_summary.tsv",
         )
 
+        gene_catalog = build_gene_catalog(
+            tuple(summary_rows),
+            gene_catalog_feature_types,
+        )
+        gene_catalog_entries = len(gene_catalog)
+
+        write_gene_catalog(
+            gene_catalog,
+            annotation_root / "gene_catalog.tsv",
+        )
+
     # -------------------------------------------------
     # 14. Final result
     # -------------------------------------------------
@@ -386,6 +401,7 @@ def run_existing_project(
         annotation_failed=annotation_failed,
         annotation_qc_pass=annotation_qc_pass,
         annotation_qc_fail=annotation_qc_fail,
+        gene_catalog_entries=gene_catalog_entries,
         provenance=provenance_count,
     )
 
