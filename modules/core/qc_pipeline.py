@@ -110,11 +110,10 @@ class QCPipeline:
         record = create_provenance_record(
             genome_id=result.genome_id,
             input_file=Path(result.metadata["input_path"]),
-            stage="phase_2.8_standardization",
+            stage="phase_2.6_qc",
             checksum=result.checksum_sha256,
             tool="Genomepipe",
             tool_version=self.VERSION,
-            parameters={"steps": list(result.steps)},
         )
         return write_provenance(record, output_dir / f"{result.genome_id}.provenance.json")
 

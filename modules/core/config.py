@@ -57,8 +57,14 @@ def build_context(config_path: Path) -> ProjectContext:
     paths = config.get("paths") or {}
     project_root = config_path.parents[1]
 
-    input_root = Path(paths.get("input", project_root / "input"))
-    output_root = Path(paths.get("output", project_root / "output"))
+    input_root = Path(paths.get("input", "input"))
+    output_root = Path(paths.get("output", "output"))
+
+    if not input_root.is_absolute():
+        input_root = project_root / input_root
+
+    if not output_root.is_absolute():
+        output_root = project_root / output_root
 
     return ProjectContext(
         project_name=project.get("name") or project_root.name,

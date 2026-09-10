@@ -5,6 +5,49 @@ from .deduplicate import GenomeDeduplicator
 from pathlib import Path
 
 
+def build_plans(
+    organism,
+    genome_dir,
+    sources,
+    assembly_choice="6",
+):
+    from .config import ASSEMBLY_CHOICES
+
+    if assembly_choice not in ASSEMBLY_CHOICES:
+        raise ValueError(
+            f"Invalid assembly choice: {assembly_choice}"
+        )
+
+    assembly_levels = list(
+        ASSEMBLY_CHOICES[assembly_choice]
+    )
+
+    plans = []
+
+    for source in sources:
+        source = source.lower()
+
+        plan = {
+            "organism": organism,
+            "genome_dir": str(genome_dir),
+            "source": source,
+            "assembly_levels": assembly_levels,
+            "execute": False,
+        }
+
+        if source == "sra":
+            plan["data_type"] = "raw_reads"
+        elif source == "uniprot":
+            plan["data_type"] = "protein_sequences"
+        else:
+            plan["data_type"] = "genome_assemblies"
+
+        plans.append(plan)
+
+    return plans
+
+
+
 def run(project_path):
 
     print(">>> DOWNLOAD RUN STARTED <<<")

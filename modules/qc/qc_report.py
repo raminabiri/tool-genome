@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
 import csv
-
 from .input_manager import GenomeInput
 from .integrity import validate_fasta_integrity
 from .sequence_stats import calculate_sequence_stats
@@ -16,6 +15,7 @@ class GenomeQCRecord:
     total_bases: int
     n50: int
     gc_percent: float
+    invalid_bases: int
     errors: tuple[str, ...]
 
 
@@ -31,6 +31,7 @@ def qc_genome(genome: GenomeInput) -> GenomeQCRecord:
         total_bases=stats.total_bases,
         n50=stats.n50,
         gc_percent=stats.gc_percent,
+        invalid_bases=integrity.invalid_bases,
         errors=integrity.errors,
     )
 
