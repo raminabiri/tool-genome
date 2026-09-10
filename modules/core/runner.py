@@ -14,6 +14,11 @@ from modules.annotation.engine import (
     AnnotationEngine,
     AnnotationEngineConfig,
 )
+from modules.annotation.executor import execute_plan
+from modules.annotation.manifest import (
+    create_annotation_manifest,
+    save_annotation_manifest,
+)
 
 
 @dataclass(frozen=True)
@@ -26,6 +31,8 @@ class PipelineRunResult:
     filtered_pass: int = 0
     standardized: int = 0
     annotation_plans: int = 0
+    annotation_success: int = 0
+    annotation_failed: int = 0
     provenance: int = 0
 
 
@@ -36,6 +43,7 @@ def run_existing_project(
     cpus: int = 1,
     annotation_conda_env: str | None = None,
     annotation_database: Path | None = None,
+    execute_annotation: bool = False,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -218,9 +226,9 @@ def run_existing_project(
     # -------------------------------------------------
     # 11. Annotation planning
     #
-    # IMPORTANT:
-    # No Prokka/Bakta execution occurs here.
-    # Only deterministic command plans are generated.
+    # Deterministic command plans are always generated here.
+    # Actually invoking the annotation tool only happens below,
+    # and only when execute_annotation=True.
     # -------------------------------------------------
 
     annotation_root = (
@@ -281,7 +289,56 @@ def run_existing_project(
         )
 
     # -------------------------------------------------
-    # 13. Final result
+    # 13. Annotation execution (opt-in)
+    #
+    # Actually invokes the annotation tool for each plan and records
+    # a manifest + validation result next to its own output files.
+    # -------------------------------------------------
+
+    annotation_success = 0
+    annotation_failed = 0
+
+    if execute_annotation:
+        for plan in annotation_plans:
+            run_result = execute_plan(plan)
+
+            if run_result.executed and run_result.returncode == 0 and (
+                run_result.validation is not None and run_result.validation.valid
+            ):
+                annotation_success += 1
+            else:
+                annotation_failed += 1
+
+            manifest = create_annotation_manifest(
+                genome_id=plan.genome_id,
+                input_file=plan.fasta,
+                tool=plan.tool.name,
+                tool_version="",
+                parameters={
+                    "command": list(plan.command),
+                    "executed": run_result.executed,
+                    "returncode": run_result.returncode,
+                    "validation_valid": (
+                        run_result.validation.valid
+                        if run_result.validation is not None
+                        else None
+                    ),
+                    "missing_files": (
+                        list(run_result.validation.missing_files)
+                        if run_result.validation is not None
+                        else []
+                    ),
+                    "stderr_tail": run_result.stderr,
+                },
+            )
+
+            save_annotation_manifest(
+                manifest,
+                plan.output_dir / "manifest.json",
+            )
+
+    # -------------------------------------------------
+    # 14. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -293,6 +350,8 @@ def run_existing_project(
         filtered_pass=len(accepted),
         standardized=standardized_count,
         annotation_plans=len(annotation_plans),
+        annotation_success=annotation_success,
+        annotation_failed=annotation_failed,
         provenance=provenance_count,
     )
 
