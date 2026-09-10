@@ -23,6 +23,10 @@ from modules.annotation.output_summary import (
     build_summary_row,
     write_annotation_summary,
 )
+from modules.annotation.annotation_qc import (
+    AnnotationQCCriteria,
+    assess_annotation_quality,
+)
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,8 @@ class PipelineRunResult:
     annotation_plans: int = 0
     annotation_success: int = 0
     annotation_failed: int = 0
+    annotation_qc_pass: int = 0
+    annotation_qc_fail: int = 0
     provenance: int = 0
 
 
@@ -48,6 +54,7 @@ def run_existing_project(
     annotation_conda_env: str | None = None,
     annotation_database: Path | None = None,
     execute_annotation: bool = False,
+    annotation_qc_criteria: AnnotationQCCriteria | None = None,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -301,12 +308,17 @@ def run_existing_project(
 
     annotation_success = 0
     annotation_failed = 0
+    annotation_qc_pass = 0
+    annotation_qc_fail = 0
     summary_rows = []
 
     if execute_annotation:
+        qc_criteria = annotation_qc_criteria or AnnotationQCCriteria()
+
         for plan in annotation_plans:
             run_result = execute_plan(plan)
-            summary_rows.append(build_summary_row(plan, run_result))
+            summary_row = build_summary_row(plan, run_result)
+            summary_rows.append(summary_row)
 
             if run_result.executed and run_result.returncode == 0 and (
                 run_result.validation is not None and run_result.validation.valid
@@ -314,6 +326,13 @@ def run_existing_project(
                 annotation_success += 1
             else:
                 annotation_failed += 1
+
+            qc_result = assess_annotation_quality(summary_row, qc_criteria)
+
+            if qc_result.passed:
+                annotation_qc_pass += 1
+            else:
+                annotation_qc_fail += 1
 
             manifest = create_annotation_manifest(
                 genome_id=plan.genome_id,
@@ -335,6 +354,8 @@ def run_existing_project(
                         else []
                     ),
                     "stderr_tail": run_result.stderr,
+                    "annotation_qc_passed": qc_result.passed,
+                    "annotation_qc_reasons": list(qc_result.reasons),
                 },
             )
 
@@ -363,6 +384,8 @@ def run_existing_project(
         annotation_plans=len(annotation_plans),
         annotation_success=annotation_success,
         annotation_failed=annotation_failed,
+        annotation_qc_pass=annotation_qc_pass,
+        annotation_qc_fail=annotation_qc_fail,
         provenance=provenance_count,
     )
 

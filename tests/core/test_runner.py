@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import modules.core.runner as runner_module
+from modules.annotation.annotation_qc import AnnotationQCCriteria
 from modules.annotation.executor import AnnotationRunResult
 from modules.annotation.output_validator import AnnotationValidationResult
 from modules.core.runner import run_existing_project
@@ -95,6 +96,8 @@ def test_runner_executes_annotation_and_writes_manifest(tmp_path: Path, monkeypa
 
     assert result.annotation_success == 1
     assert result.annotation_failed == 0
+    assert result.annotation_qc_pass == 1
+    assert result.annotation_qc_fail == 0
 
     manifest_files = list((project / "output" / "annotation").rglob("manifest.json"))
     assert len(manifest_files) == 1
@@ -102,6 +105,7 @@ def test_runner_executes_annotation_and_writes_manifest(tmp_path: Path, monkeypa
     assert manifest["tool"] == "bakta"
     assert manifest["parameters"]["executed"] is True
     assert manifest["parameters"]["validation_valid"] is True
+    assert manifest["parameters"]["annotation_qc_passed"] is True
 
     summary = project / "output" / "annotation" / "annotation_summary.tsv"
     assert summary.exists()
@@ -128,3 +132,32 @@ def test_runner_counts_failed_annotation(tmp_path: Path, monkeypatch: pytest.Mon
 
     assert result.annotation_success == 0
     assert result.annotation_failed == 1
+    assert result.annotation_qc_pass == 0
+    assert result.annotation_qc_fail == 1
+
+
+def test_runner_applies_strict_annotation_qc_criteria(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_plan(plan, timeout=None):
+        return AnnotationRunResult(
+            genome_id=plan.genome_id,
+            executed=True,
+            returncode=0,
+            stderr="",
+            validation=AnnotationValidationResult(plan.genome_id, valid=True, missing_files=()),
+        )
+
+    monkeypatch.setattr(runner_module, "execute_plan", fake_execute_plan)
+
+    result = run_existing_project(
+        config,
+        annotation_tool="bakta",
+        execute_annotation=True,
+        annotation_qc_criteria=AnnotationQCCriteria(min_cds=100),
+    )
+
+    # the fake plan's output dir has no GFF, so feature_counts is empty -> CDS = 0
+    assert result.annotation_qc_pass == 0
+    assert result.annotation_qc_fail == 1

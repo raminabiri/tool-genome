@@ -48,6 +48,19 @@ def count_fasta_records(fasta_path: Path | None) -> int:
         return sum(1 for line in handle if line.startswith(">"))
 
 
+def genome_length_from_fasta(fasta_path: Path | None) -> int | None:
+    """Total sequence length (bp) across all records, or None if unavailable."""
+    if fasta_path is None or not fasta_path.is_file():
+        return None
+    total = 0
+    with fasta_path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            if line.startswith(">"):
+                continue
+            total += len(line.strip())
+    return total
+
+
 @dataclass(frozen=True)
 class AnnotationSummaryRow:
     genome_id: str
