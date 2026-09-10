@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import modules.core.runner as runner_module
+from modules.amr.screen import AMRScreenResult
 from modules.annotation.annotation_qc import AnnotationQCCriteria
 from modules.annotation.executor import AnnotationRunResult
 from modules.annotation.output_validator import AnnotationValidationResult
@@ -183,3 +184,66 @@ def test_runner_applies_strict_annotation_qc_criteria(tmp_path: Path, monkeypatc
     # the fake plan's output dir has no GFF, so feature_counts is empty -> CDS = 0
     assert result.annotation_qc_pass == 0
     assert result.annotation_qc_fail == 1
+
+
+def test_runner_executes_amr_screen_and_writes_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    amr_tsv_header = (
+        "Protein id\tContig id\tStart\tStop\tStrand\tElement symbol\tElement name\t"
+        "Scope\tType\tSubtype\tClass\tSubclass\tMethod\tTarget length\t"
+        "Reference sequence length\t% Coverage of reference\t% Identity to reference\t"
+        "Alignment length\tClosest reference accession\tClosest reference name\n"
+    )
+    amr_tsv_row = (
+        "prot1\tcontig1\t1\t100\t+\tblaX\tblaX protein\tcore\tAMR\tAMR\t"
+        "BETA-LACTAM\tBETA-LACTAM\tBLASTX\t100\t100\t100.0\t99.0\t100\tACC1\tref\n"
+    )
+
+    def fake_execute_amr_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text(amr_tsv_header + amr_tsv_row, encoding="utf-8")
+        return AMRScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_amr_screen", fake_execute_amr_screen)
+
+    result = run_existing_project(config, execute_amr=True)
+
+    assert result.amr_screened == 1
+    assert result.amr_genes_found == 1
+
+    amr_dir = project / "output" / "amr"
+    assert (amr_dir / "amr_hits.tsv").exists()
+    matrix_lines = (amr_dir / "amr_genotype_matrix.tsv").read_text(encoding="utf-8").splitlines()
+    assert "blaX" in matrix_lines[0]
+    report_lines = (amr_dir / "amr_report.tsv").read_text(encoding="utf-8").splitlines()
+    assert "BETA-LACTAM" in report_lines[1]
+
+
+def test_runner_writes_amr_association_when_phenotypes_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_amr_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text("Protein id\tElement symbol\n", encoding="utf-8")
+        return AMRScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_amr_screen", fake_execute_amr_screen)
+
+    # standardized genome id for g1.fasta is derived by the standardization
+    # step; discover it from the standardized output rather than assuming it.
+    result = run_existing_project(config, execute_amr=False)
+    standardized = list((project / "output" / "standardized").glob("*.fna"))
+    genome_id = standardized[0].stem
+
+    result = run_existing_project(
+        config,
+        execute_amr=True,
+        amr_phenotypes={genome_id: True},
+    )
+
+    assert result.amr_screened == 1
+    association_file = project / "output" / "amr" / "amr_phenotype_association.tsv"
+    assert association_file.exists()

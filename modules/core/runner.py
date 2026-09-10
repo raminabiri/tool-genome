@@ -36,6 +36,16 @@ from modules.annotation.functional_category import (
     build_functional_category_summaries,
     write_functional_category_summary,
 )
+from modules.amr.screen import AMRScreenConfig, execute_amr_screen, plan_amr_screen
+from modules.amr.hits import (
+    build_amr_genotype_matrix,
+    build_amr_report,
+    parse_amrfinder_tsv,
+    write_amr_genotype_matrix,
+    write_amr_hits,
+    write_amr_report,
+)
+from modules.amr.association import assess_amr_phenotype_association, write_amr_association
 
 
 @dataclass(frozen=True)
@@ -55,6 +65,8 @@ class PipelineRunResult:
     gene_catalog_entries: int = 0
     functional_annotation_entries: int = 0
     functional_category_genomes: int = 0
+    amr_screened: int = 0
+    amr_genes_found: int = 0
     provenance: int = 0
 
 
@@ -68,6 +80,11 @@ def run_existing_project(
     execute_annotation: bool = False,
     annotation_qc_criteria: AnnotationQCCriteria | None = None,
     gene_catalog_feature_types: tuple[str, ...] = ("CDS",),
+    execute_amr: bool = False,
+    amr_conda_env: str | None = None,
+    amr_organism: str | None = None,
+    amr_database: Path | None = None,
+    amr_phenotypes: dict[str, bool] | None = None,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -418,7 +435,56 @@ def run_existing_project(
         )
 
     # -------------------------------------------------
-    # 14. Final result
+    # 14. AMR screening (opt-in)
+    #
+    # Runs directly against the standardized genome FASTA -- AMRFinderPlus
+    # does its own gene-calling, so this does not depend on annotation
+    # having run.
+    # -------------------------------------------------
+
+    amr_screened = 0
+    amr_genes_found = 0
+
+    if execute_amr:
+        amr_root = output_root / "amr"
+        amr_screen_config = AMRScreenConfig(
+            output_root=amr_root,
+            conda_env=amr_conda_env,
+            organism=amr_organism,
+            database=amr_database,
+            threads=cpus,
+        )
+
+        amr_genome_ids = tuple(result.genome_id for result in accepted)
+        all_hits = []
+
+        for result in accepted:
+            fasta = standardized_root / f"{result.genome_id}.fna"
+            plan = plan_amr_screen(result.genome_id, fasta, amr_screen_config)
+            amr_run_result = execute_amr_screen(plan)
+            amr_screened += 1
+
+            tsv_path = plan.output_file if amr_run_result.returncode == 0 else None
+            hits = parse_amrfinder_tsv(result.genome_id, tsv_path)
+            amr_genes_found += len(hits)
+            all_hits.extend(hits)
+
+        all_hits = tuple(all_hits)
+
+        write_amr_hits(all_hits, amr_root / "amr_hits.tsv")
+
+        amr_matrix = build_amr_genotype_matrix(all_hits)
+        write_amr_genotype_matrix(amr_matrix, amr_genome_ids, amr_root / "amr_genotype_matrix.tsv")
+
+        amr_genome_report = build_amr_report(all_hits, amr_genome_ids)
+        write_amr_report(amr_genome_report, amr_root / "amr_report.tsv")
+
+        if amr_phenotypes:
+            amr_association = assess_amr_phenotype_association(amr_matrix, amr_phenotypes)
+            write_amr_association(amr_association, amr_root / "amr_phenotype_association.tsv")
+
+    # -------------------------------------------------
+    # 15. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -437,6 +503,8 @@ def run_existing_project(
         gene_catalog_entries=gene_catalog_entries,
         functional_annotation_entries=functional_annotation_entries,
         functional_category_genomes=functional_category_genomes,
+        amr_screened=amr_screened,
+        amr_genes_found=amr_genes_found,
         provenance=provenance_count,
     )
 
