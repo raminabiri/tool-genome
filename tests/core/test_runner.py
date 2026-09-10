@@ -128,6 +128,12 @@ def test_runner_executes_annotation_and_writes_manifest(tmp_path: Path, monkeypa
     assert len(catalog_lines) == 2  # header + 1 CDS
     assert "nusB" in catalog_lines[1]
 
+    assert result.functional_annotation_entries == 1
+    functional = project / "output" / "annotation" / "functional_annotation.tsv"
+    assert functional.exists()
+    functional_lines = functional.read_text(encoding="utf-8").splitlines()
+    assert functional_lines[0].split("\t") == ["genome_id", "locus_tag", "gene", "product", "cog", "go", "kegg"]
+
 
 def test_runner_counts_failed_annotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     project = tmp_path / "demo"

@@ -28,6 +28,10 @@ from modules.annotation.annotation_qc import (
     assess_annotation_quality,
 )
 from modules.annotation.gene_catalog import build_gene_catalog, write_gene_catalog
+from modules.annotation.functional_annotation import (
+    build_functional_annotations,
+    write_functional_annotations,
+)
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,7 @@ class PipelineRunResult:
     annotation_qc_pass: int = 0
     annotation_qc_fail: int = 0
     gene_catalog_entries: int = 0
+    functional_annotation_entries: int = 0
     provenance: int = 0
 
 
@@ -314,6 +319,7 @@ def run_existing_project(
     annotation_qc_pass = 0
     annotation_qc_fail = 0
     gene_catalog_entries = 0
+    functional_annotation_entries = 0
     summary_rows = []
 
     if execute_annotation:
@@ -384,6 +390,17 @@ def run_existing_project(
             annotation_root / "gene_catalog.tsv",
         )
 
+        functional_annotations = build_functional_annotations(
+            tuple(summary_rows),
+            gene_catalog_feature_types,
+        )
+        functional_annotation_entries = len(functional_annotations)
+
+        write_functional_annotations(
+            functional_annotations,
+            annotation_root / "functional_annotation.tsv",
+        )
+
     # -------------------------------------------------
     # 14. Final result
     # -------------------------------------------------
@@ -402,6 +419,7 @@ def run_existing_project(
         annotation_qc_pass=annotation_qc_pass,
         annotation_qc_fail=annotation_qc_fail,
         gene_catalog_entries=gene_catalog_entries,
+        functional_annotation_entries=functional_annotation_entries,
         provenance=provenance_count,
     )
 

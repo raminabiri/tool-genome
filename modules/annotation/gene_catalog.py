@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote
 
+from .gff_features import iter_gff_features
 from .output_summary import AnnotationSummaryRow
 
 
@@ -27,51 +27,26 @@ class GeneCatalogEntry:
     product: str
 
 
-def _parse_attributes(raw: str) -> dict[str, str]:
-    attributes: dict[str, str] = {}
-    for pair in raw.split(";"):
-        if "=" not in pair:
-            continue
-        key, _, value = pair.partition("=")
-        attributes[key.strip()] = unquote(value.strip())
-    return attributes
-
-
 def parse_gff_genes(
     genome_id: str,
     gff_path: Path | None,
     feature_types: tuple[str, ...] = ("CDS",),
 ) -> tuple[GeneCatalogEntry, ...]:
-    if gff_path is None or not gff_path.is_file():
-        return ()
-
     entries: list[GeneCatalogEntry] = []
-    with gff_path.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            if line.startswith("##FASTA"):
-                break
-            if line.startswith("#"):
-                continue
-            fields = line.rstrip("\n").split("\t")
-            if len(fields) < 9:
-                continue
-            contig, _source, feature_type, start, end, _score, strand, _frame, raw_attrs = fields
-            if feature_type not in feature_types:
-                continue
-            attrs = _parse_attributes(raw_attrs)
-            entries.append(
-                GeneCatalogEntry(
-                    genome_id=genome_id,
-                    contig=contig,
-                    feature_type=feature_type,
-                    start=int(start),
-                    end=int(end),
-                    strand=strand,
-                    locus_tag=attrs.get("locus_tag", attrs.get("ID", "")),
-                    gene=attrs.get("gene", ""),
-                    product=attrs.get("product", ""),
-                )
+    for contig, feature_type, start, end, strand, attrs in iter_gff_features(gff_path, feature_types):
+        entries.append(
+            GeneCatalogEntry(
+                genome_id=genome_id,
+                contig=contig,
+                feature_type=feature_type,
+                start=start,
+                end=end,
+                strand=strand,
+                locus_tag=attrs.get("locus_tag", attrs.get("ID", "")),
+                gene=attrs.get("gene", ""),
+                product=attrs.get("product", ""),
             )
+        )
     return tuple(entries)
 
 
