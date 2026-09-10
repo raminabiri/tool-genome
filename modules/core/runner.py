@@ -19,6 +19,10 @@ from modules.annotation.manifest import (
     create_annotation_manifest,
     save_annotation_manifest,
 )
+from modules.annotation.output_summary import (
+    build_summary_row,
+    write_annotation_summary,
+)
 
 
 @dataclass(frozen=True)
@@ -297,10 +301,12 @@ def run_existing_project(
 
     annotation_success = 0
     annotation_failed = 0
+    summary_rows = []
 
     if execute_annotation:
         for plan in annotation_plans:
             run_result = execute_plan(plan)
+            summary_rows.append(build_summary_row(plan, run_result))
 
             if run_result.executed and run_result.returncode == 0 and (
                 run_result.validation is not None and run_result.validation.valid
@@ -336,6 +342,11 @@ def run_existing_project(
                 manifest,
                 plan.output_dir / "manifest.json",
             )
+
+        write_annotation_summary(
+            tuple(summary_rows),
+            annotation_root / "annotation_summary.tsv",
+        )
 
     # -------------------------------------------------
     # 14. Final result

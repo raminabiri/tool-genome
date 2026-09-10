@@ -103,6 +103,11 @@ def test_runner_executes_annotation_and_writes_manifest(tmp_path: Path, monkeypa
     assert manifest["parameters"]["executed"] is True
     assert manifest["parameters"]["validation_valid"] is True
 
+    summary = project / "output" / "annotation" / "annotation_summary.tsv"
+    assert summary.exists()
+    summary_lines = summary.read_text(encoding="utf-8").splitlines()
+    assert summary_lines[0].split("\t")[:2] == ["genome_id", "tool"]
+
 
 def test_runner_counts_failed_annotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     project = tmp_path / "demo"

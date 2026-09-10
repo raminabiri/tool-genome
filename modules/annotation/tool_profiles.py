@@ -13,6 +13,10 @@ class AnnotationToolProfile:
     supported_outputs: tuple[str, ...]
     # Minimal subset of supported_outputs whose absence means the run failed.
     core_outputs: tuple[str, ...]
+    # Generic category -> this tool's actual file extension, so callers can
+    # ask for "the gff" or "the protein fasta" without knowing per-tool
+    # naming (e.g. bakta's gff3/gbff vs prokka's gff/gbk).
+    output_aliases: dict[str, str]
     supports_cpus: bool = True
 
 
@@ -22,12 +26,14 @@ TOOL_PROFILES = {
         executable="prokka",
         supported_outputs=("gff", "gbk", "faa", "fna", "tsv"),
         core_outputs=("gff", "gbk", "faa", "fna"),
+        output_aliases={"gff": "gff", "genbank": "gbk", "protein": "faa", "nucleotide": "fna"},
     ),
     "bakta": AnnotationToolProfile(
         name="bakta",
         executable="bakta",
         supported_outputs=("gff3", "gbff", "faa", "ffn", "fna", "tsv"),
         core_outputs=("gff3", "gbff", "faa", "fna"),
+        output_aliases={"gff": "gff3", "genbank": "gbff", "protein": "faa", "nucleotide": "fna"},
     ),
 }
 
