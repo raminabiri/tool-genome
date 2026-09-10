@@ -41,7 +41,9 @@ def execute_plan(plan: AnnotationJobPlan, timeout: int | None = None) -> Annotat
         text=True,
         timeout=timeout,
     )
-    validation = validate_annotation_output(plan.genome_id, plan.output_dir)
+    validation = validate_annotation_output(
+        plan.genome_id, plan.output_dir, plan.tool.core_outputs
+    )
     return AnnotationRunResult(
         genome_id=plan.genome_id,
         executed=True,

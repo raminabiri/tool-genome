@@ -11,6 +11,8 @@ class AnnotationToolProfile:
     name: str
     executable: str
     supported_outputs: tuple[str, ...]
+    # Minimal subset of supported_outputs whose absence means the run failed.
+    core_outputs: tuple[str, ...]
     supports_cpus: bool = True
 
 
@@ -19,11 +21,13 @@ TOOL_PROFILES = {
         name="prokka",
         executable="prokka",
         supported_outputs=("gff", "gbk", "faa", "fna", "tsv"),
+        core_outputs=("gff", "gbk", "faa", "fna"),
     ),
     "bakta": AnnotationToolProfile(
         name="bakta",
         executable="bakta",
-        supported_outputs=("gff", "gbff", "faa", "ffn", "tsv"),
+        supported_outputs=("gff3", "gbff", "faa", "ffn", "fna", "tsv"),
+        core_outputs=("gff3", "gbff", "faa", "fna"),
     ),
 }
 
