@@ -113,6 +113,44 @@ def ask_existing_input_root(default: Path, input_fn: InputFn = input) -> Path:
     return Path(raw) if raw else default
 
 
+def read_genome_list(path: Path) -> tuple[str, ...]:
+    """Plain text, one accession/filename per line. Blank lines and
+    "# comment" lines (whole-line or trailing) are ignored -- deliberately
+    not Excel: no extra dependency, and a plain list is easy to version
+    alongside a project or share with a collaborator."""
+    ids = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            ids.append(line)
+    return tuple(ids)
+
+
+def ask_genome_selection(
+    input_fn: InputFn = input,
+    count_prompt: str = "How many genomes? (a positive number, required): ",
+) -> tuple[int | None, tuple[str, ...] | None]:
+    """Returns (count, genome_ids) -- exactly one of the two is set. Lets
+    someone re-run a specific handful of genomes out of a much larger
+    folder (or a much larger available-online count) by accession/filename,
+    instead of only ever being able to say "the first N"."""
+    print("\nHow should genomes be selected?")
+    print("  1. By count (the first N found/available)")
+    print("  2. By a list file (one accession/filename per line)")
+    while True:
+        choice = ask("Choice [1]: ", input_fn) or "1"
+        if choice == "1":
+            return ask_genome_count(input_fn, count_prompt), None
+        if choice == "2":
+            while True:
+                raw = ask("Path to genome list file: ", input_fn)
+                path = Path(raw)
+                if path.is_file():
+                    return None, read_genome_list(path)
+                print(f"File not found: {path}")
+        print("Please enter 1 or 2.")
+
+
 # Menu numbering: 1 = QC (always runs, listed for visibility only -- there
 # is no flag to disable it, every later stage depends on its output), then
 # one number per real togglable stage from PIPELINE_STAGES, then a final
@@ -260,6 +298,7 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
     project_root.mkdir(parents=True, exist_ok=True)
 
     data_mode = ask_data_mode(input_fn)
+    genome_ids: tuple[str, ...] | None = None
 
     if data_mode == "download":
         databases = ask_databases(input_fn)
@@ -274,8 +313,8 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
         # Required, no "all" option -- a real existing-data folder on this
         # machine has 13,207 genomes; defaulting to "process everything
         # found" would silently try to annotate/screen all of them.
-        genome_limit = ask_genome_count(
-            input_fn, prompt="How many of the found genomes should be processed? (a positive number, required): "
+        genome_limit, genome_ids = ask_genome_selection(
+            input_fn, count_prompt="How many of the found genomes should be processed? (a positive number, required): "
         )
 
     output_root = project_root / "output"
@@ -290,7 +329,7 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
         stage_kwargs.setdefault("annotation_database", BAKTA_DB_PATH)
 
     print("\nRunning pipeline...\n")
-    result = run_existing_project(config_path, limit=genome_limit, **stage_kwargs)
+    result = run_existing_project(config_path, limit=genome_limit, genome_ids=genome_ids, **stage_kwargs)
 
     print("\n=== Pipeline finished ===")
     print(result)

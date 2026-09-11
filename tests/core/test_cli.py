@@ -57,6 +57,63 @@ def test_ask_databases_ignores_invalid_tokens():
     assert ask_databases(input_fn) == ("ncbi",)
 
 
+def test_read_genome_list_skips_blanks_and_comments(tmp_path: Path):
+    from modules.core.cli import read_genome_list
+
+    list_file = tmp_path / "genomes.txt"
+    list_file.write_text(
+        "GCA_000011725.1\n"
+        "\n"
+        "# a full-line comment\n"
+        "GCA_000020245.1  # trailing comment\n"
+        "   \n",
+        encoding="utf-8",
+    )
+
+    assert read_genome_list(list_file) == ("GCA_000011725.1", "GCA_000020245.1")
+
+
+def test_ask_genome_selection_by_count():
+    from modules.core.cli import ask_genome_selection
+
+    input_fn = make_input_fn(["1", "3"])
+    count, genome_ids = ask_genome_selection(input_fn)
+    assert count == 3
+    assert genome_ids is None
+
+
+def test_ask_genome_selection_default_choice_is_count():
+    from modules.core.cli import ask_genome_selection
+
+    input_fn = make_input_fn(["", "2"])
+    count, genome_ids = ask_genome_selection(input_fn)
+    assert count == 2
+    assert genome_ids is None
+
+
+def test_ask_genome_selection_by_list_file(tmp_path: Path):
+    from modules.core.cli import ask_genome_selection
+
+    list_file = tmp_path / "genomes.txt"
+    list_file.write_text("GCA_1\nGCA_2\n", encoding="utf-8")
+
+    input_fn = make_input_fn(["2", str(list_file)])
+    count, genome_ids = ask_genome_selection(input_fn)
+    assert count is None
+    assert genome_ids == ("GCA_1", "GCA_2")
+
+
+def test_ask_genome_selection_reprompts_on_missing_file(tmp_path: Path):
+    from modules.core.cli import ask_genome_selection
+
+    list_file = tmp_path / "genomes.txt"
+    list_file.write_text("GCA_1\n", encoding="utf-8")
+
+    input_fn = make_input_fn(["2", str(tmp_path / "missing.txt"), str(list_file)])
+    count, genome_ids = ask_genome_selection(input_fn)
+    assert genome_ids == ("GCA_1",)
+
+
 def test_ask_selected_stages_empty_input_uses_defaults():
     input_fn = make_input_fn([""])
     assert set(ask_selected_stages(input_fn)) == {"annotation", "amr", "virulence"}
@@ -207,6 +264,7 @@ def test_run_wizard_existing_data_reports_found_genome_count(
             "",                       # accept suggested project name (slug)
             "1",                      # existing data
             "",                       # accept default input path
+            "1",                      # select genomes by count
             "1",                      # how many genomes to process
             "0",                      # no analysis stages
         ]
@@ -342,6 +400,7 @@ def test_run_wizard_existing_data_flow(tmp_path: Path, monkeypatch: pytest.Monke
             "demo",                      # project name (overrides the suggested slug)
             "1",                          # existing data
             "",                            # accept default input path
+            "1",                           # select genomes by count
             "2",                           # how many genomes to process
             "",                            # accept default stages
         ]

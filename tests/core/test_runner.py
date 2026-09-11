@@ -59,6 +59,29 @@ def test_runner_processes_limited_existing_genomes(tmp_path: Path):
     assert list((output / "annotation_plans").glob("*.txt"))
 
 
+def test_runner_selects_specific_genome_ids(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = project / "config" / "project.yaml"
+    genomes = project / "input" / "genomes"
+    genomes.mkdir(parents=True)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "project:\n  name: demo\n  organism: Helicobacter pylori\n"
+        "data_mode: existing\npaths:\n  input: input\n  output: output\n",
+        encoding="utf-8",
+    )
+    for name in ("g1.fasta", "g2.fasta", "g3.fasta"):
+        (genomes / name).write_text(f">{name}\nATGCGC\n", encoding="utf-8")
+
+    result = run_existing_project(config, genome_ids=("g2", "does_not_exist"))
+
+    assert result.discovered == 1
+    assert result.valid == 1
+
+    standardized = list((project / "output" / "standardized").glob("*.fna"))
+    assert len(standardized) == 1
+
+
 def test_runner_annotation_plan_targets_configured_tool(tmp_path: Path):
     project = tmp_path / "demo"
     config = project / "config" / "project.yaml"

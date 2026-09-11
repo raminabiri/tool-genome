@@ -39,3 +39,43 @@ class GenomeInputManager:
                 errors.append(f"Duplicate genome ID: {genome.genome_id}")
             seen.add(genome.genome_id)
         return tuple(errors)
+
+
+@dataclass(frozen=True)
+class GenomeSelectionResult:
+    selected: tuple[GenomeInput, ...]
+    missing: tuple[str, ...]
+
+
+def select_genomes_by_ids(
+    genomes: tuple[GenomeInput, ...], requested_ids: tuple[str, ...]
+) -> GenomeSelectionResult:
+    """Pick specific genomes out of a larger discovered set, e.g. to
+    re-run a handful of accessions from a folder of thousands.
+
+    Each requested id is matched, in order, against genome_id first
+    exactly (case-insensitive) then as a prefix (so "GCA_000011725.1"
+    matches a real file named "GCA_000011725.1_ASM1172v1_genomic.fna"
+    without requiring the exact assembly-name suffix). Requested ids
+    that match nothing are reported back rather than silently dropped or
+    failing the whole selection.
+    """
+    by_id = {genome.genome_id.lower(): genome for genome in genomes}
+    selected: list[GenomeInput] = []
+    missing: list[str] = []
+
+    for requested in requested_ids:
+        key = requested.strip().lower()
+        if not key:
+            continue
+        exact = by_id.get(key)
+        if exact is not None:
+            selected.append(exact)
+            continue
+        prefix_matches = [genome for genome in genomes if genome.genome_id.lower().startswith(key)]
+        if prefix_matches:
+            selected.extend(prefix_matches)
+        else:
+            missing.append(requested)
+
+    return GenomeSelectionResult(selected=tuple(selected), missing=tuple(missing))

@@ -8,7 +8,7 @@ from .data_mode import require_existing_input
 from .logging import configure_logging, get_logger
 from .qc_pipeline import QCPipeline
 
-from modules.qc.input_manager import GenomeInputManager
+from modules.qc.input_manager import GenomeInputManager, select_genomes_by_ids
 from modules.qc.qc_report import write_qc_report
 from modules.annotation.engine import (
     AnnotationEngine,
@@ -109,6 +109,7 @@ class PipelineRunResult:
 def run_existing_project(
     config_path: Path,
     limit: int | None = None,
+    genome_ids: tuple[str, ...] | None = None,
     annotation_tool: str = "bakta",
     cpus: int = 1,
     annotation_conda_env: str | None = None,
@@ -158,7 +159,15 @@ def run_existing_project(
 
     genomes = manager.discover()
 
-    if limit is not None:
+    if genome_ids is not None:
+        selection = select_genomes_by_ids(genomes, genome_ids)
+        genomes = selection.selected
+        if selection.missing:
+            logger.warning(
+                "Requested genome id(s) not found: %s",
+                ", ".join(selection.missing),
+            )
+    elif limit is not None:
         genomes = genomes[:limit]
 
     logger.info(
