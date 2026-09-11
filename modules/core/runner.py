@@ -196,6 +196,12 @@ def run_existing_project(
         if result.status == "FAIL"
     )
 
+    logger.info(
+        "QC complete: %d passed, %d failed",
+        len(qc_passed),
+        len(qc_failed),
+    )
+
     # -------------------------------------------------
     # 6. Legacy QC report
     #
@@ -228,6 +234,12 @@ def run_existing_project(
             filter_results,
         )
         if decision.accepted
+    )
+
+    logger.info(
+        "Filtering complete: %d/%d genomes accepted",
+        len(accepted),
+        len(valid_results),
     )
 
     # -------------------------------------------------
@@ -306,6 +318,11 @@ def run_existing_project(
         )
 
         provenance_count += 1
+
+    logger.info(
+        "Standardization complete: %d genome(s) standardized",
+        standardized_count,
+    )
 
     # -------------------------------------------------
     # 11. Annotation planning
@@ -391,8 +408,13 @@ def run_existing_project(
 
     if execute_annotation:
         qc_criteria = annotation_qc_criteria or AnnotationQCCriteria()
+        total_annotation = len(annotation_plans)
 
-        for plan in annotation_plans:
+        for index, plan in enumerate(annotation_plans, 1):
+            logger.info(
+                "Annotation %d/%d: %s (%s) starting...",
+                index, total_annotation, plan.genome_id, annotation_tool,
+            )
             run_result = execute_plan(plan)
             summary_row = build_summary_row(plan, run_result)
             summary_rows.append(summary_row)
@@ -403,6 +425,13 @@ def run_existing_project(
                 annotation_success += 1
             else:
                 annotation_failed += 1
+
+            logger.info(
+                "Annotation %d/%d: %s finished (executed=%s, returncode=%s, valid=%s)",
+                index, total_annotation, plan.genome_id,
+                run_result.executed, run_result.returncode,
+                run_result.validation.valid if run_result.validation is not None else None,
+            )
 
             qc_result = assess_annotation_quality(summary_row, qc_criteria)
 
@@ -503,8 +532,14 @@ def run_existing_project(
 
         amr_genome_ids = tuple(result.genome_id for result in accepted)
         all_hits = []
+        total_amr = len(accepted)
 
-        for result in accepted:
+        for index, result in enumerate(accepted, 1):
+            logger.info(
+                "AMR %d/%d: %s starting (AMRFinderPlus%s)...",
+                index, total_amr, result.genome_id,
+                f" + {', '.join(amr_extra_abricate_databases)}" if amr_extra_abricate_databases else "",
+            )
             fasta = standardized_root / f"{result.genome_id}.fna"
             plan = plan_amr_screen(result.genome_id, fasta, amr_screen_config)
             amr_run_result = execute_amr_screen(plan)
@@ -533,6 +568,11 @@ def run_existing_project(
                 abricate_hits = parse_abricate_tsv(result.genome_id, abricate_tsv, database)
                 amr_extended_hits_found += len(abricate_hits)
                 all_hits.extend(abricate_hits)
+
+            logger.info(
+                "AMR %d/%d: %s finished (%d gene(s) found so far)",
+                index, total_amr, result.genome_id, amr_genes_found + amr_extended_hits_found,
+            )
 
         all_hits = tuple(all_hits)
 
@@ -576,8 +616,13 @@ def run_existing_project(
         virulence_genome_ids = tuple(result.genome_id for result in accepted)
         all_virulence_hits = []
         all_islands = []
+        total_virulence = len(accepted)
 
-        for result in accepted:
+        for index, result in enumerate(accepted, 1):
+            logger.info(
+                "Virulence %d/%d: %s starting (%s)...",
+                index, total_virulence, result.genome_id, virulence_database,
+            )
             fasta = standardized_root / f"{result.genome_id}.fna"
 
             vf_config = AbricateScreenConfig(
@@ -608,6 +653,12 @@ def run_existing_project(
                 islands = parse_islandpath_output(result.genome_id, island_output)
                 pathogenicity_islands_found += len(islands)
                 all_islands.extend(islands)
+
+            logger.info(
+                "Virulence %d/%d: %s finished (%d gene(s), %d island(s) so far)",
+                index, total_virulence, result.genome_id,
+                virulence_genes_found, pathogenicity_islands_found,
+            )
 
         all_virulence_hits = tuple(all_virulence_hits)
         all_islands = tuple(all_islands)
