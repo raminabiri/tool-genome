@@ -46,6 +46,16 @@ from modules.amr.hits import (
     write_amr_report,
 )
 from modules.amr.association import assess_amr_phenotype_association, write_amr_association
+from modules.amr.abricate_screen import (
+    AbricateScreenConfig,
+    execute_abricate_screen,
+    parse_abricate_tsv,
+    plan_abricate_screen,
+)
+from modules.amr.mechanism_keywords import (
+    screen_gene_catalog_for_mechanisms,
+    write_mechanism_hits,
+)
 
 
 @dataclass(frozen=True)
@@ -67,6 +77,8 @@ class PipelineRunResult:
     functional_category_genomes: int = 0
     amr_screened: int = 0
     amr_genes_found: int = 0
+    amr_extended_hits_found: int = 0
+    mechanism_hits_found: int = 0
     provenance: int = 0
 
 
@@ -85,6 +97,7 @@ def run_existing_project(
     amr_organism: str | None = None,
     amr_database: Path | None = None,
     amr_phenotypes: dict[str, bool] | None = None,
+    amr_extra_abricate_databases: tuple[str, ...] = (),
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -343,6 +356,7 @@ def run_existing_project(
     gene_catalog_entries = 0
     functional_annotation_entries = 0
     functional_category_genomes = 0
+    gene_catalog: tuple = ()
     summary_rows = []
 
     if execute_annotation:
@@ -444,6 +458,8 @@ def run_existing_project(
 
     amr_screened = 0
     amr_genes_found = 0
+    amr_extended_hits_found = 0
+    mechanism_hits_found = 0
 
     if execute_amr:
         amr_root = output_root / "amr"
@@ -469,6 +485,25 @@ def run_existing_project(
             amr_genes_found += len(hits)
             all_hits.extend(hits)
 
+            # Extended coverage (Phase 4, broadened): AMRFinderPlus's core
+            # panel is tuned to acquired resistance genes; abricate's CARD
+            # (and any other configured database) adds curated intrinsic
+            # mechanisms -- efflux pumps, porins -- that AMRFinderPlus alone
+            # misses for organisms whose resistance is mostly chromosomal.
+            for database in amr_extra_abricate_databases:
+                abricate_config = AbricateScreenConfig(
+                    output_root=amr_root / "abricate",
+                    database=database,
+                    conda_env=amr_conda_env,
+                )
+                abricate_plan = plan_abricate_screen(result.genome_id, fasta, abricate_config)
+                abricate_result = execute_abricate_screen(abricate_plan)
+
+                abricate_tsv = abricate_plan.output_file if abricate_result.returncode == 0 else None
+                abricate_hits = parse_abricate_tsv(result.genome_id, abricate_tsv, database)
+                amr_extended_hits_found += len(abricate_hits)
+                all_hits.extend(abricate_hits)
+
         all_hits = tuple(all_hits)
 
         write_amr_hits(all_hits, amr_root / "amr_hits.tsv")
@@ -482,6 +517,14 @@ def run_existing_project(
         if amr_phenotypes:
             amr_association = assess_amr_phenotype_association(amr_matrix, amr_phenotypes)
             write_amr_association(amr_association, amr_root / "amr_phenotype_association.tsv")
+
+        # Keyword-based mechanism screening over the gene/protein catalog
+        # (Phase 4, broadened): catches genes annotated with a recognizable
+        # resistance-mechanism product description even when no curated
+        # database flags them. Needs annotation to have run.
+        mechanism_hits = screen_gene_catalog_for_mechanisms(gene_catalog)
+        mechanism_hits_found = len(mechanism_hits)
+        write_mechanism_hits(mechanism_hits, amr_root / "mechanism_hits.tsv")
 
     # -------------------------------------------------
     # 15. Final result
@@ -505,6 +548,8 @@ def run_existing_project(
         functional_category_genomes=functional_category_genomes,
         amr_screened=amr_screened,
         amr_genes_found=amr_genes_found,
+        amr_extended_hits_found=amr_extended_hits_found,
+        mechanism_hits_found=mechanism_hits_found,
         provenance=provenance_count,
     )
 

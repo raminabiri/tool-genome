@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import modules.core.runner as runner_module
+from modules.amr.abricate_screen import AbricateScreenResult
 from modules.amr.screen import AMRScreenResult
 from modules.annotation.annotation_qc import AnnotationQCCriteria
 from modules.annotation.executor import AnnotationRunResult
@@ -247,3 +248,62 @@ def test_runner_writes_amr_association_when_phenotypes_given(tmp_path: Path, mon
     assert result.amr_screened == 1
     association_file = project / "output" / "amr" / "amr_phenotype_association.tsv"
     assert association_file.exists()
+
+
+def test_runner_extended_amr_coverage_merges_card_and_mechanism_hits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_plan(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "genome.gff3").write_text(
+            "##gff-version 3\n"
+            "contig1\tprodigal\tCDS\t1\t99\t.\t+\t0\t"
+            "ID=g1;locus_tag=g1;gene=hefA;product=efflux RND transporter outer membrane subunit\n"
+            "##FASTA\n>contig1\nACGT\n",
+            encoding="utf-8",
+        )
+        return AnnotationRunResult(
+            genome_id=plan.genome_id,
+            executed=True,
+            returncode=0,
+            stderr="",
+            validation=AnnotationValidationResult(plan.genome_id, valid=True, missing_files=()),
+        )
+
+    def fake_execute_amr_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text("Protein id\tElement symbol\n", encoding="utf-8")
+        return AMRScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_execute_abricate_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        header = "FILE\tSEQUENCE\tSTART\tEND\tSTRAND\tGENE\tCOVERAGE\tCOVERAGE_MAP\tGAPS\t%COVERAGE\t%IDENTITY\tDATABASE\tACCESSION\tPRODUCT\tRESISTANCE\n"
+        row = "g.fna\tcontig1\t1\t100\t+\thp1181\t1-100/100\t===\t0/0\t100.0\t96.0\tcard\tACC1\tMFS efflux pump\tFLUOROQUINOLONE\n"
+        plan.output_file.write_text(header + row, encoding="utf-8")
+        return AbricateScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_plan", fake_execute_plan)
+    monkeypatch.setattr(runner_module, "execute_amr_screen", fake_execute_amr_screen)
+    monkeypatch.setattr(runner_module, "execute_abricate_screen", fake_execute_abricate_screen)
+
+    result = run_existing_project(
+        config,
+        execute_annotation=True,
+        execute_amr=True,
+        amr_extra_abricate_databases=("card",),
+    )
+
+    assert result.amr_genes_found == 0
+    assert result.amr_extended_hits_found == 1
+    assert result.mechanism_hits_found == 1
+
+    hits_file = (project / "output" / "amr" / "amr_hits.tsv").read_text(encoding="utf-8")
+    assert "hp1181" in hits_file
+    assert "ABRICATE:card" in hits_file
+
+    mechanism_file = project / "output" / "amr" / "mechanism_hits.tsv"
+    assert mechanism_file.exists()
+    assert "efflux_pump" in mechanism_file.read_text(encoding="utf-8")

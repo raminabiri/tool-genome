@@ -27,7 +27,7 @@ class AMRHit:
     percent_identity: float
 
 
-def _to_float(value: str | None) -> float:
+def to_float(value: str | None) -> float:
     try:
         return float(value) if value else 0.0
     except ValueError:
@@ -67,10 +67,10 @@ def parse_amrfinder_tsv(genome_id: str, tsv_path: Path | None) -> tuple[AMRHit, 
                     drug_class=_first(row, "Class"),
                     subclass=_first(row, "Subclass"),
                     method=_first(row, "Method"),
-                    percent_coverage=_to_float(
+                    percent_coverage=to_float(
                         _first(row, "% Coverage of reference", "% Coverage of reference sequence")
                     ),
-                    percent_identity=_to_float(
+                    percent_identity=to_float(
                         _first(row, "% Identity to reference", "% Identity to reference sequence")
                     ),
                 )
