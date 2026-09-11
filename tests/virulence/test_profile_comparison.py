@@ -16,7 +16,7 @@ def test_compute_pairwise_similarity_identical_genomes():
     results = compute_pairwise_similarity(matrix)
 
     assert len(results) == 1
-    assert results[0].shared_genes == 2
+    assert results[0].shared_features == 2
     assert results[0].jaccard_index == 1.0
 
 
@@ -27,7 +27,7 @@ def test_compute_pairwise_similarity_partial_overlap():
     }
     results = compute_pairwise_similarity(matrix)
 
-    assert results[0].shared_genes == 1
+    assert results[0].shared_features == 1
     assert abs(results[0].jaccard_index - 0.5) < 1e-9
 
 
@@ -45,7 +45,7 @@ def test_write_pairwise_similarity(tmp_path: Path):
     write_pairwise_similarity(results, output)
 
     lines = output.read_text(encoding="utf-8").splitlines()
-    assert lines[0].split("\t") == ["genome_a", "genome_b", "shared_genes", "jaccard_index"]
+    assert lines[0].split("\t") == ["genome_a", "genome_b", "shared_features", "jaccard_index"]
     assert lines[1].split("\t")[:3] == ["G001", "G002", "1"]
 
 
