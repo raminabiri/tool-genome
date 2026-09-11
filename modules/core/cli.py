@@ -1,0 +1,189 @@
+"""Interactive wizard for running Genomepipe: project setup, data
+acquisition (existing vs. download), and analysis-stage selection.
+
+Every ask_* function takes an injectable input_fn (defaults to the
+builtin input), so the whole flow is testable end-to-end without a real
+terminal -- feed it a queue of scripted answers instead.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Callable
+
+import yaml
+
+from modules.download.config import DATABASES
+from modules.download.ena import ENA
+from modules.download.ncbi import NCBI
+
+from .pipeline_stages import PIPELINE_STAGES, merge_stage_kwargs
+from .runner import PipelineRunResult, run_existing_project
+
+ROOT = Path(__file__).resolve().parents[2]
+PROJECTS_DIR = ROOT / "projects"
+
+# Machine-specific default; move to a config file if/when this needs to
+# run on more than this one machine.
+BAKTA_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db"
+
+# Only these are wired to real, working download execution today. The
+# rest of modules.download.config.DATABASES are still offered in the
+# menu (the roadmap calls for all of them, and their adapter classes
+# exist), but selecting one prints an honest "not wired yet" notice
+# instead of silently doing nothing or crashing.
+EXECUTABLE_DOWNLOAD_SOURCES = {"ncbi", "ena"}
+
+InputFn = Callable[[str], str]
+
+
+def ask(prompt: str, input_fn: InputFn = input) -> str:
+    return input_fn(prompt).strip()
+
+
+def ask_project_name(input_fn: InputFn = input) -> str:
+    while True:
+        name = ask("Project name: ", input_fn)
+        if name:
+            return name
+        print("Project name cannot be empty.")
+
+
+def ask_organism(input_fn: InputFn = input) -> str:
+    while True:
+        organism = ask("Organism (e.g. 'Helicobacter pylori'): ", input_fn)
+        if organism:
+            return organism
+        print("Organism cannot be empty.")
+
+
+def ask_data_mode(input_fn: InputFn = input) -> str:
+    while True:
+        choice = ask("Use [1] existing data or [2] download new data? ", input_fn)
+        if choice == "1":
+            return "existing"
+        if choice == "2":
+            return "download"
+        print("Please enter 1 or 2.")
+
+
+def ask_databases(input_fn: InputFn = input) -> tuple[str, ...]:
+    print("\nAvailable databases:")
+    for i, db in enumerate(DATABASES, 1):
+        note = "" if db in EXECUTABLE_DOWNLOAD_SOURCES else "  (not fully wired yet)"
+        print(f"  {i}. {db.upper()}{note}")
+    raw = ask("Select databases (comma-separated numbers, e.g. 1,2): ", input_fn)
+    selected = []
+    for token in raw.split(","):
+        token = token.strip()
+        if token.isdigit() and 0 <= int(token) - 1 < len(DATABASES):
+            selected.append(DATABASES[int(token) - 1])
+    return tuple(selected)
+
+
+def ask_genome_count(input_fn: InputFn = input) -> int:
+    while True:
+        raw = ask("How many genomes? (a positive number, required): ", input_fn)
+        if raw.isdigit() and int(raw) > 0:
+            return int(raw)
+        print("Please enter a positive whole number.")
+
+
+def ask_existing_input_root(default: Path, input_fn: InputFn = input) -> Path:
+    raw = ask(f"Path to input folder, must contain a genomes/ subfolder [{default}]: ", input_fn)
+    return Path(raw) if raw else default
+
+
+def ask_selected_stages(input_fn: InputFn = input) -> tuple[str, ...]:
+    print("\nAnalysis stages (comma-separated numbers; Enter for the defaults marked [x]):")
+    for i, stage in enumerate(PIPELINE_STAGES, 1):
+        marker = "x" if stage.enabled_by_default else " "
+        print(f"  [{marker}] {i}. {stage.label}")
+    raw = ask("Select stages: ", input_fn)
+    if not raw:
+        return tuple(stage.key for stage in PIPELINE_STAGES if stage.enabled_by_default)
+    selected = []
+    for token in raw.split(","):
+        token = token.strip()
+        if token.isdigit() and 0 <= int(token) - 1 < len(PIPELINE_STAGES):
+            selected.append(PIPELINE_STAGES[int(token) - 1].key)
+    return tuple(selected)
+
+
+def write_project_config(
+    project_root: Path,
+    project_name: str,
+    organism: str,
+    input_root: Path,
+    output_root: Path,
+) -> Path:
+    config_dir = project_root / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config_path = config_dir / "project.yaml"
+    config = {
+        "project": {"name": project_name, "organism": organism},
+        # Data is local by the time run_existing_project runs, whether it
+        # was already there or the wizard just downloaded it.
+        "data_mode": "existing",
+        "paths": {"input": str(input_root), "output": str(output_root)},
+    }
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    return config_path
+
+
+def download_genomes(organism: str, databases: tuple[str, ...], max_genomes: int, genome_dir: Path) -> None:
+    genome_dir.mkdir(parents=True, exist_ok=True)
+    for database in databases:
+        if database == "ncbi":
+            print(f"\nSearching NCBI for up to {max_genomes} '{organism}' genome(s)...")
+            ncbi = NCBI(organism, genome_dir, conda_env="genomepipe_tools")
+            accessions = ncbi.download_limited(max_genomes, execute=True)
+            print(f"Downloaded {len(accessions)} genome(s) from NCBI: {', '.join(accessions)}")
+        elif database == "ena":
+            print(f"\nSearching ENA for '{organism}' genomes...")
+            ena = ENA(organism, genome_dir)
+            selected = ena.search().head(max_genomes)
+            ena.download(selected["accession"])
+            # ENA writes into <input>/ena/genomes/; copy into the canonical
+            # <input>/genomes/ folder GenomeInputManager actually scans.
+            for fasta_file in ena.genome_output.glob("*.fasta"):
+                shutil.copy2(fasta_file, genome_dir / fasta_file.name)
+        else:
+            print(f"\n'{database}' is not fully wired for automatic download yet -- skipping.")
+
+
+def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
+    project_name = ask_project_name(input_fn)
+    project_root = PROJECTS_DIR / project_name
+    project_root.mkdir(parents=True, exist_ok=True)
+
+    organism = ask_organism(input_fn)
+    data_mode = ask_data_mode(input_fn)
+
+    if data_mode == "download":
+        databases = ask_databases(input_fn)
+        max_genomes = ask_genome_count(input_fn)
+        input_root = project_root / "input"
+        download_genomes(organism, databases, max_genomes, input_root / "genomes")
+    else:
+        input_root = ask_existing_input_root(project_root / "input", input_fn)
+
+    output_root = project_root / "output"
+    config_path = write_project_config(project_root, project_name, organism, input_root, output_root)
+
+    stages = ask_selected_stages(input_fn)
+    stage_kwargs = merge_stage_kwargs(stages)
+
+    if "amr" in stages:
+        stage_kwargs.setdefault("amr_organism", organism.replace(" ", "_"))
+    if stage_kwargs.get("annotation_tool") == "bakta":
+        stage_kwargs.setdefault("annotation_database", BAKTA_DB_PATH)
+
+    print("\nRunning pipeline...\n")
+    result = run_existing_project(config_path, **stage_kwargs)
+
+    print("\n=== Pipeline finished ===")
+    print(result)
+    print(f"\nOutputs: {output_root}")
+    return result

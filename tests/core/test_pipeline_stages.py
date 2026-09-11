@@ -1,0 +1,24 @@
+from modules.core.pipeline_stages import PIPELINE_STAGES, merge_stage_kwargs
+
+
+def test_default_stages_are_annotation_amr_virulence():
+    defaults = {stage.key for stage in PIPELINE_STAGES if stage.enabled_by_default}
+    assert defaults == {"annotation", "amr", "virulence"}
+
+
+def test_merge_stage_kwargs_combines_selected_stages_only():
+    merged = merge_stage_kwargs(("annotation",))
+    assert merged["execute_annotation"] is True
+    assert "execute_amr" not in merged
+    assert "execute_virulence" not in merged
+
+
+def test_merge_stage_kwargs_empty_selection_returns_empty():
+    assert merge_stage_kwargs(()) == {}
+
+
+def test_merge_stage_kwargs_all_stages():
+    merged = merge_stage_kwargs(tuple(stage.key for stage in PIPELINE_STAGES))
+    assert merged["execute_annotation"] is True
+    assert merged["execute_amr"] is True
+    assert merged["execute_virulence"] is True

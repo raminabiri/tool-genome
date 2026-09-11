@@ -1,0 +1,62 @@
+"""Registry of optional analysis stages offered by the interactive wizard
+(modules.core.cli) and any future CLI on top of run_existing_project.
+
+Adding a later phase's stage (Phase 6+) is a matter of adding one entry
+here -- the wizard itself reads this list generically and never needs to
+change.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class PipelineStage:
+    key: str
+    label: str
+    enabled_by_default: bool
+    kwargs: dict[str, Any] = field(default_factory=dict)
+
+
+PIPELINE_STAGES: tuple[PipelineStage, ...] = (
+    PipelineStage(
+        key="annotation",
+        label="Annotation (Bakta)",
+        enabled_by_default=True,
+        kwargs={
+            "execute_annotation": True,
+            "annotation_tool": "bakta",
+            "annotation_conda_env": "genomepipe_tools",
+        },
+    ),
+    PipelineStage(
+        key="amr",
+        label="AMR Genomics (AMRFinderPlus + CARD)",
+        enabled_by_default=True,
+        kwargs={
+            "execute_amr": True,
+            "amr_conda_env": "genomepipe_tools",
+            "amr_extra_abricate_databases": ("card",),
+        },
+    ),
+    PipelineStage(
+        key="virulence",
+        label="Virulence & Pathogenicity (VFDB + IslandPath)",
+        enabled_by_default=True,
+        kwargs={
+            "execute_virulence": True,
+            "virulence_conda_env": "genomepipe_tools",
+            "islandpath_conda_env": "islandpath_env",
+        },
+    ),
+)
+
+
+def merge_stage_kwargs(selected_keys: tuple[str, ...]) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for stage in PIPELINE_STAGES:
+        if stage.key in selected_keys:
+            merged.update(stage.kwargs)
+    return merged
