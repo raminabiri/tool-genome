@@ -36,6 +36,26 @@ def test_list_accessions_matches_exact_species_only(tmp_path: Path, monkeypatch:
     assert accessions == ["GCF_000307795.1", "GCA_900087825.1"]
 
 
+def test_count_matches_counts_all_without_limiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    gtdb = GTDB("Helicobacter pylori", tmp_path)
+
+    def fake_taxonomy_file():
+        local_gz = tmp_path / "tax.tsv.gz"
+        _write_taxonomy(
+            local_gz,
+            [
+                ("RS_GCF_1.1", "...;s__Helicobacter pylori"),
+                ("RS_GCF_2.1", "...;s__Helicobacter pylori"),
+                ("RS_GCF_3.1", "...;s__Helicobacter pylori_C"),
+            ],
+        )
+        return local_gz
+
+    monkeypatch.setattr(gtdb, "_taxonomy_file", fake_taxonomy_file)
+
+    assert gtdb.count_matches() == 2
+
+
 def test_list_accessions_respects_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     gtdb = GTDB("Helicobacter pylori", tmp_path)
 

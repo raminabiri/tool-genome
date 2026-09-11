@@ -19,6 +19,7 @@ class SRA:
     source = "sra"
 
     ENA_SEARCH_API = "https://www.ebi.ac.uk/ena/portal/api/search"
+    ENA_COUNT_API = "https://www.ebi.ac.uk/ena/portal/api/count"
 
     def __init__(self, organism, output_dir, conda_env=None):
         self.organism = str(organism)
@@ -47,6 +48,15 @@ class SRA:
             f"{self.ENA_SEARCH_API}?result=read_run&query={query}"
             f"&fields=run_accession&format=tsv&limit={int(limit)}"
         )
+
+    def count_runs(self):
+        """Fast total-available run count via ENA's dedicated /count
+        endpoint (typically sub-second)."""
+        query = quote(f'tax_name("{self.organism}")')
+        url = f"{self.ENA_COUNT_API}?result=read_run&query={query}"
+        with urlopen(url, timeout=30) as response:
+            lines = response.read().decode("utf-8").strip().splitlines()
+        return int(lines[-1])
 
     def list_run_accessions(self, limit):
         """Real ENA/SRA run accessions for this organism (discovery only

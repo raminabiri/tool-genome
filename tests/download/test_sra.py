@@ -15,6 +15,34 @@ def test_build_run_search_url_uses_ena_read_run_search():
     assert "limit=3" in url
 
 
+def test_count_runs_parses_count_endpoint(monkeypatch: pytest.MonkeyPatch):
+    sra = SRA("Helicobacter pylori", "reads")
+
+    class FakeResponse:
+        def read(self):
+            return b"count\n1234"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    import modules.download.sra as sra_module
+
+    captured = {}
+
+    def fake_urlopen(url, timeout=None):
+        captured["url"] = url
+        return FakeResponse()
+
+    monkeypatch.setattr(sra_module, "urlopen", fake_urlopen)
+
+    assert sra.count_runs() == 1234
+    assert "result=read_run" in captured["url"]
+    assert captured["url"].startswith(SRA.ENA_COUNT_API)
+
+
 def test_list_run_accessions_parses_tsv(monkeypatch: pytest.MonkeyPatch):
     sra = SRA("Helicobacter pylori", "reads")
 

@@ -53,6 +53,18 @@ class ENA:
         return str(data[0]["taxId"])
 
 
+    def count(self):
+        """Fast total-available count (ENA's dedicated /count endpoint,
+        typically sub-second -- unlike a full search+download)."""
+        taxid = self.get_taxid()
+        response = requests.get(
+            f"{self.API}/count",
+            params={"result": "assembly", "query": f"tax_eq({taxid})"},
+            timeout=30,
+        )
+        response.raise_for_status()
+        return int(response.text.strip().splitlines()[-1])
+
     def search(self):
 
         output = (

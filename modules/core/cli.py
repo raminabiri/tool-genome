@@ -22,6 +22,7 @@ from modules.download.gtdb import GTDB
 from modules.download.ncbi import NCBI
 from modules.download.sra import SRA
 from modules.download.uniprot import UniProt
+from modules.qc.input_manager import GenomeInputManager
 
 from .pipeline_stages import PIPELINE_STAGES, merge_stage_kwargs
 from .runner import PipelineRunResult, run_existing_project
@@ -168,6 +169,31 @@ def write_project_config(
     return config_path
 
 
+def describe_available_downloads(organism: str, databases: tuple[str, ...], genome_dir: Path) -> None:
+    """Print how many real records exist for this organism, where that's
+    cheap to check (ENA/SRA's own /count endpoint, or GTDB's taxonomy file
+    which download_limited needs to fetch anyway). Skipped for NCBI: its
+    only count-capable query (--report ids_only) took ~50s for a common
+    species in real testing -- too slow to make everyone wait through
+    before they've even said how many they want."""
+    print("\nChecking how many records are available...")
+    for database in databases:
+        try:
+            if database == "ena":
+                count = ENA(organism, genome_dir).count()
+                print(f"  ENA: {count} assembl{'y' if count == 1 else 'ies'} available")
+            elif database == "sra":
+                count = SRA(organism, genome_dir.parent / "reads").count_runs()
+                print(f"  SRA (via ENA): {count} run(s) available")
+            elif database == "gtdb":
+                count = GTDB(organism, genome_dir).count_matches()
+                print(f"  GTDB: {count} genome(s) available (species-exact match)")
+            elif database == "ncbi":
+                print("  NCBI: total not shown (checking can take up to ~1 minute for common species)")
+        except Exception as exc:  # noqa: BLE001 -- this is a best-effort preview, never fatal
+            print(f"  {database.upper()}: could not check available count ({exc})")
+
+
 def download_genomes(organism: str, databases: tuple[str, ...], max_genomes: int, genome_dir: Path) -> None:
     genome_dir.mkdir(parents=True, exist_ok=True)
     for database in databases:
@@ -237,11 +263,14 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
 
     if data_mode == "download":
         databases = ask_databases(input_fn)
-        genome_limit = ask_genome_count(input_fn)
         input_root = project_root / "input"
+        describe_available_downloads(organism, databases, input_root / "genomes")
+        genome_limit = ask_genome_count(input_fn)
         download_genomes(organism, databases, genome_limit, input_root / "genomes")
     else:
         input_root = ask_existing_input_root(project_root / "input", input_fn)
+        found = GenomeInputManager(input_root / "genomes").discover()
+        print(f"\n{len(found)} genome file(s) found in {input_root / 'genomes'}")
         # Required, no "all" option -- a real existing-data folder on this
         # machine has 13,207 genomes; defaulting to "process everything
         # found" would silently try to annotate/screen all of them.

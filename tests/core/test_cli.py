@@ -8,6 +8,7 @@ from modules.core.cli import (
     ask_databases,
     ask_project_name,
     ask_selected_stages,
+    describe_available_downloads,
     download_genomes,
     run_wizard,
     slugify_project_name,
@@ -127,6 +128,94 @@ def test_download_genomes_ena_copies_files_into_genome_dir(tmp_path: Path, monke
 
     assert calls["downloaded_accessions"] == ["ACC1"]
     assert (genome_dir / "ACC1.fasta").exists()
+
+
+def test_describe_available_downloads_shows_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    class FakeENA:
+        def __init__(self, organism, genome_dir):
+            pass
+
+        def count(self):
+            return 9097
+
+    class FakeSRA:
+        def __init__(self, organism, output_dir, conda_env=None):
+            pass
+
+        def count_runs(self):
+            return 42
+
+    class FakeGTDB:
+        def __init__(self, organism, genome_dir):
+            pass
+
+        def count_matches(self):
+            return 633
+
+    monkeypatch.setattr(cli_module, "ENA", FakeENA)
+    monkeypatch.setattr(cli_module, "SRA", FakeSRA)
+    monkeypatch.setattr(cli_module, "GTDB", FakeGTDB)
+
+    describe_available_downloads("Helicobacter pylori", ("ena", "sra", "gtdb", "ncbi"), tmp_path / "genomes")
+
+    out = capsys.readouterr().out
+    assert "9097" in out
+    assert "42" in out
+    assert "633" in out
+    assert "NCBI" in out and "not shown" in out
+
+
+def test_describe_available_downloads_does_not_crash_on_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    class BrokenENA:
+        def __init__(self, organism, genome_dir):
+            pass
+
+        def count(self):
+            raise RuntimeError("network down")
+
+    monkeypatch.setattr(cli_module, "ENA", BrokenENA)
+
+    describe_available_downloads("Helicobacter pylori", ("ena",), tmp_path / "genomes")
+
+    out = capsys.readouterr().out
+    assert "could not check" in out
+
+
+def test_run_wizard_existing_data_reports_found_genome_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    monkeypatch.setattr(cli_module, "PROJECTS_DIR", tmp_path)
+    monkeypatch.setattr(
+        cli_module,
+        "run_existing_project",
+        lambda config_path, **kwargs: PipelineRunResult(
+            project="demo", discovered=0, valid=0, qc_pass=0, qc_fail=0
+        ),
+    )
+
+    project_root = tmp_path / "helicobacter_pylori"
+    genomes_dir = project_root / "input" / "genomes"
+    genomes_dir.mkdir(parents=True)
+    (genomes_dir / "g1.fasta").write_text(">g1\nACGT\n", encoding="utf-8")
+    (genomes_dir / "g2.fasta").write_text(">g2\nACGT\n", encoding="utf-8")
+
+    input_fn = make_input_fn(
+        [
+            "Helicobacter pylori",  # organism
+            "",                       # accept suggested project name (slug)
+            "1",                      # existing data
+            "",                       # accept default input path
+            "1",                      # how many genomes to process
+            "0",                      # no analysis stages
+        ]
+    )
+
+    run_wizard(input_fn)
+
+    out = capsys.readouterr().out
+    assert "2 genome file(s) found" in out
 
 
 def test_download_genomes_unwired_database_does_not_crash(tmp_path: Path, capsys):

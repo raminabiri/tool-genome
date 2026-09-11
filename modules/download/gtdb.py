@@ -51,12 +51,11 @@ class GTDB:
             urlretrieve(self.taxonomy_url(), local_gz)
         return local_gz
 
-    def list_accessions(self, limit):
-        """Species-exact GTDB genome accessions for this organism (NCBI
-        GCA_/GCF_ accessions, with GTDB's RS_/GB_ representative-genome
-        prefix stripped)."""
+    def _matching_accessions(self):
+        """Yields every species-exact match, un-limited (used by both
+        list_accessions and count_matches so the matching rule lives in
+        exactly one place)."""
         target = f"s__{self.organism}".strip().lower()
-        accessions = []
         with gzip.open(self._taxonomy_file(), "rt", encoding="utf-8") as handle:
             for line in handle:
                 accession, _, taxonomy = line.strip().partition("\t")
@@ -64,10 +63,24 @@ class GTDB:
                     continue
                 species = taxonomy.rsplit(";", 1)[-1].strip().lower()
                 if species == target:
-                    accessions.append(accession.split("_", 1)[1])
-                    if len(accessions) >= limit:
-                        break
+                    yield accession.split("_", 1)[1]
+
+    def list_accessions(self, limit):
+        """Species-exact GTDB genome accessions for this organism (NCBI
+        GCA_/GCF_ accessions, with GTDB's RS_/GB_ representative-genome
+        prefix stripped)."""
+        accessions = []
+        for accession in self._matching_accessions():
+            accessions.append(accession)
+            if len(accessions) >= limit:
+                break
         return accessions
+
+    def count_matches(self):
+        """Total species-exact matches available (downloads/reuses the
+        same taxonomy file as list_accessions, so this is cheap once
+        that's already been fetched for the current project)."""
+        return sum(1 for _ in self._matching_accessions())
 
     def download_limited(self, max_genomes, execute=False):
         accessions = self.list_accessions(max_genomes)
