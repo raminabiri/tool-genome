@@ -15,9 +15,13 @@ from typing import Callable
 
 import yaml
 
+from modules.download.bvbrc import BVBRC
 from modules.download.config import DATABASES
 from modules.download.ena import ENA
+from modules.download.gtdb import GTDB
 from modules.download.ncbi import NCBI
+from modules.download.sra import SRA
+from modules.download.uniprot import UniProt
 
 from .pipeline_stages import PIPELINE_STAGES, merge_stage_kwargs
 from .runner import PipelineRunResult, run_existing_project
@@ -29,12 +33,13 @@ PROJECTS_DIR = ROOT / "projects"
 # run on more than this one machine.
 BAKTA_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db"
 
-# Only these are wired to real, working download execution today. The
-# rest of modules.download.config.DATABASES are still offered in the
-# menu (the roadmap calls for all of them, and their adapter classes
-# exist), but selecting one prints an honest "not wired yet" notice
-# instead of silently doing nothing or crashing.
-EXECUTABLE_DOWNLOAD_SOURCES = {"ncbi", "ena"}
+# Only these are wired to real, working download execution today. DDBJ and
+# IMG are not: DDBJ's getentry only fetches by exact INSDC nucleotide
+# accession (no organism search endpoint), and IMG requires authenticated
+# JGI access this codebase has no credentials for. Both still show up in
+# the menu (their adapter classes exist), but selecting one prints an
+# honest "not wired yet" notice instead of silently doing nothing.
+EXECUTABLE_DOWNLOAD_SOURCES = {"ncbi", "ena", "gtdb", "bvbrc", "sra", "uniprot"}
 
 InputFn = Callable[[str], str]
 
@@ -171,6 +176,7 @@ def download_genomes(organism: str, databases: tuple[str, ...], max_genomes: int
             ncbi = NCBI(organism, genome_dir, conda_env="genomepipe_tools")
             accessions = ncbi.download_limited(max_genomes, execute=True)
             print(f"Downloaded {len(accessions)} genome(s) from NCBI: {', '.join(accessions)}")
+
         elif database == "ena":
             print(f"\nSearching ENA for '{organism}' genomes...")
             ena = ENA(organism, genome_dir)
@@ -180,6 +186,39 @@ def download_genomes(organism: str, databases: tuple[str, ...], max_genomes: int
             # <input>/genomes/ folder GenomeInputManager actually scans.
             for fasta_file in ena.genome_output.glob("*.fasta"):
                 shutil.copy2(fasta_file, genome_dir / fasta_file.name)
+
+        elif database == "gtdb":
+            print(f"\nSearching GTDB taxonomy for up to {max_genomes} '{organism}' genome(s)...")
+            gtdb = GTDB(organism, genome_dir, ncbi_conda_env="genomepipe_tools")
+            accessions = gtdb.download_limited(max_genomes, execute=True)
+            print(f"Downloaded {len(accessions)} genome(s) via GTDB-selected NCBI accessions: {', '.join(accessions)}")
+
+        elif database == "bvbrc":
+            print(f"\nSearching BV-BRC for up to {max_genomes} '{organism}' genome(s)...")
+            bvbrc = BVBRC(organism, genome_dir)
+            outputs = bvbrc.download(execute=True, max_genomes=max_genomes)
+            print(f"Downloaded {len(outputs)} genome(s) from BV-BRC.")
+
+        elif database == "sra":
+            # Raw reads, not assembled genomes -- keep them out of
+            # genome_dir so GenomeInputManager (which only looks for
+            # .fa/.fasta/.fna) doesn't need to care, and so they aren't
+            # mistaken for assemblies.
+            reads_dir = genome_dir.parent / "reads"
+            print(f"\nSearching SRA/ENA for up to {max_genomes} '{organism}' run(s)...")
+            sra = SRA(organism, reads_dir, conda_env="genomepipe_tools")
+            accessions = sra.download_limited(max_genomes, execute=True)
+            print(f"Downloaded {len(accessions)} SRA run(s) into {reads_dir}: {', '.join(accessions)}")
+
+        elif database == "uniprot":
+            # Protein sequences, not assembled genomes -- same reasoning
+            # as SRA above.
+            proteins_dir = genome_dir.parent / "proteins"
+            print(f"\nSearching UniProt for '{organism}' proteins...")
+            uniprot = UniProt(organism, proteins_dir)
+            output = uniprot.download(execute=True, max_results=max_genomes)
+            print(f"Downloaded proteins into {output}.")
+
         else:
             print(f"\n'{database}' is not fully wired for automatic download yet -- skipping.")
 

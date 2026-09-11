@@ -131,9 +131,105 @@ def test_download_genomes_ena_copies_files_into_genome_dir(tmp_path: Path, monke
 
 def test_download_genomes_unwired_database_does_not_crash(tmp_path: Path, capsys):
     genome_dir = tmp_path / "genomes"
-    download_genomes("Helicobacter pylori", ("gtdb",), 1, genome_dir)
+    download_genomes("Helicobacter pylori", ("img",), 1, genome_dir)
     captured = capsys.readouterr()
     assert "not fully wired" in captured.out
+
+
+def test_download_genomes_gtdb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    calls = {}
+
+    class FakeGTDB:
+        def __init__(self, organism, genome_dir, ncbi_conda_env=None):
+            calls["organism"] = organism
+            calls["genome_dir"] = genome_dir
+
+        def download_limited(self, max_genomes, execute=False):
+            calls["max_genomes"] = max_genomes
+            calls["execute"] = execute
+            return ["GCF_000307795.1"]
+
+    monkeypatch.setattr(cli_module, "GTDB", FakeGTDB)
+
+    genome_dir = tmp_path / "genomes"
+    download_genomes("Helicobacter pylori", ("gtdb",), 1, genome_dir)
+
+    assert calls == {
+        "organism": "Helicobacter pylori",
+        "genome_dir": genome_dir,
+        "max_genomes": 1,
+        "execute": True,
+    }
+
+
+def test_download_genomes_bvbrc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    calls = {}
+
+    class FakeBVBRC:
+        def __init__(self, organism, genome_dir):
+            calls["organism"] = organism
+            calls["genome_dir"] = genome_dir
+
+        def download(self, execute=False, max_genomes=None):
+            calls["execute"] = execute
+            calls["max_genomes"] = max_genomes
+            return [genome_dir / "102608.4.fna"]
+
+    monkeypatch.setattr(cli_module, "BVBRC", FakeBVBRC)
+
+    genome_dir = tmp_path / "genomes"
+    download_genomes("Helicobacter pylori", ("bvbrc",), 1, genome_dir)
+
+    assert calls == {
+        "organism": "Helicobacter pylori",
+        "genome_dir": genome_dir,
+        "execute": True,
+        "max_genomes": 1,
+    }
+
+
+def test_download_genomes_sra_writes_outside_genome_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    calls = {}
+
+    class FakeSRA:
+        def __init__(self, organism, output_dir, conda_env=None):
+            calls["output_dir"] = output_dir
+
+        def download_limited(self, max_runs, execute=False):
+            calls["max_runs"] = max_runs
+            calls["execute"] = execute
+            return ["DRR014836"]
+
+    monkeypatch.setattr(cli_module, "SRA", FakeSRA)
+
+    genome_dir = tmp_path / "genomes"
+    download_genomes("Helicobacter pylori", ("sra",), 1, genome_dir)
+
+    assert calls["output_dir"] == tmp_path / "reads"
+    assert calls["max_runs"] == 1
+    assert calls["execute"] is True
+
+
+def test_download_genomes_uniprot_writes_outside_genome_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    calls = {}
+
+    class FakeUniProt:
+        def __init__(self, organism, output_dir):
+            calls["output_dir"] = output_dir
+
+        def download(self, execute=False, max_results=None):
+            calls["execute"] = execute
+            calls["max_results"] = max_results
+            return calls["output_dir"] / "uniprot_proteins.fasta"
+
+    monkeypatch.setattr(cli_module, "UniProt", FakeUniProt)
+
+    genome_dir = tmp_path / "genomes"
+    download_genomes("Helicobacter pylori", ("uniprot",), 3, genome_dir)
+
+    assert calls["output_dir"] == tmp_path / "proteins"
+    assert calls["max_results"] == 3
+    assert calls["execute"] is True
 
 
 def test_run_wizard_existing_data_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
