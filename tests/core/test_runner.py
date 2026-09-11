@@ -10,6 +10,7 @@ from modules.annotation.annotation_qc import AnnotationQCCriteria
 from modules.annotation.executor import AnnotationRunResult
 from modules.annotation.output_validator import AnnotationValidationResult
 from modules.core.runner import run_existing_project
+from modules.virulence.pathogenicity_islands import IslandPathResult
 
 
 def _write_minimal_project(project: Path) -> Path:
@@ -307,3 +308,100 @@ def test_runner_extended_amr_coverage_merges_card_and_mechanism_hits(
     mechanism_file = project / "output" / "amr" / "mechanism_hits.tsv"
     assert mechanism_file.exists()
     assert "efflux_pump" in mechanism_file.read_text(encoding="utf-8")
+
+
+def test_runner_executes_virulence_and_pathogenicity_islands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_plan(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "genome.gff3").write_text(
+            "##gff-version 3\n"
+            "contig1\tprodigal\tCDS\t1\t99\t.\t+\t0\tID=g1;locus_tag=g1;gene=cagA;product=CagA\n"
+            "##FASTA\n>contig1\nACGT\n",
+            encoding="utf-8",
+        )
+        (plan.output_dir / "genome.gbff").write_text("LOCUS       fake\n", encoding="utf-8")
+        return AnnotationRunResult(
+            genome_id=plan.genome_id,
+            executed=True,
+            returncode=0,
+            stderr="",
+            validation=AnnotationValidationResult(plan.genome_id, valid=True, missing_files=()),
+        )
+
+    def fake_execute_abricate_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        header = (
+            "FILE\tSEQUENCE\tSTART\tEND\tSTRAND\tGENE\tCOVERAGE\tCOVERAGE_MAP\tGAPS\t"
+            "%COVERAGE\t%IDENTITY\tDATABASE\tACCESSION\tPRODUCT\tRESISTANCE\n"
+        )
+        product = (
+            "(cagA) cag T4SS effector CagA "
+            "[CagA (VF0059) - Effector delivery system (VFC0086)] [H. pylori]"
+        )
+        row = f"g.fna\tcontig1\t1\t100\t+\tcagA\t1-100/100\t===\t0/0\t100.0\t99.0\tvfdb\tACC1\t{product}\t\n"
+        plan.output_file.write_text(header + row, encoding="utf-8")
+        return AbricateScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_execute_islandpath(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text("contig1\t1000\t5000\n", encoding="utf-8")
+        return IslandPathResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_plan", fake_execute_plan)
+    monkeypatch.setattr(runner_module, "execute_abricate_screen", fake_execute_abricate_screen)
+    monkeypatch.setattr(runner_module, "execute_islandpath", fake_execute_islandpath)
+
+    result = run_existing_project(
+        config,
+        execute_annotation=True,
+        execute_virulence=True,
+    )
+
+    assert result.virulence_screened == 1
+    assert result.virulence_genes_found == 1
+    assert result.pathogenicity_islands_found == 1
+
+    virulence_dir = project / "output" / "virulence"
+    hits_lines = (virulence_dir / "virulence_hits.tsv").read_text(encoding="utf-8").splitlines()
+    assert "cagA" in hits_lines[1]
+
+    matrix_lines = (virulence_dir / "virulence_gene_matrix.tsv").read_text(encoding="utf-8").splitlines()
+    assert "cagA" in matrix_lines[0]
+
+    islands_lines = (virulence_dir / "pathogenicity_islands.tsv").read_text(encoding="utf-8").splitlines()
+    assert len(islands_lines) == 2  # header + 1 island
+
+    assert (virulence_dir / "virulence_pairwise_similarity.tsv").exists()
+
+
+def test_runner_writes_virulence_group_association_when_groups_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_abricate_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text("GENE\tPRODUCT\t%COVERAGE\t%IDENTITY\n", encoding="utf-8")
+        return AbricateScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_abricate_screen", fake_execute_abricate_screen)
+
+    result = run_existing_project(config, execute_virulence=False)
+    standardized = list((project / "output" / "standardized").glob("*.fna"))
+    genome_id = standardized[0].stem
+
+    result = run_existing_project(
+        config,
+        execute_virulence=True,
+        virulence_groups={genome_id: True},
+    )
+
+    assert result.virulence_screened == 1
+    association_file = project / "output" / "virulence" / "virulence_group_association.tsv"
+    assert association_file.exists()

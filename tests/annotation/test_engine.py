@@ -45,6 +45,45 @@ def test_engine_includes_bakta_database_and_genus_when_configured(tmp_path: Path
     assert "Escherichia" in plan.command
 
 
+def test_engine_prokka_defaults_to_compliant_mode(tmp_path: Path):
+    # Prokka enforces a <=37-char contig ID limit and fails on any genome_id
+    # long enough to cross it (real accession-derived ids like
+    # "GCA_000011725.1_ASM1172v1_genomic" do); --compliant is Prokka's own
+    # fix (it renames contigs itself) and should be on unless disabled.
+    engine = AnnotationEngine(AnnotationEngineConfig("prokka", tmp_path / "out"))
+    plan = engine.plan("G001", tmp_path / "G001.fasta", qc_passed=True)
+
+    assert "--compliant" in plan.command
+
+
+def test_engine_prokka_compliant_can_be_disabled(tmp_path: Path):
+    engine = AnnotationEngine(AnnotationEngineConfig("prokka", tmp_path / "out", compliant=False))
+    plan = engine.plan("G001", tmp_path / "G001.fasta", qc_passed=True)
+
+    assert "--compliant" not in plan.command
+
+
+def test_engine_splits_organism_into_genus_and_species(tmp_path: Path):
+    engine = AnnotationEngine(
+        AnnotationEngineConfig("prokka", tmp_path / "out", organism="Helicobacter pylori")
+    )
+    plan = engine.plan("G001", tmp_path / "G001.fasta", qc_passed=True)
+
+    genus_idx = plan.command.index("--genus")
+    assert plan.command[genus_idx + 1] == "Helicobacter"
+    species_idx = plan.command.index("--species")
+    assert plan.command[species_idx + 1] == "pylori"
+
+
+def test_engine_organism_without_species_omits_species_flag(tmp_path: Path):
+    engine = AnnotationEngine(
+        AnnotationEngineConfig("bakta", tmp_path / "out", organism="Helicobacter")
+    )
+    plan = engine.plan("G001", tmp_path / "G001.fasta", qc_passed=True)
+
+    assert "--species" not in plan.command
+
+
 def test_engine_blocks_failed_qc(tmp_path: Path):
     engine = AnnotationEngine(AnnotationEngineConfig("bakta", tmp_path / "out"))
     plan = engine.plan("G002", tmp_path / "G002.fasta", qc_passed=False)

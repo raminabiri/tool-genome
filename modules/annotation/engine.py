@@ -21,6 +21,12 @@ class AnnotationEngineConfig:
     prefix: str = "genome"
     conda_env: str | None = None
     database: Path | None = None
+    # Prokka enforces a <=37-char GenBank-compliant contig ID limit; with
+    # --compliant it renames contigs itself (Prokka's own recommended fix)
+    # instead of failing on any genome_id long enough to cross that limit --
+    # which real accession-derived genome_ids often do (e.g.
+    # "GCA_000011725.1_ASM1172v1_genomic" + a contig suffix).
+    compliant: bool = True
 
     def __post_init__(self) -> None:
         if self.cpus < 1:
@@ -69,17 +75,31 @@ class AnnotationEngine:
             gate=gate,
         )
 
+    def _genus_species(self) -> tuple[str | None, str | None]:
+        if not self.config.organism:
+            return None, None
+        parts = self.config.organism.split(None, 1)
+        genus = parts[0]
+        species = parts[1] if len(parts) > 1 else None
+        return genus, species
+
     def _build_command(self, genome_id: str, fasta: Path, output_dir: Path) -> tuple[str, ...]:
+        genus, species = self._genus_species()
+
         if self.profile.name == "prokka":
             command = [
                 self.profile.executable,
                 "--outdir", str(output_dir),
                 "--prefix", f"{self.config.prefix}_{genome_id}",
                 "--cpus", str(self.config.cpus),
-                str(fasta),
             ]
-            if self.config.organism:
-                command.extend(["--genus", self.config.organism])
+            if self.config.compliant:
+                command.append("--compliant")
+            if genus:
+                command.extend(["--genus", genus])
+            if species:
+                command.extend(["--species", species])
+            command.append(str(fasta))
         elif self.profile.name == "bakta":
             command = [
                 self.profile.executable,
@@ -89,8 +109,10 @@ class AnnotationEngine:
             ]
             if self.config.database:
                 command.extend(["--db", str(self.config.database)])
-            if self.config.organism:
-                command.extend(["--genus", self.config.organism])
+            if genus:
+                command.extend(["--genus", genus])
+            if species:
+                command.extend(["--species", species])
             command.append(str(fasta))
         else:
             raise ValueError(f"No command builder registered for {self.profile.name}")

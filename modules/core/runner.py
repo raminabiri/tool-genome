@@ -56,6 +56,27 @@ from modules.amr.mechanism_keywords import (
     screen_gene_catalog_for_mechanisms,
     write_mechanism_hits,
 )
+from modules.virulence.hits import (
+    build_virulence_gene_matrix,
+    build_virulence_report,
+    parse_vfdb_tsv,
+    write_virulence_gene_matrix,
+    write_virulence_hits,
+    write_virulence_report,
+)
+from modules.virulence.pathogenicity_islands import (
+    IslandPathConfig,
+    execute_islandpath,
+    parse_islandpath_output,
+    plan_islandpath,
+    write_pathogenicity_islands,
+)
+from modules.virulence.profile_comparison import (
+    compare_virulence_groups,
+    compute_pairwise_similarity,
+    write_pairwise_similarity,
+    write_virulence_group_association,
+)
 
 
 @dataclass(frozen=True)
@@ -79,6 +100,9 @@ class PipelineRunResult:
     amr_genes_found: int = 0
     amr_extended_hits_found: int = 0
     mechanism_hits_found: int = 0
+    virulence_screened: int = 0
+    virulence_genes_found: int = 0
+    pathogenicity_islands_found: int = 0
     provenance: int = 0
 
 
@@ -98,6 +122,12 @@ def run_existing_project(
     amr_database: Path | None = None,
     amr_phenotypes: dict[str, bool] | None = None,
     amr_extra_abricate_databases: tuple[str, ...] = (),
+    execute_virulence: bool = False,
+    virulence_conda_env: str | None = None,
+    virulence_database: str = "vfdb",
+    virulence_groups: dict[str, bool] | None = None,
+    islandpath_conda_env: str | None = None,
+    islandpath_executable: str = "islandpath",
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -527,7 +557,84 @@ def run_existing_project(
         write_mechanism_hits(mechanism_hits, amr_root / "mechanism_hits.tsv")
 
     # -------------------------------------------------
-    # 15. Final result
+    # 15. Virulence & pathogenicity screening (opt-in)
+    #
+    # VFDB screening runs directly against the standardized genome FASTA
+    # (abricate does its own gene-calling, like AMRFinderPlus/CARD above).
+    # Pathogenicity-island detection needs a GenBank file from annotation
+    # (Phase 3.3), so it only runs for genomes where one exists.
+    # -------------------------------------------------
+
+    virulence_screened = 0
+    virulence_genes_found = 0
+    pathogenicity_islands_found = 0
+
+    if execute_virulence:
+        virulence_root = output_root / "virulence"
+        genbank_by_genome = {row.genome_id: row.genbank_path for row in summary_rows}
+
+        virulence_genome_ids = tuple(result.genome_id for result in accepted)
+        all_virulence_hits = []
+        all_islands = []
+
+        for result in accepted:
+            fasta = standardized_root / f"{result.genome_id}.fna"
+
+            vf_config = AbricateScreenConfig(
+                output_root=virulence_root / "abricate",
+                database=virulence_database,
+                conda_env=virulence_conda_env,
+            )
+            vf_plan = plan_abricate_screen(result.genome_id, fasta, vf_config)
+            vf_result = execute_abricate_screen(vf_plan)
+            virulence_screened += 1
+
+            vf_tsv = vf_plan.output_file if vf_result.returncode == 0 else None
+            vf_hits = parse_vfdb_tsv(result.genome_id, vf_tsv, virulence_database)
+            virulence_genes_found += len(vf_hits)
+            all_virulence_hits.extend(vf_hits)
+
+            genbank_file = genbank_by_genome.get(result.genome_id)
+            if genbank_file is not None and genbank_file.is_file():
+                island_config = IslandPathConfig(
+                    output_root=virulence_root / "islandpath",
+                    conda_env=islandpath_conda_env,
+                    executable=islandpath_executable,
+                )
+                island_plan = plan_islandpath(result.genome_id, genbank_file, island_config)
+                island_result = execute_islandpath(island_plan)
+
+                island_output = island_plan.output_file if island_result.returncode == 0 else None
+                islands = parse_islandpath_output(result.genome_id, island_output)
+                pathogenicity_islands_found += len(islands)
+                all_islands.extend(islands)
+
+        all_virulence_hits = tuple(all_virulence_hits)
+        all_islands = tuple(all_islands)
+
+        write_virulence_hits(all_virulence_hits, virulence_root / "virulence_hits.tsv")
+
+        virulence_matrix = build_virulence_gene_matrix(all_virulence_hits)
+        write_virulence_gene_matrix(
+            virulence_matrix, virulence_genome_ids, virulence_root / "virulence_gene_matrix.tsv"
+        )
+
+        virulence_genome_report = build_virulence_report(all_virulence_hits, virulence_genome_ids)
+        write_virulence_report(virulence_genome_report, virulence_root / "virulence_report.tsv")
+
+        write_pathogenicity_islands(all_islands, virulence_root / "pathogenicity_islands.tsv")
+
+        similarity = compute_pairwise_similarity(virulence_matrix)
+        write_pairwise_similarity(similarity, virulence_root / "virulence_pairwise_similarity.tsv")
+
+        if virulence_groups:
+            group_association = compare_virulence_groups(virulence_matrix, virulence_groups)
+            write_virulence_group_association(
+                group_association, virulence_root / "virulence_group_association.tsv"
+            )
+
+    # -------------------------------------------------
+    # 16. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -550,6 +657,9 @@ def run_existing_project(
         amr_genes_found=amr_genes_found,
         amr_extended_hits_found=amr_extended_hits_found,
         mechanism_hits_found=mechanism_hits_found,
+        virulence_screened=virulence_screened,
+        virulence_genes_found=virulence_genes_found,
+        pathogenicity_islands_found=pathogenicity_islands_found,
         provenance=provenance_count,
     )
 

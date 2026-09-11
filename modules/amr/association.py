@@ -2,31 +2,18 @@
 
 Generic by design: phenotype is any caller-supplied boolean per genome
 (resistant/susceptible to whatever drug the caller means -- this module
-has no notion of a specific drug or organism). Uses a dependency-free
-one-sided Fisher's exact test (pure combinatorics via math.comb) rather
-than pulling in a stats library for one function.
+has no notion of a specific drug or organism). The Fisher's exact test
+itself lives in modules.utils.association (shared with virulence-group
+comparison in Phase 5.5); re-exported here so existing imports don't
+need to change.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import comb
 from pathlib import Path
 
-
-def fisher_exact_greater_p(a: int, b: int, c: int, d: int) -> float:
-    """P(association >= observed) for the 2x2 table [[a, b], [c, d]]."""
-    row1 = a + b
-    row2 = c + d
-    col1 = a + c
-    n = row1 + row2
-    if n == 0 or comb(n, col1) == 0:
-        return 1.0
-
-    total = 0.0
-    for k in range(a, min(row1, col1) + 1):
-        total += comb(row1, k) * comb(row2, col1 - k)
-    return min(total / comb(n, col1), 1.0)
+from modules.utils.association import fisher_exact_greater_p  # noqa: F401
 
 
 @dataclass(frozen=True)
