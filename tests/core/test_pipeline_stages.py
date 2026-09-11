@@ -22,3 +22,10 @@ def test_merge_stage_kwargs_all_stages():
     assert merged["execute_annotation"] is True
     assert merged["execute_amr"] is True
     assert merged["execute_virulence"] is True
+
+
+def test_toxin_antitoxin_stage_exists_but_not_default():
+    keys = {stage.key: stage for stage in PIPELINE_STAGES}
+    assert "toxin_antitoxin" in keys
+    assert keys["toxin_antitoxin"].enabled_by_default is False
+    assert keys["toxin_antitoxin"].kwargs["execute_toxin_antitoxin"] is True

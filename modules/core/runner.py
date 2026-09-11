@@ -77,6 +77,21 @@ from modules.virulence.profile_comparison import (
     write_pairwise_similarity,
     write_virulence_group_association,
 )
+from modules.toxin_antitoxin.database import TADatabaseConfig, prepare_reference_database
+from modules.toxin_antitoxin.screen import TAScreenConfig, execute_ta_screen, plan_ta_screen
+from modules.toxin_antitoxin.hits import parse_ta_blast_tsv, write_ta_hits
+from modules.toxin_antitoxin.pairing import (
+    build_ta_matrix,
+    build_ta_report,
+    pair_toxin_antitoxin,
+    write_ta_matrix,
+    write_ta_pairs,
+    write_ta_report,
+)
+from modules.utils.profile_comparison import (
+    compare_groups as compare_ta_groups,
+    write_group_association as write_ta_group_association,
+)
 
 
 @dataclass(frozen=True)
@@ -103,6 +118,8 @@ class PipelineRunResult:
     virulence_screened: int = 0
     virulence_genes_found: int = 0
     pathogenicity_islands_found: int = 0
+    ta_screened: int = 0
+    ta_pairs_found: int = 0
     provenance: int = 0
 
 
@@ -129,6 +146,12 @@ def run_existing_project(
     virulence_groups: dict[str, bool] | None = None,
     islandpath_conda_env: str | None = None,
     islandpath_executable: str = "islandpath",
+    execute_toxin_antitoxin: bool = False,
+    ta_conda_env: str | None = None,
+    ta_types: tuple[str, ...] = ("type_II",),
+    ta_min_identity: float = 50.0,
+    ta_max_pair_distance: int = 300,
+    ta_groups: dict[str, bool] | None = None,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -694,7 +717,83 @@ def run_existing_project(
             )
 
     # -------------------------------------------------
-    # 16. Final result
+    # 16. Toxin-Antitoxin screening (opt-in)
+    #
+    # Builds the TADB reference database once per run (download +
+    # makeblastdb is relatively expensive), then blastn-screens each
+    # genome's standardized FASTA against it and pairs toxin/antitoxin
+    # hits by genomic proximity. Pairing runs per genome (not on the
+    # combined hit list) since two different draft assemblies can easily
+    # share a generic contig name like "contig1".
+    # -------------------------------------------------
+
+    ta_screened = 0
+    ta_pairs_found = 0
+
+    if execute_toxin_antitoxin:
+        ta_root = output_root / "toxin_antitoxin"
+
+        ta_db_config = TADatabaseConfig(
+            output_root=ta_root / "reference",
+            ta_types=ta_types,
+            conda_env=ta_conda_env,
+        )
+        ta_blast_db = prepare_reference_database(ta_db_config)
+
+        ta_screen_config = TAScreenConfig(
+            output_root=ta_root / "screen",
+            blast_db=ta_blast_db,
+            conda_env=ta_conda_env,
+            min_identity=ta_min_identity,
+        )
+
+        ta_genome_ids = tuple(result.genome_id for result in accepted)
+        total_ta = len(accepted)
+        all_ta_hits = []
+
+        for index, result in enumerate(accepted, 1):
+            logger.info(
+                "Toxin-Antitoxin %d/%d: %s starting...",
+                index, total_ta, result.genome_id,
+            )
+            fasta = standardized_root / f"{result.genome_id}.fna"
+            plan = plan_ta_screen(result.genome_id, fasta, ta_screen_config)
+            ta_run_result = execute_ta_screen(plan)
+            ta_screened += 1
+
+            ta_tsv = plan.output_file if ta_run_result.returncode == 0 else None
+            hits = parse_ta_blast_tsv(result.genome_id, ta_tsv, ta_min_identity)
+            all_ta_hits.extend(hits)
+
+            logger.info(
+                "Toxin-Antitoxin %d/%d: %s finished (%d raw hit(s))",
+                index, total_ta, result.genome_id, len(hits),
+            )
+
+        all_ta_hits = tuple(all_ta_hits)
+        write_ta_hits(all_ta_hits, ta_root / "ta_hits.tsv")
+
+        all_pairs = []
+        for genome_id in ta_genome_ids:
+            genome_hits = tuple(hit for hit in all_ta_hits if hit.genome_id == genome_id)
+            all_pairs.extend(pair_toxin_antitoxin(genome_hits, ta_max_pair_distance))
+        all_pairs = tuple(all_pairs)
+        ta_pairs_found = len(all_pairs)
+
+        write_ta_pairs(all_pairs, ta_root / "ta_pairs.tsv")
+
+        ta_matrix = build_ta_matrix(all_pairs)
+        write_ta_matrix(ta_matrix, ta_genome_ids, ta_root / "ta_matrix.tsv")
+
+        ta_genome_report = build_ta_report(all_pairs, ta_genome_ids)
+        write_ta_report(ta_genome_report, ta_root / "ta_report.tsv")
+
+        if ta_groups:
+            ta_group_association = compare_ta_groups(ta_matrix, ta_groups)
+            write_ta_group_association(ta_group_association, ta_root / "ta_group_association.tsv")
+
+    # -------------------------------------------------
+    # 17. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -720,6 +819,8 @@ def run_existing_project(
         virulence_screened=virulence_screened,
         virulence_genes_found=virulence_genes_found,
         pathogenicity_islands_found=pathogenicity_islands_found,
+        ta_screened=ta_screened,
+        ta_pairs_found=ta_pairs_found,
         provenance=provenance_count,
     )
 

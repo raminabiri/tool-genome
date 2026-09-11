@@ -51,6 +51,18 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
             "islandpath_conda_env": "islandpath_env",
         },
     ),
+    PipelineStage(
+        key="toxin_antitoxin",
+        label="Toxin-Antitoxin Systems (TADB via BLAST)",
+        # Off by default (unlike the three above): its first run per
+        # project downloads + builds a BLAST database, extra latency/
+        # network dependency the other three don't have.
+        enabled_by_default=False,
+        kwargs={
+            "execute_toxin_antitoxin": True,
+            "ta_conda_env": "genomepipe_tools",
+        },
+    ),
 )
 
 

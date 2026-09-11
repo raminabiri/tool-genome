@@ -10,6 +10,7 @@ from modules.annotation.annotation_qc import AnnotationQCCriteria
 from modules.annotation.executor import AnnotationRunResult
 from modules.annotation.output_validator import AnnotationValidationResult
 from modules.core.runner import run_existing_project
+from modules.toxin_antitoxin.screen import TAScreenResult
 from modules.virulence.pathogenicity_islands import IslandPathResult
 
 
@@ -427,4 +428,72 @@ def test_runner_writes_virulence_group_association_when_groups_given(
 
     assert result.virulence_screened == 1
     association_file = project / "output" / "virulence" / "virulence_group_association.tsv"
+    assert association_file.exists()
+
+
+def test_runner_executes_toxin_antitoxin_and_writes_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    fake_db_path = tmp_path / "fake_tadb_db"
+
+    def fake_prepare_reference_database(config):
+        return fake_db_path
+
+    def fake_execute_ta_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        toxin_row = "\t".join(
+            ["contig1", "toxin|type_II|1|x", "95.0", "100", "0", "0", "100", "200", "1", "100", "1e-50", "200"]
+        )
+        antitoxin_row = "\t".join(
+            ["contig1", "antitoxin|type_II|2|y", "95.0", "100", "0", "0", "210", "300", "1", "100", "1e-50", "200"]
+        )
+        plan.output_file.write_text(toxin_row + "\n" + antitoxin_row + "\n", encoding="utf-8")
+        return TAScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "prepare_reference_database", fake_prepare_reference_database)
+    monkeypatch.setattr(runner_module, "execute_ta_screen", fake_execute_ta_screen)
+
+    result = run_existing_project(config, execute_toxin_antitoxin=True)
+
+    assert result.ta_screened == 1
+    assert result.ta_pairs_found == 1
+
+    ta_dir = project / "output" / "toxin_antitoxin"
+    assert (ta_dir / "ta_hits.tsv").exists()
+    pairs_lines = (ta_dir / "ta_pairs.tsv").read_text(encoding="utf-8").splitlines()
+    assert len(pairs_lines) == 2  # header + 1 pair
+    matrix_lines = (ta_dir / "ta_matrix.tsv").read_text(encoding="utf-8").splitlines()
+    assert "type_II" in matrix_lines[0]
+
+
+def test_runner_writes_ta_group_association_when_groups_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    fake_db_path = tmp_path / "fake_tadb_db"
+
+    def fake_prepare_reference_database(config):
+        return fake_db_path
+
+    def fake_execute_ta_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text("", encoding="utf-8")
+        return TAScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "prepare_reference_database", fake_prepare_reference_database)
+    monkeypatch.setattr(runner_module, "execute_ta_screen", fake_execute_ta_screen)
+
+    result = run_existing_project(config, execute_toxin_antitoxin=False)
+    standardized = list((project / "output" / "standardized").glob("*.fna"))
+    genome_id = standardized[0].stem
+
+    result = run_existing_project(
+        config,
+        execute_toxin_antitoxin=True,
+        ta_groups={genome_id: True},
+    )
+
+    assert result.ta_screened == 1
+    association_file = project / "output" / "toxin_antitoxin" / "ta_group_association.tsv"
     assert association_file.exists()

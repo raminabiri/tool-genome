@@ -130,8 +130,11 @@ def test_ask_selected_stages_qc_alone_selects_nothing():
 
 
 def test_ask_selected_stages_all_shortcut():
-    input_fn = make_input_fn(["5"])
-    assert set(ask_selected_stages(input_fn)) == {"annotation", "amr", "virulence"}
+    from modules.core.pipeline_stages import PIPELINE_STAGES
+
+    all_choice = str(len(PIPELINE_STAGES) + 2)
+    input_fn = make_input_fn([all_choice])
+    assert set(ask_selected_stages(input_fn)) == {stage.key for stage in PIPELINE_STAGES}
 
 
 def test_download_genomes_ncbi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
