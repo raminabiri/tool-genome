@@ -82,9 +82,9 @@ def ask_databases(input_fn: InputFn = input) -> tuple[str, ...]:
     return tuple(selected)
 
 
-def ask_genome_count(input_fn: InputFn = input) -> int:
+def ask_genome_count(input_fn: InputFn = input, prompt: str = "How many genomes? (a positive number, required): ") -> int:
     while True:
-        raw = ask("How many genomes? (a positive number, required): ", input_fn)
+        raw = ask(prompt, input_fn)
         if raw.isdigit() and int(raw) > 0:
             return int(raw)
         print("Please enter a positive whole number.")
@@ -95,19 +95,38 @@ def ask_existing_input_root(default: Path, input_fn: InputFn = input) -> Path:
     return Path(raw) if raw else default
 
 
+# Menu numbering: 1 = QC (always runs, listed for visibility only -- there
+# is no flag to disable it, every later stage depends on its output), then
+# one number per real togglable stage from PIPELINE_STAGES, then a final
+# "all" shortcut. Kept in sync with PIPELINE_STAGES automatically (no
+# hardcoded count) so a later phase's stage just slots in before "all".
 def ask_selected_stages(input_fn: InputFn = input) -> tuple[str, ...]:
     print("\nAnalysis stages (comma-separated numbers; Enter for the defaults marked [x]):")
-    for i, stage in enumerate(PIPELINE_STAGES, 1):
+    print("  [x] 1. QC and standardization (always runs)")
+    for i, stage in enumerate(PIPELINE_STAGES, 2):
         marker = "x" if stage.enabled_by_default else " "
         print(f"  [{marker}] {i}. {stage.label}")
+    all_choice = len(PIPELINE_STAGES) + 2
+    print(f"  [ ] {all_choice}. All of the above")
+
     raw = ask("Select stages: ", input_fn)
     if not raw:
         return tuple(stage.key for stage in PIPELINE_STAGES if stage.enabled_by_default)
+
+    tokens = {token.strip() for token in raw.split(",")}
+    if str(all_choice) in tokens:
+        return tuple(stage.key for stage in PIPELINE_STAGES)
+
     selected = []
-    for token in raw.split(","):
-        token = token.strip()
-        if token.isdigit() and 0 <= int(token) - 1 < len(PIPELINE_STAGES):
-            selected.append(PIPELINE_STAGES[int(token) - 1].key)
+    for token in tokens:
+        if not token.isdigit():
+            continue
+        index = int(token)
+        if index == 1:
+            continue  # QC, always runs regardless of selection
+        stage_index = index - 2
+        if 0 <= stage_index < len(PIPELINE_STAGES):
+            selected.append(PIPELINE_STAGES[stage_index].key)
     return tuple(selected)
 
 
@@ -163,11 +182,17 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
 
     if data_mode == "download":
         databases = ask_databases(input_fn)
-        max_genomes = ask_genome_count(input_fn)
+        genome_limit = ask_genome_count(input_fn)
         input_root = project_root / "input"
-        download_genomes(organism, databases, max_genomes, input_root / "genomes")
+        download_genomes(organism, databases, genome_limit, input_root / "genomes")
     else:
         input_root = ask_existing_input_root(project_root / "input", input_fn)
+        # Required, no "all" option -- a real existing-data folder on this
+        # machine has 13,207 genomes; defaulting to "process everything
+        # found" would silently try to annotate/screen all of them.
+        genome_limit = ask_genome_count(
+            input_fn, prompt="How many of the found genomes should be processed? (a positive number, required): "
+        )
 
     output_root = project_root / "output"
     config_path = write_project_config(project_root, project_name, organism, input_root, output_root)
@@ -181,7 +206,7 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
         stage_kwargs.setdefault("annotation_database", BAKTA_DB_PATH)
 
     print("\nRunning pipeline...\n")
-    result = run_existing_project(config_path, **stage_kwargs)
+    result = run_existing_project(config_path, limit=genome_limit, **stage_kwargs)
 
     print("\n=== Pipeline finished ===")
     print(result)

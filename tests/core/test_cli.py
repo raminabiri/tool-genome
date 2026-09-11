@@ -40,8 +40,18 @@ def test_ask_selected_stages_empty_input_uses_defaults():
 
 
 def test_ask_selected_stages_custom_selection():
-    input_fn = make_input_fn(["1"])
+    input_fn = make_input_fn(["2"])
     assert ask_selected_stages(input_fn) == ("annotation",)
+
+
+def test_ask_selected_stages_qc_alone_selects_nothing():
+    input_fn = make_input_fn(["1"])
+    assert ask_selected_stages(input_fn) == ()
+
+
+def test_ask_selected_stages_all_shortcut():
+    input_fn = make_input_fn(["5"])
+    assert set(ask_selected_stages(input_fn)) == {"annotation", "amr", "virulence"}
 
 
 def test_download_genomes_ncbi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -125,6 +135,7 @@ def test_run_wizard_existing_data_flow(tmp_path: Path, monkeypatch: pytest.Monke
             "Helicobacter pylori",       # organism
             "1",                          # existing data
             "",                            # accept default input path
+            "2",                           # how many genomes to process
             "",                            # accept default stages
         ]
     )
@@ -139,6 +150,7 @@ def test_run_wizard_existing_data_flow(tmp_path: Path, monkeypatch: pytest.Monke
     assert config["project"]["organism"] == "Helicobacter pylori"
     assert config["data_mode"] == "existing"
 
+    assert captured_kwargs["limit"] == 2
     assert captured_kwargs["execute_annotation"] is True
     assert captured_kwargs["execute_amr"] is True
     assert captured_kwargs["execute_virulence"] is True
