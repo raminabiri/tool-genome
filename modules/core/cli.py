@@ -8,6 +8,7 @@ terminal -- feed it a queue of scripted answers instead.
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 from typing import Callable
@@ -42,11 +43,22 @@ def ask(prompt: str, input_fn: InputFn = input) -> str:
     return input_fn(prompt).strip()
 
 
-def ask_project_name(input_fn: InputFn = input) -> str:
+def slugify_project_name(name: str) -> str:
+    """Normalize any project-name spelling to one canonical folder name,
+    so "Helicobacter pylori", "helicobacter_pylori", and "HELICOBACTER
+    PYLORI" all resolve to the same projects/ folder instead of each
+    spawning a new one (which is exactly what happened before this
+    existed)."""
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", name.strip().lower()).strip("_")
+    return slug or "project"
+
+
+def ask_project_name(default: str, input_fn: InputFn = input) -> str:
     while True:
-        name = ask("Project name: ", input_fn)
+        raw = ask(f"Project name [{default}]: ", input_fn)
+        name = raw or default
         if name:
-            return name
+            return slugify_project_name(name)
         print("Project name cannot be empty.")
 
 
@@ -173,11 +185,15 @@ def download_genomes(organism: str, databases: tuple[str, ...], max_genomes: int
 
 
 def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
-    project_name = ask_project_name(input_fn)
+    organism = ask_organism(input_fn)
+    # Suggest the organism's own slug as the project name, so by default
+    # one organism == one folder. The user can still override it (e.g. two
+    # separate projects on the same organism), but the common path no
+    # longer depends on everyone typing the exact same spelling.
+    project_name = ask_project_name(slugify_project_name(organism), input_fn)
     project_root = PROJECTS_DIR / project_name
     project_root.mkdir(parents=True, exist_ok=True)
 
-    organism = ask_organism(input_fn)
     data_mode = ask_data_mode(input_fn)
 
     if data_mode == "download":

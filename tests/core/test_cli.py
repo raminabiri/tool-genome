@@ -6,9 +6,11 @@ import yaml
 import modules.core.cli as cli_module
 from modules.core.cli import (
     ask_databases,
+    ask_project_name,
     ask_selected_stages,
     download_genomes,
     run_wizard,
+    slugify_project_name,
 )
 from modules.core.runner import PipelineRunResult
 
@@ -22,6 +24,26 @@ def make_input_fn(answers):
         return queue.pop(0)
 
     return input_fn
+
+
+def test_slugify_project_name_normalizes_spelling_variants():
+    # This is exactly the bug that produced 4 different projects/ folders
+    # for the same organism: "Helicobacter pylori", "HELICOBACTER PYLORI",
+    # and "helicobacter_pylori" must all resolve to one slug.
+    assert slugify_project_name("Helicobacter pylori") == "helicobacter_pylori"
+    assert slugify_project_name("HELICOBACTER PYLORI") == "helicobacter_pylori"
+    assert slugify_project_name("helicobacter_pylori") == "helicobacter_pylori"
+    assert slugify_project_name("  Helicobacter   pylori!! ") == "helicobacter_pylori"
+
+
+def test_ask_project_name_accepts_suggested_default():
+    input_fn = make_input_fn([""])
+    assert ask_project_name("helicobacter_pylori", input_fn) == "helicobacter_pylori"
+
+
+def test_ask_project_name_slugifies_custom_input():
+    input_fn = make_input_fn(["My Custom Project"])
+    assert ask_project_name("default_slug", input_fn) == "my_custom_project"
 
 
 def test_ask_databases_parses_comma_separated_indices():
@@ -131,8 +153,8 @@ def test_run_wizard_existing_data_flow(tmp_path: Path, monkeypatch: pytest.Monke
 
     input_fn = make_input_fn(
         [
-            "demo",                      # project name
             "Helicobacter pylori",       # organism
+            "demo",                      # project name (overrides the suggested slug)
             "1",                          # existing data
             "",                            # accept default input path
             "2",                           # how many genomes to process
@@ -180,8 +202,8 @@ def test_run_wizard_download_flow_invokes_ncbi_with_limit(
 
     input_fn = make_input_fn(
         [
-            "demo2",                      # project name
             "Helicobacter pylori",        # organism
+            "demo2",                      # project name (overrides the suggested slug)
             "2",                            # download
             "1",                            # database: ncbi
             "3",                            # genome count
