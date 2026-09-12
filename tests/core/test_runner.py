@@ -1105,3 +1105,73 @@ def test_runner_plasmid_hgt_skipped_without_plasmid_hits(tmp_path: Path):
 
     assert result.plasmid_classified_genomes == 0
     assert not (project / "output" / "plasmid_hgt").exists()
+
+
+def test_runner_runs_genomic_epidemiology(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    def fake_execute_snippy(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "snps.txt").write_text(
+            "Reference\t/fake/ref.fna\nVariant-SNP\t1\nVariantTotal\t1\n", encoding="utf-8"
+        )
+        return SnippyResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_execute_snippy_core(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.txt").write_text(
+            "ID\tLENGTH\tALIGNED\tUNALIGNED\tVARIANT\tHET\tMASKED\tLOWCOV\n"
+            "g2\t18\t18\t0\t1\t0\t0\t0\n",
+            encoding="utf-8",
+        )
+        (plan.output_dir / f"{plan.prefix}.aln").write_text(
+            ">g2\nATGCGCATGCGCATGCGC\n>Reference\nATGCGCATGCGCATGCGC\n", encoding="utf-8"
+        )
+        return SnippyCoreResult(executed=True, returncode=0, stderr="")
+
+    def fake_execute_iqtree(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.treefile").write_text(
+            "(g2:0.1,Reference:0.1);", encoding="utf-8"
+        )
+        (plan.output_dir / f"{plan.prefix}.iqtree").write_text(
+            "Best-fit model according to BIC: TVM+ASC\n", encoding="utf-8"
+        )
+        return IQTreeResult(executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_snippy", fake_execute_snippy)
+    monkeypatch.setattr(runner_module, "execute_snippy_core", fake_execute_snippy_core)
+    monkeypatch.setattr(runner_module, "execute_iqtree", fake_execute_iqtree)
+
+    result = run_existing_project(
+        config, execute_variants=True, execute_phylogeny=True, execute_epidemiology=True,
+        epi_metadata={
+            "g2": {"collection_date": "2015", "geo_location": "Iran: Tehran"},
+            "Reference": {"collection_date": "2016", "geo_location": "Iran: Shiraz"},
+        },
+    )
+
+    assert result.epi_genomes_dated == 2
+    assert result.transmission_candidates_found == 1
+    assert result.root_to_tip_r_squared is not None
+
+    epi_dir = project / "output" / "epidemiology"
+    report_lines = (epi_dir / "epidemiology_report.tsv").read_text(encoding="utf-8").splitlines()
+    assert report_lines[0].split("\t") == [
+        "genome_id", "lineage_id", "cluster_id", "collection_date", "geo_location", "root_to_tip_distance",
+    ]
+    assert len(report_lines) == 3  # header + g2 + Reference
+
+    transmission_lines = (epi_dir / "transmission_candidates.tsv").read_text(encoding="utf-8").splitlines()
+    assert len(transmission_lines) == 2  # header + 1 pair
+
+
+def test_runner_epidemiology_skipped_without_tree(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    result = run_existing_project(config, execute_epidemiology=True)
+
+    assert result.epi_genomes_dated == 0
+    assert not (project / "output" / "epidemiology").exists()

@@ -195,6 +195,19 @@ from modules.plasmid_hgt.hgt_detection import (
     load_contig_sequences,
     write_hgt_candidates,
 )
+from modules.epidemiology.metadata import build_epi_metadata, write_epi_metadata
+from modules.epidemiology.outbreak_cluster import build_cluster_epi_summary, write_cluster_epi_summary
+from modules.epidemiology.transmission_analysis import (
+    find_transmission_candidates,
+    write_transmission_candidates,
+)
+from modules.epidemiology.root_to_tip import (
+    build_root_to_tip_points,
+    compute_root_to_tip_distances,
+    fit_root_to_tip_regression,
+    write_root_to_tip_points,
+)
+from modules.epidemiology.epidemiology_report import build_epidemiology_report, write_epidemiology_report
 
 
 @dataclass(frozen=True)
@@ -249,6 +262,10 @@ class PipelineRunResult:
     plasmid_borne_virulence_found: int = 0
     hgt_candidates_found: int = 0
     plasmid_network_edges: int = 0
+    epi_genomes_dated: int = 0
+    epi_clusters_summarized: int = 0
+    transmission_candidates_found: int = 0
+    root_to_tip_r_squared: float | None = None
     provenance: int = 0
 
 
@@ -340,6 +357,17 @@ def run_existing_project(
     # per-gene GC distribution) -- not a tuned/invented cutoff. Set to
     # None to report every gene's GC z-score with no filtering.
     hgt_min_abs_zscore: float | None = 2.0,
+    execute_epidemiology: bool = False,
+    # Collection date / geographic location per genome -- ALWAYS caller-
+    # supplied (e.g. {"G001": {"collection_date": "2015-06", "geo_location":
+    # "Iran: Tehran"}}), never fetched or invented; real public assembly
+    # records frequently lack this entirely (see README).
+    epi_metadata: dict[str, dict[str, str]] | None = None,
+    # Transmission-candidate thresholds: both optional, no built-in
+    # default -- what counts as "close" genomically/temporally is
+    # organism- and outbreak-specific.
+    transmission_max_patristic_distance: float | None = None,
+    transmission_max_time_difference_years: float | None = None,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -1460,6 +1488,8 @@ def run_existing_project(
     lineages_assigned = 0
     clusters_assigned = 0
     phylogeny_qc_passed: bool | None = None
+    tree = None
+    assignments: tuple = ()
 
     if execute_phylogeny and core_alignment_path is None:
         logger.info(
@@ -1477,7 +1507,6 @@ def run_existing_project(
         iqtree_result = execute_iqtree(iqtree_plan)
 
         best_fit_model = None
-        tree = None
         if iqtree_result.returncode == 0:
             treefile = phylogeny_root / f"{iqtree_config.prefix}.treefile"
             report = phylogeny_root / f"{iqtree_config.prefix}.iqtree"
@@ -1586,7 +1615,60 @@ def run_existing_project(
         )
 
     # -------------------------------------------------
-    # 23. Final result
+    # 23. Genomic Epidemiology (opt-in)
+    #
+    # Reuses Phase 21's real tree and cluster assignments -- needs
+    # execute_phylogeny=True to have produced them. Collection date and
+    # geographic location are ALWAYS caller-supplied (epi_metadata) --
+    # never fetched or invented; real public assembly records frequently
+    # lack this entirely (see README's honest example: none of this
+    # project's 5 real H. pylori genomes have a real collection_date).
+    # -------------------------------------------------
+
+    epi_genomes_dated = 0
+    epi_clusters_summarized = 0
+    transmission_candidates_found = 0
+    root_to_tip_r_squared: float | None = None
+
+    if execute_epidemiology and tree is None:
+        logger.info(
+            "Genomic epidemiology skipped: no phylogeny tree available "
+            "(requires execute_phylogeny=True with a successful IQ-TREE run)."
+        )
+    elif execute_epidemiology:
+        epi_root = output_root / "epidemiology"
+        epi_rows = build_epi_metadata(epi_metadata or {})
+        epi_genomes_dated = sum(1 for row in epi_rows if row.decimal_year is not None)
+        write_epi_metadata(epi_rows, epi_root / "epi_metadata.tsv")
+
+        cluster_summaries = build_cluster_epi_summary(assignments, epi_rows)
+        epi_clusters_summarized = len(cluster_summaries)
+        write_cluster_epi_summary(cluster_summaries, epi_root / "cluster_epi_summary.tsv")
+
+        transmission_candidates = find_transmission_candidates(
+            tree, epi_rows, transmission_max_patristic_distance, transmission_max_time_difference_years,
+        )
+        transmission_candidates_found = len(transmission_candidates)
+        write_transmission_candidates(transmission_candidates, epi_root / "transmission_candidates.tsv")
+
+        root_to_tip_points = build_root_to_tip_points(tree, epi_rows)
+        write_root_to_tip_points(root_to_tip_points, epi_root / "root_to_tip.tsv")
+        regression = fit_root_to_tip_regression(root_to_tip_points)
+        if regression is not None:
+            root_to_tip_r_squared = regression.r_squared
+
+        root_to_tip_distances = compute_root_to_tip_distances(tree)
+        epidemiology_report_rows = build_epidemiology_report(assignments, epi_rows, root_to_tip_distances)
+        write_epidemiology_report(epidemiology_report_rows, epi_root / "epidemiology_report.tsv")
+
+        logger.info(
+            "Genomic epidemiology: %d genome(s) dated, %d cluster(s) summarized, "
+            "%d transmission candidate(s), root-to-tip R²=%s",
+            epi_genomes_dated, epi_clusters_summarized, transmission_candidates_found, root_to_tip_r_squared,
+        )
+
+    # -------------------------------------------------
+    # 24. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -1640,6 +1722,10 @@ def run_existing_project(
         plasmid_borne_virulence_found=plasmid_borne_virulence_found,
         hgt_candidates_found=hgt_candidates_found,
         plasmid_network_edges=plasmid_network_edges,
+        epi_genomes_dated=epi_genomes_dated,
+        epi_clusters_summarized=epi_clusters_summarized,
+        transmission_candidates_found=transmission_candidates_found,
+        root_to_tip_r_squared=root_to_tip_r_squared,
         provenance=provenance_count,
     )
 

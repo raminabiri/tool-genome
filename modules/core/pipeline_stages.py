@@ -132,6 +132,19 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
             "execute_plasmid_hgt": True,
         },
     ),
+    PipelineStage(
+        key="epidemiology",
+        label="Genomic Epidemiology (needs the phylogeny stage + caller-supplied dates/locations)",
+        # Off by default: needs the phylogeny stage's real tree as input
+        # -- the wizard should offer this together with "phylogeny", not
+        # alone. Collection date/location are always caller-supplied
+        # (epi_metadata); this stage does nothing meaningful without them
+        # even when enabled. No new conda env (pure analysis).
+        enabled_by_default=False,
+        kwargs={
+            "execute_epidemiology": True,
+        },
+    ),
 )
 
 

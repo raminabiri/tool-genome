@@ -4,7 +4,7 @@
 
 A modular, organism-agnostic bacterial genomics pipeline: quality control and standardization, annotation, and a growing set of downstream analyses (AMR, virulence, toxin-antitoxin systems, and more per the roadmap below). It is being **developed and tested against real *Helicobacter pylori* genomes**, but the codebase itself names no organism anywhere — every analysis is driven by caller-supplied configuration (organism string, tool choice, thresholds), so the same code runs unchanged for any bacterium.
 
-> **Status**: Phases 1-9 and 11-13 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 14-15 are next (Phase 10, Pangenomics, deliberately deferred — see [Current status](#current-status)). This file is kept up to date every time a phase is added.
+> **Status**: Phases 1-9 and 11-14 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phase 15 is next (Phase 10, Pangenomics, deliberately deferred — see [Current status](#current-status)). This file is kept up to date every time a phase is added.
 
 ## Table of contents
 
@@ -101,6 +101,15 @@ genomepipe.py               interactive wizard entry point
         field) against which contigs a plasmid replicon was found on. HGT candidate detection
         uses GC-content compositional-anomaly scoring (a real, standard, independent method,
         NOT the pangenome-accessory-gene method -- Phase 10 is deliberately deferred, see below).
+     12. Genomic Epidemiology (opt-in: execute_epidemiology)
+        modules/epidemiology/*  -- reuses stage 10's real tree and cluster assignments. Collection
+        date/geographic location are ALWAYS caller-supplied (epi_metadata), never fetched or
+        invented -- real public assembly records frequently lack them entirely (see limitations
+        below). Outbreak/cluster summaries join Phase 12's clusters with this metadata; transmission-
+        candidate detection flags genome pairs close in BOTH patristic distance and sampling time
+        (both thresholds optional, no built-in default); root-to-tip regression is the same real
+        temporal-signal diagnostic TempEst reports (slope/R²), explicitly not a molecular-clock model
+        fit. One combined per-genome epidemiology_report.tsv ties everything together.
 ```
 
 Every opt-in phase follows the same internal pattern: build a reference resource once per run (a BLAST db, an HMM subset), loop over accepted genomes logging progress per genome (so a 30-minute run doesn't look hung), write a hits table + a presence/absence matrix + a per-genome summary report, per phase.
@@ -115,7 +124,7 @@ projects/<name>/
     qc/, standardized/, provenance/
     annotation/<genome_id>/     the tool's own output files + manifest.json
     amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/, phylogeny/,
-    plasmid_hgt/
+    plasmid_hgt/, epidemiology/
 ```
 
 ## Current status
@@ -137,7 +146,8 @@ As of this writing (kept current — see the standing rule at the top of this se
 | 11 | SNP / Indel / Core-genome Analysis | ✅ Done | `snippy` (--ctgs mode) + `snippy-core`; mutation annotation via snippy's bundled SnpEff (needs an annotated GenBank reference) |
 | 12 | Phylogenomics & Lineage Analysis | ✅ Done | `iqtree` (ModelFinder + optional ultrafast bootstrap) on Phase 11's core-genome alignment; lineage/cluster assignment via patristic-distance single-linkage grouping (see limitations below) |
 | 13 | Plasmid & Horizontal Gene Transfer Analysis | ✅ Done | Plasmid classification + relatedness network (reuses Phase 8's PlasmidFinder hits) + plasmid-borne gene/AMR/virulence association + GC-content compositional-anomaly HGT candidate detection (see limitations below) |
-| 14-15 | Genomic Epidemiology, Phenotype Integration | ⬜ Not started | See the audited roadmap |
+| 14 | Genomic Epidemiology | ✅ Done | Caller-supplied temporal/geographic metadata + outbreak/cluster summaries (reuses Phase 12's clusters) + transmission-candidate detection + root-to-tip regression (see limitations below) |
+| 15 | Phenotype Integration | ⬜ Not started | See the audited roadmap |
 | 16-20 | Comparative Analysis, Integration, Validation, Publication, Manuscript | ⬜ Not started | See the audited roadmap |
 
 **Known, honest limitations** (not bugs — documented so nobody re-discovers them the hard way):
@@ -153,6 +163,9 @@ As of this writing (kept current — see the standing rule at the top of this se
 - **Phase 10 (Pangenomics) was deliberately reordered after phases 11-15**, a maintainer decision, not a technical blocker: standard core-genome SNP/phylogeny workflows (`snippy`/`snippy-core`, then a tree tool) build their own core-genome alignment directly and don't need a full pangenome (Roary/Panaroo) first. Phase 13's HGT-candidate-detection subphase is the one place this reorder has a real, visible effect (see the next entry): it uses a GC-content method instead of the pangenome-accessory-gene method that phase would normally use, and can be strengthened once phase 10 eventually lands.
 - **HGT candidate detection (Phase 13.4) is composition-based, not pangenome-based.** It flags genes whose GC% deviates (as a z-score) from their own genome's per-gene GC distribution — real, standard, and independent of Phase 10, but it only catches HGT events with a real compositional signature (genes from a donor with different GC content/codon usage, not yet "ameliorated" toward the recipient genome's composition by selection). Anciently-acquired genes that have converged toward the host genome's composition, or HGT between organisms with similar GC%, will not be flagged by this method — that is a real, known limitation of composition-based HGT detection generally, not specific to this implementation. Verified for real on *E. coli* O157:H7 Sakai (a genome with two well-characterized real plasmids): 328 of 5,443 genes were flagged at |z| ≥ 2 against a genome-wide mean GC% of 50.47%, a real, plausible compositional-outlier count for a genome carrying multiple mobile elements.
 - **Plasmid-gene/AMR/virulence association only ever asserts plasmid-borne positively.** A gene not flagged as plasmid-borne is not proven chromosomal — it just means no PlasmidFinder replicon marker was found on its contig, and novel/untyped plasmid replicons exist that PlasmidFinder's database doesn't cover. Verified for real on the same *E. coli* O157:H7 genome: PlasmidFinder correctly identified both real plasmids (pOSAK1: `Col(pHAD28)_1`, pO157: `IncFIB(AP001918)_1`), and exactly the 88 genes actually located on those two plasmid contigs (out of 5,443 total) were correctly flagged plasmid-borne — including 7 of the real virulence factors VFDB detected, consistent with pO157's well-documented virulence gene content (e.g. hemolysin).
+- **Collection date and geographic location (Phase 14) are always caller-supplied, never fetched or invented.** This is a real, honest gap worth stating plainly: none of the 5 real *H. pylori* genomes used to develop this pipeline have a real `collection_date` BioSample attribute, and only one (GCA_000020245.1, BioSample SAMN02604319) has a real `geo_loc_name` ("Peru: Shimaa (Amazonian region)") — these fields only became standard practice in more recent genomic-surveillance submissions. A real outbreak investigation will have this in its own lab/surveillance records even when the public NCBI deposit doesn't carry it; this pipeline's job is to consume that caller-supplied metadata correctly, not to fabricate it. Dates support ISO-8601 partial precision (year/year-month/year-month-day) converted to a decimal year, the same precision-handling convention TempEst/BEAST use.
+- **Transmission-candidate detection (Phase 14.4) is a heuristic, not transmission-network reconstruction.** It flags genome pairs close in BOTH real patristic tree distance and real sampling-date difference — the same two signals a real outbreak investigation looks at together — but it is not TransPhylo or any dedicated transmission-tree tool (those explicitly model within-host diversity and the sampling process; out of scope here). Both distance and time thresholds default to `None` (report every dated pair) rather than an invented cutoff, since what counts as "close" is organism- and outbreak-specific.
+- **Root-to-tip regression (Phase 14.5) needs a properly rooted tree to mean anything, and this pipeline does not root one for you.** IQ-TREE (Phase 12) produces an unrooted tree; without a real outgroup (or another principled rooting choice) supplied by the caller before this analysis runs, the "root" Biopython parses it with is arbitrary, and the regression's R²/slope are not meaningful — this mirrors a real, standard caveat of the method itself (TempEst does its own best-fitting-root search, which this module deliberately does not attempt). This is a diagnostic (does the tree show clock-like signal at all?), explicitly not a molecular-clock/phylodynamic model fit — that needs a dedicated tool (BEAST, TreeTime) with an explicit substitution-rate model.
 - **Variant calling reference selection is per-run, not per-organism.** `reference_genome_id` defaults to the first accepted genome, which is arbitrary from run to run unless pinned explicitly — for real comparative work across repeated runs, callers should pass an explicit `reference_genome_id` rather than relying on genome discovery order. Mutation-effect annotation (EFFECT/GENE/PRODUCT columns) is empty when the chosen reference genome wasn't itself annotated (no GenBank output) — an honest partial result (logged as a warning), not a crash.
 - **Lineage/cluster assignment (Phase 12) is a generic distance-threshold method, not a species-specific typing scheme.** It groups genomes connected by a chain of pairwise patristic tree distances at or below a caller-supplied threshold (single-linkage) — the same real, standard approach used for SNP-distance outbreak clustering in genomic epidemiology, but it is NOT something like GPSC (pneumococcus) or a disease-specific lineage nomenclature. Both the "lineage" and "cluster" thresholds default to `None` (skipped entirely) rather than an invented number — there is no universal distance cutoff that means the same thing across different bacteria, so the caller must supply one that makes sense for their organism and data.
 - **Phylogeny quality depends on how many genomes went into it.** Ultrafast bootstrap (real IQ-TREE feature, on by default here) needs at least 4 taxa to be meaningful; a real run with exactly 3 genomes still produces a tree (unrooted, no polytomy resolution needed) but bootstrap support values are less informative with so few taxa — this is standard phylogenetics, not a bug, but worth knowing before reading too much into support values on a small pilot run.
@@ -192,12 +205,14 @@ modules/
   phylogenomics/            iqtree wrapping, patristic-distance lineage/cluster assignment, phylogeny QC
   plasmid_hgt/              plasmid classification/network, plasmid-gene/AMR/virulence association,
                             GC-content compositional-anomaly HGT candidate detection
+  epidemiology/             caller-supplied temporal/geo metadata, outbreak/cluster summaries,
+                            transmission-candidate detection, root-to-tip regression
   download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
   provenance/               checksums, run metadata
   utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's
                             exact test, curated-Pfam-subset HMM screening)
   assembly/, function/, gene_analysis/, merge/,
-  reporting/, structure/    reserved for phases 10, 14-20, currently empty
+  reporting/, structure/    reserved for phases 10, 15-20, currently empty
 tests/                      pytest, mirrors the modules/ layout
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```
