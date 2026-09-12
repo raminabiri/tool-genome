@@ -142,6 +142,14 @@ from modules.utils.profile_comparison import (
     compare_groups as compare_mge_groups,
     write_group_association as write_mge_group_association,
 )
+from modules.typing.mlst_screen import (
+    MLSTConfig,
+    execute_mlst,
+    parse_mlst_tsv,
+    plan_mlst,
+    write_mlst_calls,
+)
+from modules.typing.mlst_qc import assess_mlst_quality
 
 
 @dataclass(frozen=True)
@@ -176,6 +184,10 @@ class PipelineRunResult:
     plasmid_genomes_found: int = 0
     is_genomes_with_hits: int = 0
     prophage_genomes_with_hits: int = 0
+    typing_screened: int = 0
+    mlst_calls_found: int = 0
+    typing_qc_pass: int = 0
+    typing_qc_fail: int = 0
     provenance: int = 0
 
 
@@ -234,6 +246,9 @@ def run_existing_project(
     is_max_evalue: float = 1e-10,
     prophage_max_evalue: float = 1e-10,
     mge_groups: dict[str, bool] | None = None,
+    execute_typing: bool = False,
+    mlst_conda_env: str | None = None,
+    mlst_scheme: str | None = None,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -1135,7 +1150,72 @@ def run_existing_project(
             write_mge_group_association(mge_association, mge_root / "mobile_element_group_association.tsv")
 
     # -------------------------------------------------
-    # 19. Final result
+    # 19. MLST / Genotyping (opt-in)
+    #
+    # `mlst` auto-detects the matching PubMLST scheme itself (BLASTs
+    # against every scheme it bundles) -- no organism-to-scheme mapping
+    # needed here. Works directly on genome nucleotide sequence, like
+    # the TADB/VFDB/CARD/PlasmidFinder screens above.
+    #
+    # cgMLST (chewBBACA) is NOT included: three separate real conda
+    # install attempts (default version, an older 3.3.9 pin, and a
+    # 580s-timeout retry) all failed/timed out in this environment --
+    # the same class of dependency-resolution friction as
+    # CRISPRCasTyper, MOB-suite, and Phigaro. Even where it installs
+    # cleanly, chewBBACA also needs a pre-built, species-specific allele
+    # -calling schema (not just "run it on any genome" like mlst) --
+    # a real, separate piece of follow-up work, documented rather than
+    # silently dropped.
+    # -------------------------------------------------
+
+    typing_screened = 0
+    mlst_calls_found = 0
+    typing_qc_pass = 0
+    typing_qc_fail = 0
+
+    if execute_typing:
+        typing_root = output_root / "typing"
+        mlst_config = MLSTConfig(
+            output_root=typing_root / "mlst_screen", conda_env=mlst_conda_env, scheme=mlst_scheme,
+        )
+
+        total_typing = len(accepted)
+        all_calls = []
+
+        for index, result in enumerate(accepted, 1):
+            logger.info(
+                "Typing %d/%d: %s starting...",
+                index, total_typing, result.genome_id,
+            )
+            fasta = standardized_root / f"{result.genome_id}.fna"
+            mlst_plan = plan_mlst(result.genome_id, fasta, mlst_config)
+            mlst_run_result = execute_mlst(mlst_plan)
+            typing_screened += 1
+
+            mlst_tsv = mlst_plan.output_file if mlst_run_result.returncode == 0 else None
+            call = parse_mlst_tsv(result.genome_id, mlst_tsv)
+            if call is not None:
+                all_calls.append(call)
+                if call.scheme not in ("", "-"):
+                    mlst_calls_found += 1
+
+            qc_result = assess_mlst_quality(result.genome_id, call)
+            if qc_result.passed:
+                typing_qc_pass += 1
+            else:
+                typing_qc_fail += 1
+
+            logger.info(
+                "Typing %d/%d: %s finished (scheme=%s, ST=%s, qc_passed=%s)",
+                index, total_typing, result.genome_id,
+                call.scheme if call else None, call.sequence_type if call else None,
+                qc_result.passed,
+            )
+
+        write_mlst_calls(tuple(all_calls), typing_root / "mlst_calls.tsv")
+
+    # -------------------------------------------------
+    # 20. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -1169,6 +1249,10 @@ def run_existing_project(
         plasmid_genomes_found=plasmid_genomes_found,
         is_genomes_with_hits=is_genomes_with_hits,
         prophage_genomes_with_hits=prophage_genomes_with_hits,
+        typing_screened=typing_screened,
+        mlst_calls_found=mlst_calls_found,
+        typing_qc_pass=typing_qc_pass,
+        typing_qc_fail=typing_qc_fail,
         provenance=provenance_count,
     )
 

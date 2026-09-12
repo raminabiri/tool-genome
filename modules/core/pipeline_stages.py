@@ -83,6 +83,19 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
             "mge_conda_env": "genomepipe_tools",
         },
     ),
+    PipelineStage(
+        key="typing",
+        label="MLST Genotyping (mlst, auto-detected PubMLST scheme)",
+        # Off by default: needs its own dedicated conda env (mlst_env) due
+        # to a Perl-version conflict with genomepipe_tools. cgMLST
+        # (chewBBACA) is not offered here -- repeated real install
+        # attempts failed on this machine (see README limitations).
+        enabled_by_default=False,
+        kwargs={
+            "execute_typing": True,
+            "mlst_conda_env": "mlst_env",
+        },
+    ),
 )
 
 

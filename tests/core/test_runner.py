@@ -11,6 +11,7 @@ from modules.annotation.executor import AnnotationRunResult
 from modules.annotation.output_validator import AnnotationValidationResult
 from modules.core.runner import run_existing_project
 from modules.defense.crispr_screen import MincedResult
+from modules.typing.mlst_screen import MLSTResult
 from modules.utils.pfam_hmm import HmmScanResult
 from modules.toxin_antitoxin.pfam_screen import PfamTAScreenResult
 from modules.toxin_antitoxin.screen import TAScreenResult
@@ -799,3 +800,49 @@ def test_runner_mobile_elements_skips_pfam_layer_without_annotation(
 
     assert result.plasmid_genomes_found == 0
     assert result.is_genomes_with_hits == 0
+
+
+def test_runner_runs_typing_and_writes_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_mlst(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text(
+            "genome.fna\thelicobacter\t3033\tatpA(2568)\tefp(53)\n", encoding="utf-8"
+        )
+        return MLSTResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_mlst", fake_execute_mlst)
+
+    result = run_existing_project(config, execute_typing=True)
+
+    assert result.typing_screened == 1
+    assert result.mlst_calls_found == 1
+    assert result.typing_qc_pass == 1
+    assert result.typing_qc_fail == 0
+
+    calls_file = project / "output" / "typing" / "mlst_calls.tsv"
+    lines = calls_file.read_text(encoding="utf-8").splitlines()
+    assert lines[0].split("\t") == ["genome_id", "scheme", "st", "alleles"]
+    assert "helicobacter" in lines[1]
+    assert "3033" in lines[1]
+
+
+def test_runner_typing_flags_no_scheme_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_mlst(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text("genome.fna\t-\t-\n", encoding="utf-8")
+        return MLSTResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_mlst", fake_execute_mlst)
+
+    result = run_existing_project(config, execute_typing=True)
+
+    assert result.typing_screened == 1
+    assert result.mlst_calls_found == 0
+    assert result.typing_qc_pass == 0
+    assert result.typing_qc_fail == 1

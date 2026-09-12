@@ -4,7 +4,7 @@
 
 A modular, organism-agnostic bacterial genomics pipeline: quality control and standardization, annotation, and a growing set of downstream analyses (AMR, virulence, toxin-antitoxin systems, and more per the roadmap below). It is being **developed and tested against real *Helicobacter pylori* genomes**, but the codebase itself names no organism anywhere — every analysis is driven by caller-supplied configuration (organism string, tool choice, thresholds), so the same code runs unchanged for any bacterium.
 
-> **Status**: Phases 1-6 of the [roadmap](#roadmap) are complete and verified against real data. This file is kept up to date every time a phase is added — see [Current status](#current-status) for the authoritative, current picture.
+> **Status**: Phases 1-9 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). This file is kept up to date every time a phase is added — see [Current status](#current-status) for the authoritative, current picture.
 
 ## Table of contents
 
@@ -70,6 +70,11 @@ genomepipe.py               interactive wizard entry point
         Pfam-HMM subsets for IS elements and prophage hallmark genes (needs annotation's protein
         output, shares modules/utils/pfam_hmm.py) + genomic island count reused from Phase 5's
         IslandPath-DIMOB run rather than re-detected
+     8. MLST genotyping (opt-in: execute_typing)
+        modules/typing/*  -- `mlst` (Torsten Seemann), which auto-detects the matching PubMLST
+        scheme per genome via its own bundled BLAST database (~144 schemes) -- no organism-to-
+        scheme mapping table in this codebase, so the no-hardcoding rule holds naturally here.
+        cgMLST (chewBBACA) is not wired in -- see limitations below.
 ```
 
 Every opt-in phase follows the same internal pattern: build a reference resource once per run (a BLAST db, an HMM subset), loop over accepted genomes logging progress per genome (so a 30-minute run doesn't look hung), write a hits table + a presence/absence matrix + a per-genome summary report, per phase.
@@ -83,7 +88,7 @@ projects/<name>/
   output/
     qc/, standardized/, provenance/
     annotation/<genome_id>/     the tool's own output files + manifest.json
-    amr/, virulence/, toxin_antitoxin/
+    amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/
 ```
 
 ## Current status
@@ -100,7 +105,8 @@ As of this writing (kept current — see the standing rule at the top of this se
 | 6 | Toxin-Antitoxin Systems | ✅ Done | TADB/BLAST + a curated Pfam-HMM domain layer (see limitations below) |
 | 7 | CRISPR-Cas, Restriction-Modification & Defense Systems | ✅ Done | minced (CRISPR arrays) + curated Pfam-HMM for Cas genes and R-M systems (see limitations below) |
 | 8 | Mobile Genetic Elements | ✅ Done | PlasmidFinder (abricate) + curated Pfam-HMM for IS elements/prophage hallmark genes + genomic islands reused from Phase 5 (see limitations below) |
-| 9-20 | MLST/cgMLST, Pangenomics, SNP/Phylogenomics, Epidemiology, ... | ⬜ Not started | See the audited roadmap |
+| 9 | MLST / Genotyping | ✅ Mostly done | MLST via `mlst` (auto-detected PubMLST scheme, ST assignment, allele calls) + typing QC; cgMLST (chewBBACA, subphase 9.4) out of scope — real install failures (see limitations below) |
+| 10-20 | Pangenomics, SNP/Phylogenomics, Epidemiology, ... | ⬜ Not started | See the audited roadmap |
 
 **Known, honest limitations** (not bugs — documented so nobody re-discovers them the hard way):
 
@@ -111,6 +117,7 @@ As of this writing (kept current — see the standing rule at the top of this se
 - **CRISPR-Cas typing** (Phase 7) is hallmark-domain presence, not a dedicated typer's output. CRISPRCasTyper was attempted first (a more complete, actively-maintained tool) but its conda/pip dependency resolution failed repeatedly in this environment after real effort; documented as a real gap. Because Pfam often splits one large effector (Cas9, Cas3) into several small structural-domain families, an early version of the Cas screen used too loose an e-value cutoff (1e-5) and let 3 unrelated genes weakly cross-match a small Cas3 fragment (~1e-9) alongside a real Cas9 hit (~1e-69), falsely calling "Type I present" too. The default was tightened to 1e-10 after this was caught via a real positive-control genome (*Streptococcus pyogenes*, the organism Cas9 was discovered in) -- verified to keep the real Cas9 and drop the cross-reactive calls.
 - **Restriction-Modification detection is methylase-biased.** Real REBASE BLAST integration (the standard, most complete approach) was attempted -- the server responds to HEAD requests but every GET/download attempt of its reference sequence file timed out or failed from this environment -- and is left as a documented follow-up rather than silently dropped. The Pfam-HMM fallback used instead reliably detects methyltransferases (the "M" side) and Type I specificity/restriction subunits, but under-detects restriction endonucleases generally, which are famously poorly conserved at the sequence level even within one specificity class -- this is exactly why REBASE itself is BLAST-based rather than a small curated domain set.
 - **Mobile genetic elements coverage is real but partial by design.** Plasmid detection is PlasmidFinder replicon typing (solid, but not full mobility/relaxase typing -- MOB-suite would give that; its conda install repeatedly timed out here). Prophage detection is hallmark-*gene* presence (terminase/capsid/phage-integrase Pfam domains), explicitly *not* full prophage region/boundary detection, which needs a dedicated tool (Phigaro, PHASTEST) -- Phigaro's conda install also failed/timed out. IS element detection (13 curated transposase Pfam domains) is real and verified but narrower than a dedicated tool like ISEScan, which installs via conda but turned out to be runtime-broken here (ships an unmaintained Python 3.5 with a missing scipy) -- a useful general lesson: a clean `conda install` exit code does not mean a tool actually runs; always verify with `--help`/`--version` before wiring one in.
+- **cgMLST (Phase 9.4) is not implemented.** chewBBACA is the standard tool for this and was attempted 3 separate times (default version: timed out; pinned to `chewbbaca=3.3.9`: timed out at 580s; a longer retry of the same pin: the environment was never actually created, `EnvironmentLocationNotFound`). Rather than fake or approximate cgMLST, this subphase is documented as a real, permanent gap on this machine — traditional 7-gene MLST (subphases 9.1-9.3, 9.5, 9.6) is fully implemented and verified instead. MLST itself needed its own conda environment (`mlst_env`) pinned to `mlst=2.23.0` — the default-resolved version pulled a Perl newer than what actually got installed alongside it (`Perl v5.32.0 required--this is only v5.26.2`).
 
 ## Real tool dependencies
 
@@ -118,10 +125,11 @@ Genomepipe wraps real external bioinformatics tools rather than reimplementing t
 
 | Environment | Tools |
 |---|---|
-| `genomepipe_tools` | Prokka, Bakta, AMRFinderPlus, abricate (CARD/VFDB/...), BLAST+, HMMER, NCBI `datasets` CLI, sra-tools |
+| `genomepipe_tools` | Prokka, Bakta, AMRFinderPlus, abricate (CARD/VFDB/PlasmidFinder/...), BLAST+, HMMER, minced, NCBI `datasets` CLI, sra-tools |
 | `islandpath_env` | IslandPath-DIMOB |
+| `mlst_env` | `mlst` (pinned to `mlst=2.23.0` — see limitations) |
 
-Reference databases used: Bakta's bundled database (also reused for the Pfam-HMM toxin-antitoxin layer — no separate Pfam-A download needed), NCBI AMRFinderPlus database, abricate's CARD/VFDB databases, TADB (toxin-antitoxin BLAST reference, built once per project from a real download).
+Reference databases used: Bakta's bundled database (also reused for the Pfam-HMM toxin-antitoxin/defense/mobile-elements layers — no separate Pfam-A download needed), NCBI AMRFinderPlus database, abricate's CARD/VFDB/PlasmidFinder databases, TADB (toxin-antitoxin BLAST reference, built once per project from a real download), `mlst`'s bundled PubMLST scheme set (~144 schemes, auto-detected per genome).
 
 None of these paths or environment names are hardcoded into pipeline logic — they're all caller-supplied configuration (see `modules/core/cli.py`'s constants for this machine's actual paths, which is exactly the kind of thing that should move to a config file if this ever runs on a second machine).
 
@@ -139,12 +147,13 @@ modules/
   toxin_antitoxin/          TADB/BLAST, Pfam-HMM domain screening, pairing
   defense/                  minced (CRISPR arrays), Pfam-HMM Cas/R-M domain screening, profile matrix
   mobile_elements/          PlasmidFinder, Pfam-HMM IS/prophage domain screening, profile matrix
+  typing/                   MLST via `mlst` (auto-detected PubMLST scheme, ST + allele calls), typing QC
   download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
   provenance/               checksums, run metadata
   utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's
                             exact test, curated-Pfam-subset HMM screening)
   assembly/, function/, gene_analysis/, genome_comparison/, merge/,
-  reporting/, structure/, typing/    reserved for phases 9-20, currently empty
+  reporting/, structure/    reserved for phases 10-20, currently empty
 tests/                      pytest, mirrors the modules/ layout
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```
