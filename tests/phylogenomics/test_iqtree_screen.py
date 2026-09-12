@@ -1,0 +1,76 @@
+from pathlib import Path
+
+from modules.phylogenomics.iqtree_screen import (
+    IQTreeConfig,
+    execute_iqtree,
+    parse_best_fit_model,
+    plan_iqtree,
+)
+
+# Real IQ-TREE output, captured from an actual run on a real core-genome
+# alignment built by snippy-core from 4 real H. pylori genomes -- not
+# hand-typed.
+REAL_IQTREE_REPORT_EXCERPT = (
+    "IQ-TREE 3.1.3 built Jul 26 2026\n\n"
+    "Input data: 4 sequences with 105891 nucleotide sites\n\n"
+    "ModelFinder\n-----------\n\n"
+    "Best-fit model according to BIC: TVM+ASC\n\n"
+    "List of models sorted by BIC scores: \n"
+)
+
+REAL_TREEFILE = (
+    "(GCA_000008785.1_ASM878v1_genomic:0.2705426792,"
+    "(GCA_000011725.1_ASM1172v1_genomic:0.2017379658,"
+    "GCA_000013245.1_ASM1324v1_genomic:0.1182172035)96:0.0315573246,"
+    "Reference:0.1068591493);"
+)
+
+
+def test_plan_iqtree_builds_command(tmp_path: Path):
+    config = IQTreeConfig(output_root=tmp_path / "tree", threads=2, bootstrap_replicates=1000, seed=42)
+    plan = plan_iqtree(tmp_path / "core.aln", config)
+
+    assert "-s" in plan.command and str(tmp_path / "core.aln") in plan.command
+    assert "-B" in plan.command and "1000" in plan.command
+    assert "--seed" in plan.command and "42" in plan.command
+    assert plan.output_dir == tmp_path / "tree"
+
+
+def test_plan_iqtree_without_bootstrap(tmp_path: Path):
+    config = IQTreeConfig(output_root=tmp_path / "tree", bootstrap_replicates=None)
+    plan = plan_iqtree(tmp_path / "core.aln", config)
+
+    assert "-B" not in plan.command
+
+
+def test_plan_iqtree_wraps_conda_env(tmp_path: Path):
+    config = IQTreeConfig(output_root=tmp_path / "tree", conda_env="iqtree_env")
+    plan = plan_iqtree(tmp_path / "core.aln", config)
+
+    assert plan.command[:5] == ("conda", "run", "-n", "iqtree_env", "--no-capture-output")
+
+
+def test_execute_iqtree_runs_command(tmp_path: Path):
+    config = IQTreeConfig(output_root=tmp_path / "tree")
+    plan = plan_iqtree(tmp_path / "core.aln", config)
+    fake_plan = plan.__class__(
+        alignment=plan.alignment, output_dir=plan.output_dir, prefix=plan.prefix, command=("true",),
+    )
+
+    result = execute_iqtree(fake_plan)
+
+    assert result.executed is True
+    assert result.returncode == 0
+
+
+def test_parse_best_fit_model_real_report(tmp_path: Path):
+    report = tmp_path / "tree.iqtree"
+    report.write_text(REAL_IQTREE_REPORT_EXCERPT, encoding="utf-8")
+
+    model = parse_best_fit_model(report)
+
+    assert model == "TVM+ASC"
+
+
+def test_parse_best_fit_model_missing_file_returns_none():
+    assert parse_best_fit_model(None) is None

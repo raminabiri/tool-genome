@@ -165,6 +165,18 @@ from modules.genome_comparison.snippy_core import (
     write_core_genome_stats,
 )
 from modules.genome_comparison.variant_qc import VariantQCCriteria, assess_variant_quality
+from modules.phylogenomics.iqtree_screen import (
+    IQTreeConfig,
+    execute_iqtree,
+    parse_best_fit_model,
+    plan_iqtree,
+)
+from modules.phylogenomics.tree_analysis import (
+    build_lineage_assignments,
+    load_tree,
+    write_lineage_assignments,
+)
+from modules.phylogenomics.phylogeny_qc import PhylogenyQCCriteria, assess_phylogeny_quality
 
 
 @dataclass(frozen=True)
@@ -208,6 +220,11 @@ class PipelineRunResult:
     core_genome_genomes: int = 0
     variant_qc_pass: int = 0
     variant_qc_fail: int = 0
+    phylogeny_built: bool = False
+    phylogeny_taxa: int = 0
+    lineages_assigned: int = 0
+    clusters_assigned: int = 0
+    phylogeny_qc_passed: bool | None = None
     provenance: int = 0
 
 
@@ -281,6 +298,18 @@ def run_existing_project(
     variants_mapqual: int = 60,
     variants_basequal: int = 13,
     variant_qc_criteria: VariantQCCriteria | None = None,
+    execute_phylogeny: bool = False,
+    phylogeny_conda_env: str | None = None,
+    phylogeny_bootstrap_replicates: int | None = 1000,
+    phylogeny_threads: int = 2,
+    # Lineage/cluster grouping thresholds are patristic tree-distance
+    # cutoffs -- there is no universal "correct" number across bacteria,
+    # so both are opt-in and caller-supplied; leaving either unset skips
+    # that grouping rather than guessing a threshold.
+    lineage_distance_threshold: float | None = None,
+    cluster_distance_threshold: float | None = None,
+    phylogeny_metadata: dict[str, dict[str, str]] | None = None,
+    phylogeny_qc_criteria: PhylogenyQCCriteria | None = None,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -1277,6 +1306,7 @@ def run_existing_project(
     core_genome_genomes = 0
     variant_qc_pass = 0
     variant_qc_fail = 0
+    core_alignment_path: Path | None = None
 
     if execute_variants and len(accepted) < 2:
         logger.info(
@@ -1361,6 +1391,9 @@ def run_existing_project(
                 core_genome_genomes = len(core_stats)
                 core_stats_by_id = {stat.genome_id: stat for stat in core_stats}
                 write_core_genome_stats(core_stats, variants_root / "core_genome_stats.tsv")
+                core_aln_candidate = core_plan.output_dir / f"{core_config.prefix}.aln"
+                if core_aln_candidate.is_file():
+                    core_alignment_path = core_aln_candidate
 
         qc_criteria = variant_qc_criteria or VariantQCCriteria()
         for genome_id, snippy_result, summary in per_genome_results:
@@ -1373,7 +1406,77 @@ def run_existing_project(
                 variant_qc_fail += 1
 
     # -------------------------------------------------
-    # 21. Final result
+    # 21. Phylogenomics & Lineage Analysis (opt-in)
+    #
+    # Builds directly on Phase 20's core-genome alignment (snippy-core's
+    # core.aln) -- no separate multiple-sequence-alignment step, and no
+    # dependency on Phase 10 (Pangenomics, not yet implemented; roadmap
+    # order deliberately changed by the maintainer -- see README). Model
+    # selection (ModelFinder) always runs; nothing about the
+    # substitution model is organism-specific.
+    #
+    # Lineage assignment and cluster detection (roadmap 12.4/12.5) are
+    # the SAME generic method (single-linkage grouping of leaves by
+    # patristic tree distance) at two independently caller-supplied
+    # thresholds -- neither has a built-in default, since there is no
+    # universal "correct" distance cutoff across bacteria. Leaving a
+    # threshold unset skips that grouping rather than guessing one.
+    # -------------------------------------------------
+
+    phylogeny_built = False
+    phylogeny_taxa = 0
+    lineages_assigned = 0
+    clusters_assigned = 0
+    phylogeny_qc_passed: bool | None = None
+
+    if execute_phylogeny and core_alignment_path is None:
+        logger.info(
+            "Phylogeny skipped: no core-genome alignment available "
+            "(requires execute_variants=True with a successful snippy-core run)."
+        )
+    elif execute_phylogeny:
+        phylogeny_root = output_root / "phylogeny"
+        iqtree_config = IQTreeConfig(
+            output_root=phylogeny_root, conda_env=phylogeny_conda_env,
+            bootstrap_replicates=phylogeny_bootstrap_replicates, threads=phylogeny_threads,
+        )
+        logger.info("Phylogeny: building core-genome tree with IQ-TREE...")
+        iqtree_plan = plan_iqtree(core_alignment_path, iqtree_config)
+        iqtree_result = execute_iqtree(iqtree_plan)
+
+        best_fit_model = None
+        tree = None
+        if iqtree_result.returncode == 0:
+            treefile = phylogeny_root / f"{iqtree_config.prefix}.treefile"
+            report = phylogeny_root / f"{iqtree_config.prefix}.iqtree"
+            best_fit_model = parse_best_fit_model(report)
+            if treefile.is_file():
+                tree = load_tree(treefile)
+                phylogeny_built = True
+                phylogeny_taxa = tree.count_terminals()
+
+        logger.info(
+            "Phylogeny: finished (returncode=%s, model=%s, taxa=%s)",
+            iqtree_result.returncode, best_fit_model, phylogeny_taxa,
+        )
+
+        if tree is not None:
+            assignments = build_lineage_assignments(
+                tree, lineage_distance_threshold, cluster_distance_threshold,
+            )
+            lineages_assigned = sum(1 for a in assignments if a.lineage_id is not None)
+            clusters_assigned = sum(1 for a in assignments if a.cluster_id is not None)
+            write_lineage_assignments(
+                assignments, phylogeny_root / "lineage_assignments.tsv", phylogeny_metadata,
+            )
+
+        qc_criteria = phylogeny_qc_criteria or PhylogenyQCCriteria()
+        phylogeny_qc_passed = assess_phylogeny_quality(
+            iqtree_result, best_fit_model, tree, qc_criteria,
+        ).passed
+
+    # -------------------------------------------------
+    # 22. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -1416,6 +1519,11 @@ def run_existing_project(
         core_genome_genomes=core_genome_genomes,
         variant_qc_pass=variant_qc_pass,
         variant_qc_fail=variant_qc_fail,
+        phylogeny_built=phylogeny_built,
+        phylogeny_taxa=phylogeny_taxa,
+        lineages_assigned=lineages_assigned,
+        clusters_assigned=clusters_assigned,
+        phylogeny_qc_passed=phylogeny_qc_passed,
         provenance=provenance_count,
     )
 

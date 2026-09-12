@@ -4,7 +4,7 @@
 
 A modular, organism-agnostic bacterial genomics pipeline: quality control and standardization, annotation, and a growing set of downstream analyses (AMR, virulence, toxin-antitoxin systems, and more per the roadmap below). It is being **developed and tested against real *Helicobacter pylori* genomes**, but the codebase itself names no organism anywhere — every analysis is driven by caller-supplied configuration (organism string, tool choice, thresholds), so the same code runs unchanged for any bacterium.
 
-> **Status**: Phases 1-9 and 11 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 12-15 are next (Phase 10, Pangenomics, deliberately deferred — see [Current status](#current-status)). This file is kept up to date every time a phase is added.
+> **Status**: Phases 1-9, 11, and 12 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 13-15 are next (Phase 10, Pangenomics, deliberately deferred — see [Current status](#current-status)). This file is kept up to date every time a phase is added.
 
 ## Table of contents
 
@@ -84,6 +84,15 @@ genomepipe.py               interactive wizard entry point
         needs no separate SnpEff wrapper: when the reference has real annotation output from
         stage 2 (a GenBank file), snippy's own bundled SnpEff fills in EFFECT/GENE/PRODUCT/AA_POS
         automatically -- verified with this project's own Bakta GenBank output as reference.
+     10. Phylogenomics & Lineage Analysis (opt-in: execute_phylogeny)
+        modules/phylogenomics/*  -- `iqtree` builds a maximum-likelihood tree directly from
+        stage 9's core-genome alignment (no separate alignment step, and no dependency on
+        Phase 10/Pangenomics -- see the roadmap reorder note below), with ModelFinder always
+        selecting the substitution model (nothing hardcoded) and optional ultrafast bootstrap.
+        Lineage assignment and cluster detection are the SAME generic method (single-linkage
+        grouping by patristic tree distance) at two independently caller-supplied thresholds --
+        neither has a built-in default, since there is no universal "correct" cutoff across
+        bacteria.
 ```
 
 Every opt-in phase follows the same internal pattern: build a reference resource once per run (a BLAST db, an HMM subset), loop over accepted genomes logging progress per genome (so a 30-minute run doesn't look hung), write a hits table + a presence/absence matrix + a per-genome summary report, per phase.
@@ -97,7 +106,7 @@ projects/<name>/
   output/
     qc/, standardized/, provenance/
     annotation/<genome_id>/     the tool's own output files + manifest.json
-    amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/
+    amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/, phylogeny/
 ```
 
 ## Current status
@@ -117,7 +126,8 @@ As of this writing (kept current — see the standing rule at the top of this se
 | 9 | MLST / Genotyping | ✅ Mostly done | MLST via `mlst` (auto-detected PubMLST scheme, ST assignment, allele calls) + typing QC; cgMLST (chewBBACA, subphase 9.4) out of scope — real install failures (see limitations below) |
 | 10 | Pangenomics | ⬜ Deliberately deferred | Reordered after phases 11-15 (maintainer decision — phases 11/12 don't need a pangenome, they build core-genome alignment directly via Snippy/snippy-core) |
 | 11 | SNP / Indel / Core-genome Analysis | ✅ Done | `snippy` (--ctgs mode) + `snippy-core`; mutation annotation via snippy's bundled SnpEff (needs an annotated GenBank reference) |
-| 12-15 | Phylogenomics, Plasmid/HGT, Genomic Epidemiology, Phenotype Integration | ⬜ Not started | See the audited roadmap |
+| 12 | Phylogenomics & Lineage Analysis | ✅ Done | `iqtree` (ModelFinder + optional ultrafast bootstrap) on Phase 11's core-genome alignment; lineage/cluster assignment via patristic-distance single-linkage grouping (see limitations below) |
+| 13-15 | Plasmid/HGT, Genomic Epidemiology, Phenotype Integration | ⬜ Not started | See the audited roadmap |
 | 16-20 | Comparative Analysis, Integration, Validation, Publication, Manuscript | ⬜ Not started | See the audited roadmap |
 
 **Known, honest limitations** (not bugs — documented so nobody re-discovers them the hard way):
@@ -132,6 +142,8 @@ As of this writing (kept current — see the standing rule at the top of this se
 - **cgMLST (Phase 9.4) is not implemented.** chewBBACA is the standard tool for this and was attempted 3 separate times (default version: timed out; pinned to `chewbbaca=3.3.9`: timed out at 580s; a longer retry of the same pin: the environment was never actually created, `EnvironmentLocationNotFound`). Rather than fake or approximate cgMLST, this subphase is documented as a real, permanent gap on this machine — traditional 7-gene MLST (subphases 9.1-9.3, 9.5, 9.6) is fully implemented and verified instead. MLST itself needed its own conda environment (`mlst_env`) pinned to `mlst=2.23.0` — the default-resolved version pulled a Perl newer than what actually got installed alongside it (`Perl v5.32.0 required--this is only v5.26.2`).
 - **Phase 10 (Pangenomics) was deliberately reordered after phases 11-15**, a maintainer decision, not a technical blocker: standard core-genome SNP/phylogeny workflows (`snippy`/`snippy-core`, then a tree tool) build their own core-genome alignment directly and don't need a full pangenome (Roary/Panaroo) first. The one exception is phase 13's planned HGT-candidate-detection subphase, which is normally supported by pangenome accessory-gene data (which genes are present only in some lineages); until phase 10 exists, that subphase will use a GC-content/codon-usage-anomaly method instead — a real, standard, independent method for flagging HGT candidates, just not the pangenome-based one — and can be revisited once phase 10 lands.
 - **Variant calling reference selection is per-run, not per-organism.** `reference_genome_id` defaults to the first accepted genome, which is arbitrary from run to run unless pinned explicitly — for real comparative work across repeated runs, callers should pass an explicit `reference_genome_id` rather than relying on genome discovery order. Mutation-effect annotation (EFFECT/GENE/PRODUCT columns) is empty when the chosen reference genome wasn't itself annotated (no GenBank output) — an honest partial result (logged as a warning), not a crash.
+- **Lineage/cluster assignment (Phase 12) is a generic distance-threshold method, not a species-specific typing scheme.** It groups genomes connected by a chain of pairwise patristic tree distances at or below a caller-supplied threshold (single-linkage) — the same real, standard approach used for SNP-distance outbreak clustering in genomic epidemiology, but it is NOT something like GPSC (pneumococcus) or a disease-specific lineage nomenclature. Both the "lineage" and "cluster" thresholds default to `None` (skipped entirely) rather than an invented number — there is no universal distance cutoff that means the same thing across different bacteria, so the caller must supply one that makes sense for their organism and data.
+- **Phylogeny quality depends on how many genomes went into it.** Ultrafast bootstrap (real IQ-TREE feature, on by default here) needs at least 4 taxa to be meaningful; a real run with exactly 3 genomes still produces a tree (unrooted, no polytomy resolution needed) but bootstrap support values are less informative with so few taxa — this is standard phylogenetics, not a bug, but worth knowing before reading too much into support values on a small pilot run.
 
 ## Real tool dependencies
 
@@ -143,8 +155,9 @@ Genomepipe wraps real external bioinformatics tools rather than reimplementing t
 | `islandpath_env` | IslandPath-DIMOB |
 | `mlst_env` | `mlst` (pinned to `mlst=2.23.0` — see limitations) |
 | `snippy_env` | `snippy` + `snippy-core` (bundles its own bwa, samtools, bcftools, freebayes, SnpEff 5.0, snp-sites) |
+| `iqtree_env` | `iqtree` 3.1.3 |
 
-Reference databases used: Bakta's bundled database (also reused for the Pfam-HMM toxin-antitoxin/defense/mobile-elements layers — no separate Pfam-A download needed), NCBI AMRFinderPlus database, abricate's CARD/VFDB/PlasmidFinder databases, TADB (toxin-antitoxin BLAST reference, built once per project from a real download), `mlst`'s bundled PubMLST scheme set (~144 schemes, auto-detected per genome). Variant calling (Phase 11) needs no separate reference database — the "reference" is always one of the project's own input genomes.
+Reference databases used: Bakta's bundled database (also reused for the Pfam-HMM toxin-antitoxin/defense/mobile-elements layers — no separate Pfam-A download needed), NCBI AMRFinderPlus database, abricate's CARD/VFDB/PlasmidFinder databases, TADB (toxin-antitoxin BLAST reference, built once per project from a real download), `mlst`'s bundled PubMLST scheme set (~144 schemes, auto-detected per genome). Variant calling (Phase 11) and phylogenomics (Phase 12) need no separate reference database — the "reference" is always one of the project's own input genomes, and the tree is built directly from Phase 11's own alignment output.
 
 None of these paths or environment names are hardcoded into pipeline logic — they're all caller-supplied configuration (see `modules/core/cli.py`'s constants for this machine's actual paths, which is exactly the kind of thing that should move to a config file if this ever runs on a second machine).
 
@@ -164,12 +177,13 @@ modules/
   mobile_elements/          PlasmidFinder, Pfam-HMM IS/prophage domain screening, profile matrix
   typing/                   MLST via `mlst` (auto-detected PubMLST scheme, ST + allele calls), typing QC
   genome_comparison/        snippy/snippy-core wrapping (SNP/indel calling, core-genome matrix), variant QC
+  phylogenomics/            iqtree wrapping, patristic-distance lineage/cluster assignment, phylogeny QC
   download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
   provenance/               checksums, run metadata
   utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's
                             exact test, curated-Pfam-subset HMM screening)
   assembly/, function/, gene_analysis/, merge/,
-  reporting/, structure/    reserved for phases 10, 12-20, currently empty
+  reporting/, structure/    reserved for phases 10, 13-20, currently empty
 tests/                      pytest, mirrors the modules/ layout
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```

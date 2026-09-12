@@ -13,6 +13,7 @@ from modules.core.runner import run_existing_project
 from modules.defense.crispr_screen import MincedResult
 from modules.genome_comparison.snippy_core import SnippyCoreResult
 from modules.genome_comparison.snippy_screen import SnippyResult
+from modules.phylogenomics.iqtree_screen import IQTreeResult
 from modules.typing.mlst_screen import MLSTResult
 from modules.utils.pfam_hmm import HmmScanResult
 from modules.toxin_antitoxin.pfam_screen import PfamTAScreenResult
@@ -961,3 +962,67 @@ def test_runner_variant_calling_respects_explicit_reference_genome_id(
 
     assert seen_query_genomes == ["g1"]
     assert result.variants_screened == 1
+
+
+def test_runner_builds_phylogeny_from_core_alignment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    def fake_execute_snippy(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "snps.txt").write_text(
+            "Reference\t/fake/ref.fna\nVariant-SNP\t1\nVariantTotal\t1\n", encoding="utf-8"
+        )
+        return SnippyResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_execute_snippy_core(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.txt").write_text(
+            "ID\tLENGTH\tALIGNED\tUNALIGNED\tVARIANT\tHET\tMASKED\tLOWCOV\n"
+            "g2\t18\t18\t0\t1\t0\t0\t0\n",
+            encoding="utf-8",
+        )
+        (plan.output_dir / f"{plan.prefix}.aln").write_text(
+            ">g2\nATGCGCATGCGCATGCGC\n>Reference\nATGCGCATGCGCATGCGC\n", encoding="utf-8"
+        )
+        return SnippyCoreResult(executed=True, returncode=0, stderr="")
+
+    def fake_execute_iqtree(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.treefile").write_text(
+            "(g2:0.1,Reference:0.1);", encoding="utf-8"
+        )
+        (plan.output_dir / f"{plan.prefix}.iqtree").write_text(
+            "Best-fit model according to BIC: TVM+ASC\n", encoding="utf-8"
+        )
+        return IQTreeResult(executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_snippy", fake_execute_snippy)
+    monkeypatch.setattr(runner_module, "execute_snippy_core", fake_execute_snippy_core)
+    monkeypatch.setattr(runner_module, "execute_iqtree", fake_execute_iqtree)
+
+    result = run_existing_project(
+        config, execute_variants=True, execute_phylogeny=True,
+        lineage_distance_threshold=10.0, cluster_distance_threshold=0.1,
+    )
+
+    assert result.phylogeny_built is True
+    assert result.phylogeny_taxa == 2
+    assert result.lineages_assigned == 2
+    assert result.clusters_assigned == 2
+    assert result.phylogeny_qc_passed is True
+
+    lineage_file = project / "output" / "phylogeny" / "lineage_assignments.tsv"
+    lines = lineage_file.read_text(encoding="utf-8").splitlines()
+    assert lines[0].split("\t") == ["genome_id", "lineage_id", "cluster_id"]
+    assert len(lines) == 3  # header + 2 genomes
+
+
+def test_runner_phylogeny_skipped_without_core_alignment(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    result = run_existing_project(config, execute_phylogeny=True)
+
+    assert result.phylogeny_built is False
+    assert not (project / "output" / "phylogeny").exists()

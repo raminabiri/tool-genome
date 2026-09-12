@@ -108,6 +108,18 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
             "variants_conda_env": "snippy_env",
         },
     ),
+    PipelineStage(
+        key="phylogeny",
+        label="Phylogenomics & Lineage Analysis (IQ-TREE, needs the variants stage)",
+        # Off by default: needs its own dedicated conda env (iqtree_env)
+        # AND the variants stage's core-genome alignment as input -- the
+        # wizard should offer this together with "variants", not alone.
+        enabled_by_default=False,
+        kwargs={
+            "execute_phylogeny": True,
+            "phylogeny_conda_env": "iqtree_env",
+        },
+    ),
 )
 
 
