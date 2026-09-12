@@ -68,6 +68,10 @@ genomepipe.py               نقطهٔ ورود wizard تعاملی
         modules/toxin_antitoxin/*  -- TADB از طریق BLAST (سطح نوکلئوتید، بدون نیاز به annotation)
         + یک زیرمجموعهٔ curated از دامنه‌های Pfam-HMM (به خروجی پروتئین annotation نیاز دارد؛
         نسبت به BLAST روی توالی لفظی، به سیستم‌های واگرا/جدید حساس‌تر است)
+     ۶. CRISPR-Cas، Restriction-Modification و Defense Systems (اختیاری: execute_defense)
+        modules/defense/*  -- minced برای تشخیص آرایهٔ CRISPR (سطح نوکلئوتید، بدون نیاز به annotation)
+        + یک زیرمجموعهٔ curated از دامنه‌های Pfam-HMM برای ژن‌های Cas و سیستم‌های R-M (به خروجی
+        پروتئین annotation نیاز دارد، همان زیرساخت modules/utils/pfam_hmm.py فاز ۶ را به اشتراک می‌گذارد)
 ```
 
 هر فاز اختیاری از یک الگوی داخلی یکسان پیروی می‌کند: یک منبع مرجع را یک‌بار برای کل اجرا می‌سازد (دیتابیس BLAST، زیرمجموعهٔ HMM)، روی ژنوم‌های پذیرفته‌شده حلقه می‌زند و پیشرفت هر ژنوم را لاگ می‌کند (تا یک اجرای ۳۰ دقیقه‌ای گیرکرده به‌نظر نرسد)، و یک جدول hit + یک ماتریس حضور/غیاب + یک گزارش خلاصهٔ per-genome می‌نویسد.
@@ -96,7 +100,8 @@ projects/<name>/
 | ۴ | AMR Genomics | ✅ کامل | AMRFinderPlus + CARD (از طریق abricate) + جست‌وجوی کلیدواژه‌ای مکانیزم؛ موتاسیون‌های نقطه‌ای از پنل خودِ AMRFinderPlus استفاده می‌کنند نه یک پنل دستی جداگانه |
 | ۵ | Virulence & Pathogenicity | ✅ کامل | VFDB (از طریق abricate) + IslandPath-DIMOB؛ شباهت جفتی Jaccard + association بین گروه‌ها |
 | ۶ | سیستم‌های Toxin-Antitoxin | ✅ کامل | TADB/BLAST + یک لایهٔ Pfam-HMM curated (محدودیت‌ها را در پایین ببینید) |
-| ۷-۲۰ | CRISPR-Cas/Defense، Mobile Genetic Elements، MLST/cgMLST، Pangenomics، SNP/Phylogenomics، Epidemiology، ... | ⬜ شروع نشده | به roadmap ممیزی‌شده مراجعه کنید |
+| ۷ | CRISPR-Cas، Restriction-Modification و Defense Systems | ✅ کامل | minced (آرایه‌های CRISPR) + Pfam-HMM curated برای ژن‌های Cas و سیستم‌های R-M (محدودیت‌ها را در پایین ببینید) |
+| ۸-۲۰ | Mobile Genetic Elements، MLST/cgMLST، Pangenomics، SNP/Phylogenomics، Epidemiology، ... | ⬜ شروع نشده | به roadmap ممیزی‌شده مراجعه کنید |
 
 **محدودیت‌های واقعی و صادقانه** (باگ نیستند — مستند شده‌اند تا کسی مجبور نشود دوباره به سختی کشفشان کند):
 
@@ -104,6 +109,8 @@ projects/<name>/
 - **TADB** (مرجع BLAST توکسین-آنتی‌توکسین) یک snapshot از سال ۲۰۱۷ است. سیستم‌هایی که بعد از آن کشف/شناسایی شده‌اند، یا خیلی با نمونه‌های کاتالوگ‌شده متفاوت باشند، از قلم می‌افتند. لایهٔ Pfam-HMM (فاز ۶) تا حدی این را جبران می‌کند — پروفایل‌های HMM نسبت به BLAST روی توالی لفظی به هومولوگ‌های واگرا بهتر تعمیم می‌یابند — اما خودش هم به یک لیست curated از حدود ۳۱ خانوادهٔ Pfam که مشخصاً TA-محور هستند محدود است (نه هر خانوادهٔ Pfam که کلمهٔ «toxin» در اسمش دارد؛ چند مورد بی‌ربط — سم‌های حیوانی، سموم حشره‌کش Bt — بعد از بررسی واقعی توضیح Pfam‌شان عمداً حذف شدند).
 - **جفت‌سازی toxin-antitoxin** یک heuristic مبتنی بر مجاورت ژنومی است (ژن‌های مجاور/هم‌پوشان روی یک contig)، که این دقیقاً بیولوژی واقعی اپرون‌های TA نوع دوم است، نه فرضی مخصوص این پایپلاین — اما یعنی یک جفت واقعی که در یک assembly قطعه‌قطعه دقیقاً روی مرز دو contig افتاده باشد، به‌صورت دو hit تنها گزارش می‌شود، نه یک جفت.
 - **نتایج IslandPath-DIMOB به ابزار annotation وابسته‌اند**: در اجرای واقعی روی یک ژنوم یکسان، خروجی GenBank ساخته‌شده توسط Bakta ۲ جزیرهٔ بیماری‌زایی داد و خروجی Prokka برای همان توالی صفر — هر دو اجرا بدون خطا کامل شدند (با بررسی کامل لاگ IslandPath تایید شد، نه یک کرش)، که یک تفاوت واقعی در حساسیت HMM/دای‌نوکلئوتید-بایاس بین فراخوانی ژن دو annotator است، نه چیزی که با انتخاب یک عدد «درست» شود.
+- **Typing سیستم‌های CRISPR-Cas** (فاز ۷) بر اساس حضور دامنه‌های hallmark است، نه خروجی یک ابزار typing اختصاصی. CRISPRCasTyper (ابزاری کامل‌تر و فعالانه نگه‌داری‌شده) ابتدا امتحان شد اما نصبش (conda/pip) بارها به‌خاطر تداخل نسخهٔ biopython/tqdm و timeout حل‌کنندهٔ mamba شکست خورد — این یک محدودیت واقعی است، نه یک فرار از تلاش. چون Pfam معمولاً یک effector بزرگ (Cas9، Cas3) را به چند خانوادهٔ کوچک‌تر ساختاری می‌شکند، نسخهٔ اولیهٔ غربالگری Cas از آستانهٔ e-value خیلی سست (1e-5) استفاده می‌کرد و باعث می‌شد ۳ ژن نامرتبط به‌صورت ضعیف با یک قطعهٔ کوچک Cas3 (~1e-9) هم‌خوانی کاذب پیدا کنند، در کنار یک hit واقعی Cas9 (~1e-69) — یعنی «Type I» هم به‌اشتباه گزارش می‌شد. بعد از کشف این مورد روی یک ژنوم واقعیِ کنترل-مثبت (*Streptococcus pyogenes*، همان ارگانیسمی که Cas9 در آن کشف شد)، آستانهٔ پیش‌فرض به 1e-10 سخت‌گیرانه‌تر شد — تایید شد که Cas9 واقعی را نگه می‌دارد و hit های کاذب متقاطع را حذف می‌کند.
+- **تشخیص Restriction-Modification به سمت متیلاز متمایل است.** یکپارچه‌سازی واقعی با BLAST روی REBASE (رویکرد استاندارد و کامل‌تر) امتحان شد — سرور به درخواست‌های HEAD پاسخ می‌دهد اما هر تلاش GET/دانلود فایل توالی مرجع آن timeout یا خطای شبکه داد — و به‌عنوان یک کار بعدیِ مستند، نه چیزی که بی‌صدا کنار گذاشته شده باشد، ثبت شده. لایهٔ جایگزین Pfam-HMM به‌طور قابل‌اعتماد متیل‌ترانسفرازها (سمت «M») و زیرواحدهای اختصاصیت/محدودسازی نوع I را تشخیص می‌دهد، اما آنزیم‌های محدودکننده (restriction endonuclease) را به‌طور کلی کمتر تشخیص می‌دهد — چون این آنزیم‌ها حتی در یک کلاس اختصاصیت هم به‌طور معروفی کم‌حفاظت‌شده‌اند؛ دقیقاً همین دلیلی است که خودِ REBASE بر پایهٔ BLAST است نه یک لیست کوچک دامنهٔ curated.
 
 ## ابزارهای واقعی مورد استفاده
 
@@ -130,11 +137,13 @@ modules/
   amr/                      AMRFinderPlus، CARD/abricate، جست‌وجوی کلیدواژه‌ای مکانیزم
   virulence/                VFDB/abricate، IslandPath-DIMOB، مقایسهٔ پروفایل
   toxin_antitoxin/          TADB/BLAST، غربالگری دامنهٔ Pfam-HMM، جفت‌سازی
+  defense/                  minced (آرایه‌های CRISPR)، غربالگری دامنهٔ Pfam-HMM برای Cas/R-M، ماتریس پروفایل
   download/                 اداپتورهای NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG
   provenance/               checksum، متادیتای اجرا
-  utils/                    ابزارهای کمکی مشترک و مستقل از دامنه (wrapper اجرای abricate، تست دقیق فیشر)
-  assembly/, defense/, function/, gene_analysis/, genome_comparison/, merge/,
-  mobile_elements/, reporting/, structure/, typing/    رزرو شده برای فازهای ۷ تا ۲۰، فعلاً خالی
+  utils/                    ابزارهای کمکی مشترک و مستقل از دامنه (wrapper اجرای abricate، تست دقیق
+                            فیشر، غربالگری HMM با زیرمجموعهٔ curated از Pfam)
+  assembly/, function/, gene_analysis/, genome_comparison/, merge/,
+  mobile_elements/, reporting/, structure/, typing/    رزرو شده برای فازهای ۸ تا ۲۰، فعلاً خالی
 tests/                      pytest، هم‌ساختار با modules/
 projects/                   پوشه‌های پروژه به‌ازای هر ارگانیسم (config + input + output)، خارج از git
 ```

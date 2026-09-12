@@ -61,6 +61,10 @@ genomepipe.py               interactive wizard entry point
         modules/toxin_antitoxin/*  -- TADB via BLAST (nucleotide-level, works without annotation) +
         a curated Pfam-HMM domain subset (needs annotation's protein output; more sensitive to
         divergent/novel systems than literal-sequence BLAST)
+     6. CRISPR-Cas, Restriction-Modification & defense systems (opt-in: execute_defense)
+        modules/defense/*  -- minced for CRISPR array detection (nucleotide-level, works without
+        annotation) + a curated Pfam-HMM domain subset for Cas genes and R-M systems (needs
+        annotation's protein output, shares modules/utils/pfam_hmm.py's plumbing with Phase 6)
 ```
 
 Every opt-in phase follows the same internal pattern: build a reference resource once per run (a BLAST db, an HMM subset), loop over accepted genomes logging progress per genome (so a 30-minute run doesn't look hung), write a hits table + a presence/absence matrix + a per-genome summary report, per phase.
@@ -89,7 +93,8 @@ As of this writing (kept current — see the standing rule at the top of this se
 | 4 | AMR Genomics | ✅ Done | AMRFinderPlus + CARD (abricate) + mechanism-keyword screening; point mutations use AMRFinderPlus's own organism panel rather than a hand-built one |
 | 5 | Virulence & Pathogenicity | ✅ Done | VFDB (abricate) + IslandPath-DIMOB; pairwise Jaccard similarity + group association |
 | 6 | Toxin-Antitoxin Systems | ✅ Done | TADB/BLAST + a curated Pfam-HMM domain layer (see limitations below) |
-| 7-20 | CRISPR-Cas/Defense, Mobile Genetic Elements, MLST/cgMLST, Pangenomics, SNP/Phylogenomics, Epidemiology, ... | ⬜ Not started | See the audited roadmap |
+| 7 | CRISPR-Cas, Restriction-Modification & Defense Systems | ✅ Done | minced (CRISPR arrays) + curated Pfam-HMM for Cas genes and R-M systems (see limitations below) |
+| 8-20 | Mobile Genetic Elements, MLST/cgMLST, Pangenomics, SNP/Phylogenomics, Epidemiology, ... | ⬜ Not started | See the audited roadmap |
 
 **Known, honest limitations** (not bugs — documented so nobody re-discovers them the hard way):
 
@@ -97,6 +102,8 @@ As of this writing (kept current — see the standing rule at the top of this se
 - **TADB** (the toxin-antitoxin BLAST reference) is a 2017 snapshot. It will miss toxin-antitoxin systems discovered or characterized since, or ones too divergent from anything catalogued. The Pfam-HMM layer (Phase 6) partly compensates — HMM profiles generalize better to divergent homologs than literal sequence BLAST — but is itself limited to a curated list of ~31 Pfam families known to be TA-specific (not every Pfam family with "toxin" in its name; several unrelated ones — animal venoms, Bt insecticidal toxins — were deliberately excluded after checking their real Pfam description).
 - **Toxin-antitoxin pairing** is a genomic-proximity heuristic (adjacent/overlapping genes on the same contig), which is real type-II TA operon biology, not an assumption specific to this pipeline — but it means a real pair split across a contig break in a fragmented draft assembly will be reported as two orphan hits, not a pair.
 - **IslandPath-DIMOB results are annotation-tool-dependent**: run for real on the same genome, Bakta's GenBank output yielded 2 pathogenicity islands and Prokka's yielded 0 for the identical sequence — both runs completed cleanly (verified via the full IslandPath log, not a crash), reflecting a real HMM/dinucleotide-bias sensitivity difference between the two annotators' gene calls, not a bug to "fix" by picking one number.
+- **CRISPR-Cas typing** (Phase 7) is hallmark-domain presence, not a dedicated typer's output. CRISPRCasTyper was attempted first (a more complete, actively-maintained tool) but its conda/pip dependency resolution failed repeatedly in this environment after real effort; documented as a real gap. Because Pfam often splits one large effector (Cas9, Cas3) into several small structural-domain families, an early version of the Cas screen used too loose an e-value cutoff (1e-5) and let 3 unrelated genes weakly cross-match a small Cas3 fragment (~1e-9) alongside a real Cas9 hit (~1e-69), falsely calling "Type I present" too. The default was tightened to 1e-10 after this was caught via a real positive-control genome (*Streptococcus pyogenes*, the organism Cas9 was discovered in) -- verified to keep the real Cas9 and drop the cross-reactive calls.
+- **Restriction-Modification detection is methylase-biased.** Real REBASE BLAST integration (the standard, most complete approach) was attempted -- the server responds to HEAD requests but every GET/download attempt of its reference sequence file timed out or failed from this environment -- and is left as a documented follow-up rather than silently dropped. The Pfam-HMM fallback used instead reliably detects methyltransferases (the "M" side) and Type I specificity/restriction subunits, but under-detects restriction endonucleases generally, which are famously poorly conserved at the sequence level even within one specificity class -- this is exactly why REBASE itself is BLAST-based rather than a small curated domain set.
 
 ## Real tool dependencies
 
@@ -123,11 +130,13 @@ modules/
   amr/                      AMRFinderPlus, CARD/abricate, mechanism-keyword screening
   virulence/                VFDB/abricate, IslandPath-DIMOB, profile comparison
   toxin_antitoxin/          TADB/BLAST, Pfam-HMM domain screening, pairing
+  defense/                  minced (CRISPR arrays), Pfam-HMM Cas/R-M domain screening, profile matrix
   download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
   provenance/               checksums, run metadata
-  utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's exact test)
-  assembly/, defense/, function/, gene_analysis/, genome_comparison/, merge/,
-  mobile_elements/, reporting/, structure/, typing/    reserved for phases 7-20, currently empty
+  utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's
+                            exact test, curated-Pfam-subset HMM screening)
+  assembly/, function/, gene_analysis/, genome_comparison/, merge/,
+  mobile_elements/, reporting/, structure/, typing/    reserved for phases 8-20, currently empty
 tests/                      pytest, mirrors the modules/ layout
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```
