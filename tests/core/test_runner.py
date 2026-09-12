@@ -10,6 +10,7 @@ from modules.annotation.annotation_qc import AnnotationQCCriteria
 from modules.annotation.executor import AnnotationRunResult
 from modules.annotation.output_validator import AnnotationValidationResult
 from modules.core.runner import run_existing_project
+from modules.toxin_antitoxin.pfam_screen import PfamTAScreenResult
 from modules.toxin_antitoxin.screen import TAScreenResult
 from modules.virulence.pathogenicity_islands import IslandPathResult
 
@@ -497,3 +498,95 @@ def test_runner_writes_ta_group_association_when_groups_given(tmp_path: Path, mo
     assert result.ta_screened == 1
     association_file = project / "output" / "toxin_antitoxin" / "ta_group_association.tsv"
     assert association_file.exists()
+
+
+def test_runner_runs_pfam_ta_layer_when_annotation_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_plan(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "genome.gff3").write_text(
+            "##gff-version 3\n"
+            "contig1\tprodigal\tCDS\t1000\t1300\t.\t+\t0\tID=g1;locus_tag=g1;gene=yafQ;product=toxin\n"
+            "##FASTA\n>contig1\nACGT\n",
+            encoding="utf-8",
+        )
+        (plan.output_dir / "genome.faa").write_text(">g1\nMK\n", encoding="utf-8")
+        return AnnotationRunResult(
+            genome_id=plan.genome_id, executed=True, returncode=0, stderr="",
+            validation=AnnotationValidationResult(plan.genome_id, valid=True, missing_files=()),
+        )
+
+    def fake_prepare_reference_database(config):
+        return tmp_path / "fake_tadb_db"
+
+    def fake_execute_ta_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text("", encoding="utf-8")
+        return TAScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_extract_ta_hmm_subset(pfam_db, output_dir, conda_env=None):
+        return tmp_path / "fake_ta_pfam.hmm"
+
+    def fake_execute_pfam_ta_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        line = (
+            "YafQ_toxin           PF15738.11    88 g1                   -            105"
+            "   1.1e-31  108.5   0.1   1   1   3.2e-32   1e-28  90.6   0.1     1    88"
+            "     3    91     3    91 0.98 YafQ-like toxin"
+        )
+        plan.output_file.write_text(line + "\n", encoding="utf-8")
+        return PfamTAScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_plan", fake_execute_plan)
+    monkeypatch.setattr(runner_module, "prepare_reference_database", fake_prepare_reference_database)
+    monkeypatch.setattr(runner_module, "execute_ta_screen", fake_execute_ta_screen)
+    monkeypatch.setattr(runner_module, "extract_ta_hmm_subset", fake_extract_ta_hmm_subset)
+    monkeypatch.setattr(runner_module, "execute_pfam_ta_screen", fake_execute_pfam_ta_screen)
+
+    result = run_existing_project(
+        config,
+        execute_annotation=True,
+        execute_toxin_antitoxin=True,
+        ta_pfam_db=tmp_path / "pfam.h3m",
+    )
+
+    assert result.ta_screened == 1
+
+    hits_file = project / "output" / "toxin_antitoxin" / "ta_hits.tsv"
+    lines = hits_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2  # header + 1 pfam-sourced hit
+    assert "pfam_hmm" in lines[1]
+    assert "1000" in lines[1] and "1300" in lines[1]  # coordinates joined from gene catalog
+
+
+def test_runner_skips_pfam_ta_layer_without_annotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_prepare_reference_database(config):
+        return tmp_path / "fake_tadb_db"
+
+    def fake_execute_ta_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text("", encoding="utf-8")
+        return TAScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Pfam layer should not run without annotation output")
+
+    monkeypatch.setattr(runner_module, "prepare_reference_database", fake_prepare_reference_database)
+    monkeypatch.setattr(runner_module, "execute_ta_screen", fake_execute_ta_screen)
+    monkeypatch.setattr(runner_module, "extract_ta_hmm_subset", fail_if_called)
+
+    result = run_existing_project(
+        config,
+        execute_annotation=False,
+        execute_toxin_antitoxin=True,
+        ta_pfam_db=tmp_path / "pfam.h3m",
+    )
+
+    assert result.ta_screened == 1

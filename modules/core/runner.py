@@ -80,6 +80,14 @@ from modules.virulence.profile_comparison import (
 from modules.toxin_antitoxin.database import TADatabaseConfig, prepare_reference_database
 from modules.toxin_antitoxin.screen import TAScreenConfig, execute_ta_screen, plan_ta_screen
 from modules.toxin_antitoxin.hits import parse_ta_blast_tsv, write_ta_hits
+from modules.toxin_antitoxin.pfam_screen import (
+    PfamTAScreenConfig,
+    execute_pfam_ta_screen,
+    extract_ta_hmm_subset,
+    parse_pfam_ta_domtblout,
+    plan_pfam_ta_screen,
+    resolve_pfam_hits_to_ta_hits,
+)
 from modules.toxin_antitoxin.pairing import (
     build_ta_matrix,
     build_ta_report,
@@ -152,6 +160,13 @@ def run_existing_project(
     ta_min_identity: float = 50.0,
     ta_max_pair_distance: int = 300,
     ta_groups: dict[str, bool] | None = None,
+    # Complementary HMM-based layer (more sensitive to divergent/novel TA
+    # systems than the literal-sequence BLAST above). Opt-in via a real
+    # Pfam-A HMM database path (e.g. the one already bundled for Bakta
+    # annotation); skipped entirely if not given. Also needs annotation to
+    # have produced a protein FASTA + gene catalog for the genome.
+    ta_pfam_db: Path | None = None,
+    ta_pfam_max_evalue: float = 1e-5,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -747,6 +762,25 @@ def run_existing_project(
             min_identity=ta_min_identity,
         )
 
+        protein_path_by_genome = {row.genome_id: row.protein_path for row in summary_rows}
+        any_protein_available = any(
+            protein_path_by_genome.get(result.genome_id) is not None
+            and protein_path_by_genome[result.genome_id].is_file()
+            for result in accepted
+        )
+
+        pfam_hmm_db = None
+        if ta_pfam_db is not None and any_protein_available:
+            pfam_hmm_db = extract_ta_hmm_subset(
+                ta_pfam_db, ta_root / "pfam_reference", conda_env=ta_conda_env
+            )
+            pfam_screen_config = PfamTAScreenConfig(
+                output_root=ta_root / "pfam_screen",
+                hmm_db=pfam_hmm_db,
+                conda_env=ta_conda_env,
+                evalue=ta_pfam_max_evalue,
+            )
+
         ta_genome_ids = tuple(result.genome_id for result in accepted)
         total_ta = len(accepted)
         all_ta_hits = []
@@ -765,9 +799,20 @@ def run_existing_project(
             hits = parse_ta_blast_tsv(result.genome_id, ta_tsv, ta_min_identity)
             all_ta_hits.extend(hits)
 
+            pfam_hit_count = 0
+            protein_fasta = protein_path_by_genome.get(result.genome_id)
+            if pfam_hmm_db is not None and protein_fasta is not None and protein_fasta.is_file():
+                pfam_plan = plan_pfam_ta_screen(result.genome_id, protein_fasta, pfam_screen_config)
+                pfam_result = execute_pfam_ta_screen(pfam_plan)
+                pfam_domtblout = pfam_plan.output_file if pfam_result.returncode == 0 else None
+                pfam_hits = parse_pfam_ta_domtblout(result.genome_id, pfam_domtblout, ta_pfam_max_evalue)
+                pfam_ta_hits = resolve_pfam_hits_to_ta_hits(pfam_hits, gene_catalog)
+                all_ta_hits.extend(pfam_ta_hits)
+                pfam_hit_count = len(pfam_ta_hits)
+
             logger.info(
-                "Toxin-Antitoxin %d/%d: %s finished (%d raw hit(s))",
-                index, total_ta, result.genome_id, len(hits),
+                "Toxin-Antitoxin %d/%d: %s finished (%d BLAST hit(s), %d Pfam-HMM hit(s))",
+                index, total_ta, result.genome_id, len(hits), pfam_hit_count,
             )
 
         all_ta_hits = tuple(all_ta_hits)

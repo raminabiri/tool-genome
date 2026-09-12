@@ -27,6 +27,14 @@ class TAHit:
     end: int
     percent_identity: float
     evalue: float
+    # "blast_tadb" (literal-sequence match against TADB) or "pfam_hmm"
+    # (domain-profile match, modules.toxin_antitoxin.pfam_screen) -- these
+    # are different kinds of evidence with different confidence semantics,
+    # so callers reading percent_identity should check source first: for
+    # pfam_hmm hits it holds the HMM bitscore, not a real percent identity
+    # (HMM search has no such concept), kept only so the existing
+    # merge/pairing code's tie-breaking works unchanged for both sources.
+    source: str = "blast_tadb"
 
 
 def _parse_reference_id(sseqid: str) -> tuple[str, str, str]:
@@ -74,7 +82,7 @@ def write_ta_hits(hits: tuple[TAHit, ...], output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     header = [
         "genome_id", "contig", "role", "ta_type", "reference_id",
-        "description", "start", "end", "percent_identity", "evalue",
+        "description", "start", "end", "percent_identity", "evalue", "source",
     ]
     lines = ["\t".join(header)]
     for hit in hits:
@@ -83,7 +91,7 @@ def write_ta_hits(hits: tuple[TAHit, ...], output: Path) -> None:
                 [
                     hit.genome_id, hit.contig, hit.role, hit.ta_type, hit.reference_id,
                     hit.description, str(hit.start), str(hit.end),
-                    str(hit.percent_identity), str(hit.evalue),
+                    str(hit.percent_identity), str(hit.evalue), hit.source,
                 ]
             )
         )

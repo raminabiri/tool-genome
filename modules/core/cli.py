@@ -33,6 +33,7 @@ PROJECTS_DIR = ROOT / "projects"
 # Machine-specific default; move to a config file if/when this needs to
 # run on more than this one machine.
 BAKTA_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db"
+TA_PFAM_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db" / "pfam.h3m"
 
 # Only these are wired to real, working download execution today. DDBJ and
 # IMG are not: DDBJ's getentry only fetches by exact INSDC nucleotide
@@ -327,6 +328,11 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
         stage_kwargs.setdefault("amr_organism", organism.replace(" ", "_"))
     if stage_kwargs.get("annotation_tool") == "bakta":
         stage_kwargs.setdefault("annotation_database", BAKTA_DB_PATH)
+    if "toxin_antitoxin" in stages:
+        # The Pfam-HMM layer only actually runs per genome if annotation
+        # also produced a protein FASTA for it (see runner.py) -- safe to
+        # always offer the path here even if "annotation" wasn't selected.
+        stage_kwargs.setdefault("ta_pfam_db", TA_PFAM_DB_PATH)
 
     print("\nRunning pipeline...\n")
     result = run_existing_project(config_path, limit=genome_limit, genome_ids=genome_ids, **stage_kwargs)

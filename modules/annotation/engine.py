@@ -27,6 +27,14 @@ class AnnotationEngineConfig:
     # which real accession-derived genome_ids often do (e.g.
     # "GCA_000011725.1_ASM1172v1_genomic" + a contig suffix).
     compliant: bool = True
+    # Bakta renames contigs to its own scheme (e.g. "contig_1") by default,
+    # discarding the original header -- which then no longer matches the
+    # same contig's name as used by every other screen that runs directly
+    # against the standardized FASTA (BLAST-based TA/AMR/virulence), a real
+    # mismatch that silently breaks anything cross-referencing "contig" by
+    # string between annotation output and those. --keep-contig-headers
+    # keeps one consistent contig identity across the whole pipeline.
+    keep_contig_headers: bool = True
 
     def __post_init__(self) -> None:
         if self.cpus < 1:
@@ -109,6 +117,8 @@ class AnnotationEngine:
             ]
             if self.config.database:
                 command.extend(["--db", str(self.config.database)])
+            if self.config.keep_contig_headers:
+                command.append("--keep-contig-headers")
             if genus:
                 command.extend(["--genus", genus])
             if species:

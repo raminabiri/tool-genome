@@ -53,7 +53,7 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
     ),
     PipelineStage(
         key="toxin_antitoxin",
-        label="Toxin-Antitoxin Systems (TADB via BLAST)",
+        label="Toxin-Antitoxin Systems (TADB/BLAST + Pfam-HMM)",
         # Off by default (unlike the three above): its first run per
         # project downloads + builds a BLAST database, extra latency/
         # network dependency the other three don't have.

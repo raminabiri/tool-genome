@@ -45,6 +45,25 @@ def test_engine_includes_bakta_database_and_genus_when_configured(tmp_path: Path
     assert "Escherichia" in plan.command
 
 
+def test_engine_bakta_defaults_to_keep_contig_headers(tmp_path: Path):
+    # Without this, Bakta renames contigs to its own scheme, breaking
+    # anything that cross-references "contig" between annotation output
+    # and BLAST-based screens run against the same standardized FASTA
+    # (found via a real toxin-antitoxin pairing run producing zero pairs
+    # that should have matched).
+    engine = AnnotationEngine(AnnotationEngineConfig("bakta", tmp_path / "out"))
+    plan = engine.plan("G001", tmp_path / "G001.fasta", qc_passed=True)
+    assert "--keep-contig-headers" in plan.command
+
+
+def test_engine_bakta_keep_contig_headers_can_be_disabled(tmp_path: Path):
+    engine = AnnotationEngine(
+        AnnotationEngineConfig("bakta", tmp_path / "out", keep_contig_headers=False)
+    )
+    plan = engine.plan("G001", tmp_path / "G001.fasta", qc_passed=True)
+    assert "--keep-contig-headers" not in plan.command
+
+
 def test_engine_prokka_defaults_to_compliant_mode(tmp_path: Path):
     # Prokka enforces a <=37-char contig ID limit and fails on any genome_id
     # long enough to cross it (real accession-derived ids like
