@@ -10,6 +10,8 @@ from modules.annotation.annotation_qc import AnnotationQCCriteria
 from modules.annotation.executor import AnnotationRunResult
 from modules.annotation.output_validator import AnnotationValidationResult
 from modules.core.runner import run_existing_project
+from modules.defense.crispr_screen import MincedResult
+from modules.utils.pfam_hmm import HmmScanResult
 from modules.toxin_antitoxin.pfam_screen import PfamTAScreenResult
 from modules.toxin_antitoxin.screen import TAScreenResult
 from modules.virulence.pathogenicity_islands import IslandPathResult
@@ -590,3 +592,106 @@ def test_runner_skips_pfam_ta_layer_without_annotation(tmp_path: Path, monkeypat
     )
 
     assert result.ta_screened == 1
+
+
+def test_runner_runs_defense_systems_with_crispr_and_cas_hits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_plan(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "genome.gff3").write_text(
+            "##gff-version 3\n"
+            "contig1\tprodigal\tCDS\t1000\t1300\t.\t+\t0\tID=g1;locus_tag=g1;gene=cas9;product=Cas9\n"
+            "##FASTA\n>contig1\nACGT\n",
+            encoding="utf-8",
+        )
+        (plan.output_dir / "genome.faa").write_text(">g1\nMK\n", encoding="utf-8")
+        return AnnotationRunResult(
+            genome_id=plan.genome_id, executed=True, returncode=0, stderr="",
+            validation=AnnotationValidationResult(plan.genome_id, valid=True, missing_files=()),
+        )
+
+    def fake_execute_minced(plan, timeout=None):
+        plan.gff_output.parent.mkdir(parents=True, exist_ok=True)
+        plan.gff_output.write_text(
+            "##gff-version 3\n"
+            "contig1\tminced:0.4.2\trepeat_region\t10\t100\t3\t.\t.\t"
+            "ID=CRISPR1;rpt_type=direct;rpt_family=CRISPR;rpt_unit_seq=ACGTACGTACGTACGTACGTACGT\n",
+            encoding="utf-8",
+        )
+        return MincedResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_extract_hmm_subset(pfam_db, domain_names, output_dir, subset_name, conda_env=None):
+        return tmp_path / f"fake_{subset_name}.hmm"
+
+    def fake_execute_hmmscan(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        if "cas" in plan.output_file.name:
+            line = (
+                "Cas9_RuvC            PF22702.2    88 g1                   -            105"
+                "   1.1e-31  108.5   0.1   1   1   3.2e-32   1e-28  90.6   0.1     1    88"
+                "     3    91     3    91 0.98 Cas9 RuvC domain"
+            )
+            plan.output_file.write_text(line + "\n", encoding="utf-8")
+        else:
+            plan.output_file.write_text("", encoding="utf-8")
+        return HmmScanResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_plan", fake_execute_plan)
+    monkeypatch.setattr(runner_module, "execute_minced", fake_execute_minced)
+    monkeypatch.setattr(runner_module, "extract_hmm_subset", fake_extract_hmm_subset)
+    monkeypatch.setattr(runner_module, "execute_hmmscan", fake_execute_hmmscan)
+
+    result = run_existing_project(
+        config,
+        execute_annotation=True,
+        execute_defense=True,
+        defense_pfam_db=tmp_path / "pfam.h3m",
+    )
+
+    assert result.crispr_arrays_found == 1
+    assert result.cas_genomes_with_hits == 1
+    assert result.rm_genomes_with_hits == 0
+
+    defense_dir = project / "output" / "defense"
+    arrays_lines = (defense_dir / "crispr_arrays.tsv").read_text(encoding="utf-8").splitlines()
+    assert len(arrays_lines) == 2  # header + 1 array
+
+    matrix_lines = (defense_dir / "defense_matrix.tsv").read_text(encoding="utf-8").splitlines()
+    assert "crispr_array" in matrix_lines[0]
+    assert "cas_type_II" in matrix_lines[0]
+
+    report_lines = (defense_dir / "defense_report.tsv").read_text(encoding="utf-8").splitlines()
+    assert report_lines[1].split("\t")[1] == "1"  # crispr_arrays count
+    assert "type_II" in report_lines[1]
+
+
+def test_runner_defense_skips_pfam_layer_without_annotation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_minced(plan, timeout=None):
+        plan.gff_output.parent.mkdir(parents=True, exist_ok=True)
+        plan.gff_output.write_text("##gff-version 3\n", encoding="utf-8")
+        return MincedResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Cas/R-M Pfam layer should not run without annotation output")
+
+    monkeypatch.setattr(runner_module, "execute_minced", fake_execute_minced)
+    monkeypatch.setattr(runner_module, "extract_hmm_subset", fail_if_called)
+
+    result = run_existing_project(
+        config,
+        execute_annotation=False,
+        execute_defense=True,
+        defense_pfam_db=tmp_path / "pfam.h3m",
+    )
+
+    assert result.crispr_arrays_found == 0
+    assert result.cas_genomes_with_hits == 0

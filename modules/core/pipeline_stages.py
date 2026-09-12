@@ -63,6 +63,17 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
             "ta_conda_env": "genomepipe_tools",
         },
     ),
+    PipelineStage(
+        key="defense",
+        label="CRISPR-Cas, Restriction-Modification & Defense Systems (minced + Pfam-HMM)",
+        # Off by default, same reasoning as toxin_antitoxin: the Cas/R-M
+        # layer builds its own HMM subset on first use.
+        enabled_by_default=False,
+        kwargs={
+            "execute_defense": True,
+            "defense_conda_env": "genomepipe_tools",
+        },
+    ),
 )
 
 

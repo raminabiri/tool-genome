@@ -100,6 +100,32 @@ from modules.utils.profile_comparison import (
     compare_groups as compare_ta_groups,
     write_group_association as write_ta_group_association,
 )
+from modules.utils.pfam_hmm import (
+    HmmScanConfig,
+    execute_hmmscan,
+    extract_hmm_subset,
+    parse_domtblout,
+    plan_hmmscan,
+)
+from modules.defense.cas_domains import CAS_PFAM_DOMAINS
+from modules.defense.rm_domains import RM_PFAM_DOMAINS
+from modules.defense.crispr_screen import (
+    MincedConfig,
+    execute_minced,
+    parse_minced_gff,
+    plan_minced,
+    write_crispr_arrays,
+)
+from modules.defense.profile import (
+    build_defense_matrix,
+    build_defense_profile,
+    write_defense_matrix,
+    write_defense_report,
+)
+from modules.utils.profile_comparison import (
+    compare_groups as compare_defense_groups,
+    write_group_association as write_defense_group_association,
+)
 
 
 @dataclass(frozen=True)
@@ -128,6 +154,9 @@ class PipelineRunResult:
     pathogenicity_islands_found: int = 0
     ta_screened: int = 0
     ta_pairs_found: int = 0
+    crispr_arrays_found: int = 0
+    cas_genomes_with_hits: int = 0
+    rm_genomes_with_hits: int = 0
     provenance: int = 0
 
 
@@ -167,6 +196,19 @@ def run_existing_project(
     # have produced a protein FASTA + gene catalog for the genome.
     ta_pfam_db: Path | None = None,
     ta_pfam_max_evalue: float = 1e-5,
+    execute_defense: bool = False,
+    defense_conda_env: str | None = None,
+    defense_pfam_db: Path | None = None,
+    # Stricter than the TA Pfam layer's 1e-5: real-data testing (a genuine
+    # Streptococcus pyogenes Cas9, verified at ~1e-69) also surfaced 3
+    # unrelated genes weakly cross-matching the small "Cas3-like_C_2"
+    # domain fragment at ~1e-9, each on a different locus -- enough to
+    # falsely call "Type I present" alongside the real Type II. 1e-10
+    # keeps the real Cas9 hit (many orders of magnitude stronger) while
+    # excluding that class of borderline cross-reactivity.
+    cas_max_evalue: float = 1e-10,
+    rm_max_evalue: float = 1e-10,
+    defense_groups: dict[str, bool] | None = None,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -838,7 +880,117 @@ def run_existing_project(
             write_ta_group_association(ta_group_association, ta_root / "ta_group_association.tsv")
 
     # -------------------------------------------------
-    # 17. Final result
+    # 17. CRISPR-Cas, Restriction-Modification & Defense Systems (opt-in)
+    #
+    # CRISPR array detection (minced) works directly on genome nucleotide
+    # sequence, like the TADB/BLAST TA layer. Cas gene and R-M system
+    # detection reuse the same curated-Pfam-subset HMM approach as the TA
+    # Pfam layer (modules.utils.pfam_hmm), and so need annotation's
+    # protein output the same way.
+    # -------------------------------------------------
+
+    crispr_arrays_found = 0
+    cas_genomes_with_hits = 0
+    rm_genomes_with_hits = 0
+
+    if execute_defense:
+        defense_root = output_root / "defense"
+
+        protein_path_by_genome = {row.genome_id: row.protein_path for row in summary_rows}
+        any_protein_available = any(
+            protein_path_by_genome.get(result.genome_id) is not None
+            and protein_path_by_genome[result.genome_id].is_file()
+            for result in accepted
+        )
+
+        cas_hmm_db = None
+        rm_hmm_db = None
+        if defense_pfam_db is not None and any_protein_available:
+            cas_hmm_db = extract_hmm_subset(
+                defense_pfam_db, CAS_PFAM_DOMAINS, defense_root / "cas_reference", "cas_pfam", defense_conda_env
+            )
+            rm_hmm_db = extract_hmm_subset(
+                defense_pfam_db, RM_PFAM_DOMAINS, defense_root / "rm_reference", "rm_pfam", defense_conda_env
+            )
+
+        defense_genome_ids = tuple(result.genome_id for result in accepted)
+        total_defense = len(accepted)
+        all_arrays = []
+        profiles = []
+
+        for index, result in enumerate(accepted, 1):
+            logger.info(
+                "Defense systems %d/%d: %s starting...",
+                index, total_defense, result.genome_id,
+            )
+            fasta = standardized_root / f"{result.genome_id}.fna"
+
+            minced_config = MincedConfig(output_root=defense_root / "crispr", conda_env=defense_conda_env)
+            minced_plan = plan_minced(result.genome_id, fasta, minced_config)
+            minced_result = execute_minced(minced_plan)
+            arrays = (
+                parse_minced_gff(result.genome_id, minced_plan.gff_output)
+                if minced_result.returncode == 0
+                else ()
+            )
+            all_arrays.extend(arrays)
+            crispr_arrays_found += len(arrays)
+
+            cas_hits: tuple = ()
+            rm_hits: tuple = ()
+            protein_fasta = protein_path_by_genome.get(result.genome_id)
+            if cas_hmm_db is not None and protein_fasta is not None and protein_fasta.is_file():
+                cas_config = HmmScanConfig(
+                    output_root=defense_root / "cas_screen", hmm_db=cas_hmm_db,
+                    conda_env=defense_conda_env, evalue=cas_max_evalue,
+                )
+                cas_plan = plan_hmmscan(result.genome_id, protein_fasta, cas_config, suffix="cas")
+                cas_run_result = execute_hmmscan(cas_plan)
+                cas_domtblout = cas_plan.output_file if cas_run_result.returncode == 0 else None
+                cas_hits = parse_domtblout(
+                    result.genome_id, cas_domtblout, cas_max_evalue,
+                    keep_domain=lambda name: name in CAS_PFAM_DOMAINS,
+                )
+
+                rm_config = HmmScanConfig(
+                    output_root=defense_root / "rm_screen", hmm_db=rm_hmm_db,
+                    conda_env=defense_conda_env, evalue=rm_max_evalue,
+                )
+                rm_plan = plan_hmmscan(result.genome_id, protein_fasta, rm_config, suffix="rm")
+                rm_run_result = execute_hmmscan(rm_plan)
+                rm_domtblout = rm_plan.output_file if rm_run_result.returncode == 0 else None
+                rm_hits = parse_domtblout(
+                    result.genome_id, rm_domtblout, rm_max_evalue,
+                    keep_domain=lambda name: name in RM_PFAM_DOMAINS,
+                )
+
+            if cas_hits:
+                cas_genomes_with_hits += 1
+            if rm_hits:
+                rm_genomes_with_hits += 1
+
+            profiles.append(build_defense_profile(result.genome_id, len(arrays), cas_hits, rm_hits))
+
+            logger.info(
+                "Defense systems %d/%d: %s finished (%d CRISPR array(s), %d Cas hit(s), %d R-M hit(s))",
+                index, total_defense, result.genome_id, len(arrays), len(cas_hits), len(rm_hits),
+            )
+
+        write_crispr_arrays(tuple(all_arrays), defense_root / "crispr_arrays.tsv")
+
+        profiles = tuple(profiles)
+        defense_matrix = build_defense_matrix(profiles)
+        write_defense_matrix(defense_matrix, defense_genome_ids, defense_root / "defense_matrix.tsv")
+        write_defense_report(profiles, defense_root / "defense_report.tsv")
+
+        if defense_groups:
+            defense_association = compare_defense_groups(defense_matrix, defense_groups)
+            write_defense_group_association(
+                defense_association, defense_root / "defense_group_association.tsv"
+            )
+
+    # -------------------------------------------------
+    # 18. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -866,6 +1018,9 @@ def run_existing_project(
         pathogenicity_islands_found=pathogenicity_islands_found,
         ta_screened=ta_screened,
         ta_pairs_found=ta_pairs_found,
+        crispr_arrays_found=crispr_arrays_found,
+        cas_genomes_with_hits=cas_genomes_with_hits,
+        rm_genomes_with_hits=rm_genomes_with_hits,
         provenance=provenance_count,
     )
 
