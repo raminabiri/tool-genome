@@ -6,7 +6,7 @@
 
 یک پایپلاین ماژولار و **مستقل از گونهٔ باکتری** برای تحلیل ژنومیک باکتری‌ها: کنترل کیفیت و استانداردسازی، annotation، و مجموعه‌ای رو‌به‌رشد از تحلیل‌های بعدی (مقاومت آنتی‌بیوتیکی، ویرولانس، سیستم‌های توکسین-آنتی‌توکسین و موارد دیگر طبق roadmap زیر). این پایپلاین روی **ژنوم‌های واقعی Helicobacter pylori توسعه و تست می‌شود**، اما خودِ کد هیچ‌جا اسم هیچ باکتری‌ای را ندارد — هر تحلیل با تنظیمات ورودی (رشتهٔ نام ارگانیسم، انتخاب ابزار، آستانه‌ها) هدایت می‌شود، پس همان کد بدون تغییر برای هر باکتری دیگری هم اجرا می‌شود.
 
-> **وضعیت فعلی**: فازهای ۱ تا ۹ از [roadmap](#roadmap) کامل و با داده واقعی تایید شده‌اند (به‌جز زیرفاز cgMLST در فاز ۹ — به محدودیت‌ها مراجعه کنید). این فایل هر بار که فاز جدیدی اضافه شود به‌روزرسانی می‌شود — بخش [وضعیت فعلی](#وضعیت-فعلی) مرجع دقیق و به‌روز است.
+> **وضعیت فعلی**: فازهای ۱ تا ۹ و ۱۱ از [roadmap](#roadmap) کامل و با داده واقعی تایید شده‌اند (به‌جز زیرفاز cgMLST در فاز ۹ — به محدودیت‌ها مراجعه کنید). فازهای ۱۲ تا ۱۵ بعدی هستند (فاز ۱۰، پان‌ژنومیک، عمداً به تعویق افتاده — به [وضعیت فعلی](#وضعیت-فعلی) مراجعه کنید). این فایل هر بار که فاز جدیدی اضافه شود به‌روزرسانی می‌شود.
 
 ## فهرست مطالب
 
@@ -82,6 +82,15 @@ genomepipe.py               نقطهٔ ورود wizard تعاملی
         PubMLST را از طریق دیتابیس داخلی BLAST خودش (حدود ۱۴۴ scheme) به‌صورت خودکار تشخیص می‌دهد —
         هیچ جدول نگاشت ارگانیسم-به-scheme در این کد وجود ندارد، پس قانون بدون-هاردکد این‌جا هم
         طبیعتاً برقرار می‌ماند. cgMLST (chewBBACA) وصل نشده — به محدودیت‌ها در پایین مراجعه کنید.
+     ۹. SNP / Indel / Core-genome Analysis (اختیاری: execute_variants)
+        modules/genome_comparison/*  -- ابزار `snippy` (Torsten Seemann) در حالت --ctgs (اسمبلی) هر
+        ژنوم پذیرفته‌شده را در برابر یک reference از میان همان ژنوم‌های پذیرفته‌شده مقایسه می‌کند
+        (reference_genome_id، پیش‌فرض اولین ژنوم پذیرفته‌شده — هرگز یک reference گونه‌ای هاردکدشده)،
+        سپس `snippy-core` (بسته‌بندی‌شده با snippy) یک core-genome SNP matrix روی همهٔ آن‌ها می‌سازد.
+        annotation موتاسیون (ستون‌های ژن/اثر) نیاز به یک wrapper جداگانه برای SnpEff ندارد: وقتی
+        reference خروجی annotation واقعی از مرحلهٔ ۲ داشته باشد (یک فایل GenBank)، SnpEff داخلی
+        خودِ snippy به‌صورت خودکار ستون‌های EFFECT/GENE/PRODUCT/AA_POS را پر می‌کند — با خروجی واقعی
+        GenBank خودِ Bakta در همین پروژه به‌عنوان reference تایید شده است.
 ```
 
 هر فاز اختیاری از یک الگوی داخلی یکسان پیروی می‌کند: یک منبع مرجع را یک‌بار برای کل اجرا می‌سازد (دیتابیس BLAST، زیرمجموعهٔ HMM)، روی ژنوم‌های پذیرفته‌شده حلقه می‌زند و پیشرفت هر ژنوم را لاگ می‌کند (تا یک اجرای ۳۰ دقیقه‌ای گیرکرده به‌نظر نرسد)، و یک جدول hit + یک ماتریس حضور/غیاب + یک گزارش خلاصهٔ per-genome می‌نویسد.
@@ -95,7 +104,7 @@ projects/<name>/
   output/
     qc/, standardized/, provenance/
     annotation/<genome_id>/     فایل‌های خروجی خودِ ابزار + manifest.json
-    amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/
+    amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/
 ```
 
 ## وضعیت فعلی
@@ -113,7 +122,10 @@ projects/<name>/
 | ۷ | CRISPR-Cas، Restriction-Modification و Defense Systems | ✅ کامل | minced (آرایه‌های CRISPR) + Pfam-HMM curated برای ژن‌های Cas و سیستم‌های R-M (محدودیت‌ها را در پایین ببینید) |
 | ۸ | Mobile Genetic Elements | ✅ کامل | PlasmidFinder (abricate) + Pfam-HMM curated برای عناصر IS/ژن‌های hallmark پروفاژ + جزایر ژنومی با استفادهٔ مجدد از فاز ۵ (محدودیت‌ها را در پایین ببینید) |
 | ۹ | MLST / Genotyping | ✅ تقریباً کامل | MLST از طریق `mlst` (تشخیص خودکار scheme واقعی PubMLST، تخصیص ST، فراخوانی آلل) + QC مربوطه؛ cgMLST (chewBBACA، زیرفاز ۹.۴) خارج از محدودهٔ این پیاده‌سازی — نصب واقعاً چند بار شکست خورد (محدودیت‌ها را در پایین ببینید) |
-| ۱۰-۲۰ | Pangenomics، SNP/Phylogenomics، Epidemiology، ... | ⬜ شروع نشده | به roadmap ممیزی‌شده مراجعه کنید |
+| ۱۰ | Pangenomics | ⬜ عمداً به تعویق افتاده | بعد از فازهای ۱۱ تا ۱۵ قرار گرفته (تصمیم نگه‌دارنده — فازهای ۱۱/۱۲ برای core-genome alignment نیازی به pangenome ندارند و مستقیم از طریق Snippy/snippy-core می‌سازندش) |
+| ۱۱ | SNP / Indel / Core-genome Analysis | ✅ کامل | `snippy` (حالت --ctgs) + `snippy-core`؛ annotation موتاسیون از طریق SnpEff داخلی snippy (نیاز به reference دارای GenBank annotation) |
+| ۱۲-۱۵ | Phylogenomics، Plasmid/HGT، Genomic Epidemiology، Phenotype Integration | ⬜ شروع نشده | به roadmap ممیزی‌شده مراجعه کنید |
+| ۱۶-۲۰ | Comparative Analysis، Integration، Validation، Publication، Manuscript | ⬜ شروع نشده | به roadmap ممیزی‌شده مراجعه کنید |
 
 **محدودیت‌های واقعی و صادقانه** (باگ نیستند — مستند شده‌اند تا کسی مجبور نشود دوباره به سختی کشفشان کند):
 
@@ -125,6 +137,8 @@ projects/<name>/
 - **تشخیص Restriction-Modification به سمت متیلاز متمایل است.** یکپارچه‌سازی واقعی با BLAST روی REBASE (رویکرد استاندارد و کامل‌تر) امتحان شد — سرور به درخواست‌های HEAD پاسخ می‌دهد اما هر تلاش GET/دانلود فایل توالی مرجع آن timeout یا خطای شبکه داد — و به‌عنوان یک کار بعدیِ مستند، نه چیزی که بی‌صدا کنار گذاشته شده باشد، ثبت شده. لایهٔ جایگزین Pfam-HMM به‌طور قابل‌اعتماد متیل‌ترانسفرازها (سمت «M») و زیرواحدهای اختصاصیت/محدودسازی نوع I را تشخیص می‌دهد، اما آنزیم‌های محدودکننده (restriction endonuclease) را به‌طور کلی کمتر تشخیص می‌دهد — چون این آنزیم‌ها حتی در یک کلاس اختصاصیت هم به‌طور معروفی کم‌حفاظت‌شده‌اند؛ دقیقاً همین دلیلی است که خودِ REBASE بر پایهٔ BLAST است نه یک لیست کوچک دامنهٔ curated.
 - **پوشش عناصر ژنتیکی متحرک واقعی است اما عمداً محدود.** تشخیص پلاسمید همان typing رپلیکون PlasmidFinder است (قابل‌اعتماد، اما نه typing کامل mobility/relaxase — آن کار MOB-suite است که نصب conda آن بارها timeout شد). تشخیص پروفاژ حضور ژن‌های hallmark است (ترمیناز/کپسید/اینتگرازِ فاژ)، صریحاً **نه** تشخیص کامل ناحیه/مرز پروفاژ که به یک ابزار اختصاصی (Phigaro، PHASTEST) نیاز دارد — نصب Phigaro هم شکست خورد/timeout شد. تشخیص عناصر IS (۱۳ دامنهٔ transposase‌ی curated) واقعی و تایید‌شده است اما محدودتر از یک ابزار اختصاصی مثل ISEScan که با conda نصب می‌شود اما در عمل خراب است (پایتون ۳.۵ قدیمی و منسوخ خودش را دارد که scipy در آن در زمان اجرا پیدا نمی‌شود) — یک درس کلی مفید: کد خروج تمیز `conda install` به این معنی نیست که ابزار واقعاً کار می‌کند؛ همیشه قبل از وصل‌کردن یک ابزار با `--help`/`--version` تایید کنید.
 - **cgMLST (زیرفاز ۹.۴) پیاده‌سازی نشده است.** chewBBACA ابزار استاندارد این کار است و ۳ بار جداگانه امتحان شد (نسخهٔ پیش‌فرض: timeout؛ پین‌شده به `chewbbaca=3.3.9`: timeout در ۵۸۰ ثانیه؛ تلاش دوباره با صبر بیشتر روی همان پین: محیط اصلاً ساخته نشد، `EnvironmentLocationNotFound`). به‌جای جعل یا تقریب cgMLST، این زیرفاز به‌عنوان یک شکاف واقعی و دائمی روی این ماشین مستند شده — در عوض، MLST سنتی ۷-ژنی (زیرفازهای ۹.۱ تا ۹.۳، ۹.۵، ۹.۶) به‌طور کامل پیاده‌سازی و تایید شده است. خودِ MLST هم به محیط conda اختصاصی (`mlst_env`) با پین نسخهٔ `mlst=2.23.0` نیاز داشت — نسخهٔ پیش‌فرض حل‌شده به یک Perl جدیدتر از نسخهٔ واقعاً نصب‌شده نیاز داشت (`Perl v5.32.0 required--this is only v5.26.2`).
+- **فاز ۱۰ (Pangenomics) عمداً بعد از فازهای ۱۱ تا ۱۵ قرار گرفته** — این یک تصمیم نگه‌دارنده است، نه یک مانع فنی: پایپلاین‌های استاندارد SNP/phylogeny روی core-genome (`snippy`/`snippy-core`، بعد یک ابزار درخت) core-genome alignment خودشان را مستقیم می‌سازند و نیازی به یک pangenome کامل (Roary/Panaroo) ندارند. تنها استثنا زیرفاز برنامه‌ریزی‌شدهٔ تشخیص HGT در فاز ۱۳ است که معمولاً از داده‌ی pangenome (این‌که کدام ژن‌ها فقط در برخی لینیج‌ها حضور دارند) پشتیبانی می‌شود؛ تا وقتی فاز ۱۰ ساخته نشده، آن زیرفاز از روش آنومالی GC-content/codon-usage استفاده می‌کند — یک روش واقعی و استاندارد و مستقل برای تشخیص کاندیدهای HGT، فقط نه روش pangenome-based — و بعد از رسیدن فاز ۱۰ قابل تقویت است.
+- **انتخاب reference برای variant calling per-run است، نه per-organism.** `reference_genome_id` پیش‌فرض اولین ژنوم پذیرفته‌شده است، که بین اجراهای مختلف بدون تعیین صریح، دلبخواهی (بسته به ترتیب کشف ژنوم) خواهد بود — برای کار مقایسه‌ای واقعی روی اجراهای تکراری، caller باید `reference_genome_id` را صریح مشخص کند. annotation موتاسیون (ستون‌های EFFECT/GENE/PRODUCT) وقتی reference انتخاب‌شده خودش annotate نشده باشد (خروجی GenBank ندارد) خالی می‌ماند — یک نتیجهٔ جزئی صادقانه (با یک هشدار لاگ می‌شود)، نه یک کرش.
 
 ## ابزارهای واقعی مورد استفاده
 
@@ -135,8 +149,9 @@ projects/<name>/
 | `genomepipe_tools` | Prokka، Bakta، AMRFinderPlus، abricate (CARD/VFDB/PlasmidFinder/...)، BLAST+، HMMER، minced، خط‌فرمان `datasets` NCBI، sra-tools |
 | `islandpath_env` | IslandPath-DIMOB |
 | `mlst_env` | `mlst` (پین‌شده روی `mlst=2.23.0` — به محدودیت‌ها مراجعه کنید) |
+| `snippy_env` | `snippy` + `snippy-core` (به‌همراه bwa، samtools، bcftools، freebayes، SnpEff 5.0، snp-sites خودش) |
 
-دیتابیس‌های مرجع استفاده‌شده: دیتابیس بسته‌بندی‌شدهٔ Bakta (که برای لایه‌های Pfam-HMM توکسین-آنتی‌توکسین/defense/mobile-elements هم دوباره استفاده می‌شود — نیازی به دانلود جداگانهٔ Pfam-A نیست)، دیتابیس NCBI AMRFinderPlus، دیتابیس‌های CARD/VFDB/PlasmidFinder در abricate، TADB (مرجع BLAST توکسین-آنتی‌توکسین، یک‌بار در هر پروژه از یک دانلود واقعی ساخته می‌شود)، و مجموعهٔ scheme‌های PubMLST بسته‌بندی‌شده با `mlst` (حدود ۱۴۴ scheme، تشخیص خودکار برای هر ژنوم).
+دیتابیس‌های مرجع استفاده‌شده: دیتابیس بسته‌بندی‌شدهٔ Bakta (که برای لایه‌های Pfam-HMM توکسین-آنتی‌توکسین/defense/mobile-elements هم دوباره استفاده می‌شود — نیازی به دانلود جداگانهٔ Pfam-A نیست)، دیتابیس NCBI AMRFinderPlus، دیتابیس‌های CARD/VFDB/PlasmidFinder در abricate، TADB (مرجع BLAST توکسین-آنتی‌توکسین، یک‌بار در هر پروژه از یک دانلود واقعی ساخته می‌شود)، و مجموعهٔ scheme‌های PubMLST بسته‌بندی‌شده با `mlst` (حدود ۱۴۴ scheme، تشخیص خودکار برای هر ژنوم). variant calling (فاز ۱۱) نیازی به دیتابیس مرجع جداگانه ندارد — «reference» همیشه یکی از همان ژنوم‌های ورودی خودِ پروژه است.
 
 هیچ‌کدام از این مسیرها یا نام محیط‌ها در منطق پایپلاین هاردکد نشده‌اند — همه از طریق تنظیمات ورودی caller مشخص می‌شوند (ثابت‌های مسیر واقعی این ماشین در `modules/core/cli.py` هستند، که دقیقاً همان چیزی است که اگر روزی این پایپلاین روی ماشین دوم اجرا شود باید به یک فایل کانفیگ منتقل شود).
 
@@ -155,12 +170,13 @@ modules/
   defense/                  minced (آرایه‌های CRISPR)، غربالگری دامنهٔ Pfam-HMM برای Cas/R-M، ماتریس پروفایل
   mobile_elements/          PlasmidFinder، غربالگری دامنهٔ Pfam-HMM برای IS/پروفاژ، ماتریس پروفایل
   typing/                   MLST از طریق `mlst` (تشخیص خودکار scheme، ST + فراخوانی آلل)، QC مربوطه
+  genome_comparison/        wrap کردن snippy/snippy-core (variant calling، core-genome matrix)، QC مربوطه
   download/                 اداپتورهای NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG
   provenance/               checksum، متادیتای اجرا
   utils/                    ابزارهای کمکی مشترک و مستقل از دامنه (wrapper اجرای abricate، تست دقیق
                             فیشر، غربالگری HMM با زیرمجموعهٔ curated از Pfam)
-  assembly/, function/, gene_analysis/, genome_comparison/, merge/,
-  reporting/, structure/    رزرو شده برای فازهای ۱۰ تا ۲۰، فعلاً خالی
+  assembly/, function/, gene_analysis/, merge/,
+  reporting/, structure/    رزرو شده برای فازهای ۱۰، ۱۲ تا ۲۰، فعلاً خالی
 tests/                      pytest، هم‌ساختار با modules/
 projects/                   پوشه‌های پروژه به‌ازای هر ارگانیسم (config + input + output)، خارج از git
 ```

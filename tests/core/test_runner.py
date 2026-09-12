@@ -11,6 +11,8 @@ from modules.annotation.executor import AnnotationRunResult
 from modules.annotation.output_validator import AnnotationValidationResult
 from modules.core.runner import run_existing_project
 from modules.defense.crispr_screen import MincedResult
+from modules.genome_comparison.snippy_core import SnippyCoreResult
+from modules.genome_comparison.snippy_screen import SnippyResult
 from modules.typing.mlst_screen import MLSTResult
 from modules.utils.pfam_hmm import HmmScanResult
 from modules.toxin_antitoxin.pfam_screen import PfamTAScreenResult
@@ -846,3 +848,116 @@ def test_runner_typing_flags_no_scheme_match(tmp_path: Path, monkeypatch: pytest
     assert result.mlst_calls_found == 0
     assert result.typing_qc_pass == 0
     assert result.typing_qc_fail == 1
+
+
+def _write_two_genome_project(project: Path) -> Path:
+    config = project / "config" / "project.yaml"
+    genomes = project / "input" / "genomes"
+    genomes.mkdir(parents=True)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "project:\n  name: demo\n  organism: Helicobacter pylori\n"
+        "data_mode: existing\npaths:\n  input: input\n  output: output\n",
+        encoding="utf-8",
+    )
+    for name in ("g1.fasta", "g2.fasta"):
+        (genomes / name).write_text(f">{name}\nATGCGCATGCGCATGCGC\n", encoding="utf-8")
+    return config
+
+
+def test_runner_runs_variant_calling_against_first_genome_as_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    def fake_execute_snippy(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "snps.txt").write_text(
+            "DateTime\t2026-09-12T00:00:00\n"
+            "Reference\t/fake/ref.fna\n"
+            "ReferenceSize\t18\n"
+            "Software\tsnippy 4.6.0\n"
+            "Variant-SNP\t3\n"
+            "VariantTotal\t3\n",
+            encoding="utf-8",
+        )
+        return SnippyResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_execute_snippy_core(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.txt").write_text(
+            "ID\tLENGTH\tALIGNED\tUNALIGNED\tVARIANT\tHET\tMASKED\tLOWCOV\n"
+            "g2\t18\t15\t3\t3\t0\t0\t0\n"
+            "Reference\t18\t18\t0\t0\t0\t0\t0\n",
+            encoding="utf-8",
+        )
+        return SnippyCoreResult(executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_snippy", fake_execute_snippy)
+    monkeypatch.setattr(runner_module, "execute_snippy_core", fake_execute_snippy_core)
+
+    result = run_existing_project(config, execute_variants=True)
+
+    assert result.variants_screened == 1
+    assert result.variants_found == 3
+    assert result.core_genome_genomes == 2
+    assert result.variant_qc_pass == 1
+    assert result.variant_qc_fail == 0
+
+    summary_file = project / "output" / "variants" / "variant_summary.tsv"
+    summary_lines = summary_file.read_text(encoding="utf-8").splitlines()
+    assert summary_lines[0].split("\t")[0] == "genome_id"
+    assert summary_lines[1].startswith("g2")
+
+    core_file = project / "output" / "variants" / "core_genome_stats.tsv"
+    core_lines = core_file.read_text(encoding="utf-8").splitlines()
+    assert core_lines[0].split("\t") == [
+        "genome_id", "length", "aligned", "unaligned", "variant", "het", "masked", "lowcov",
+    ]
+    assert len(core_lines) == 3  # header + g2 + Reference
+
+
+def test_runner_variant_calling_skipped_with_single_genome(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    result = run_existing_project(config, execute_variants=True)
+
+    assert result.variants_screened == 0
+    assert result.core_genome_genomes == 0
+    assert not (project / "output" / "variants").exists()
+
+
+def test_runner_variant_calling_respects_explicit_reference_genome_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    seen_query_genomes = []
+
+    def fake_execute_snippy(plan, timeout=None):
+        seen_query_genomes.append(plan.genome_id)
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "snps.txt").write_text(
+            "Reference\t/fake/ref.fna\nVariant-SNP\t1\nVariantTotal\t1\n", encoding="utf-8"
+        )
+        return SnippyResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_execute_snippy_core(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.txt").write_text(
+            "ID\tLENGTH\tALIGNED\tUNALIGNED\tVARIANT\tHET\tMASKED\tLOWCOV\n"
+            "g1\t18\t18\t0\t1\t0\t0\t0\n",
+            encoding="utf-8",
+        )
+        return SnippyCoreResult(executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_snippy", fake_execute_snippy)
+    monkeypatch.setattr(runner_module, "execute_snippy_core", fake_execute_snippy_core)
+
+    result = run_existing_project(config, execute_variants=True, reference_genome_id="g2")
+
+    assert seen_query_genomes == ["g1"]
+    assert result.variants_screened == 1

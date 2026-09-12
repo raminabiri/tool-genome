@@ -150,6 +150,21 @@ from modules.typing.mlst_screen import (
     write_mlst_calls,
 )
 from modules.typing.mlst_qc import assess_mlst_quality
+from modules.genome_comparison.snippy_screen import (
+    SnippyConfig,
+    execute_snippy,
+    parse_snps_txt,
+    plan_snippy,
+    write_variant_summary,
+)
+from modules.genome_comparison.snippy_core import (
+    SnippyCoreConfig,
+    execute_snippy_core,
+    parse_core_txt,
+    plan_snippy_core,
+    write_core_genome_stats,
+)
+from modules.genome_comparison.variant_qc import VariantQCCriteria, assess_variant_quality
 
 
 @dataclass(frozen=True)
@@ -188,6 +203,11 @@ class PipelineRunResult:
     mlst_calls_found: int = 0
     typing_qc_pass: int = 0
     typing_qc_fail: int = 0
+    variants_screened: int = 0
+    variants_found: int = 0
+    core_genome_genomes: int = 0
+    variant_qc_pass: int = 0
+    variant_qc_fail: int = 0
     provenance: int = 0
 
 
@@ -249,6 +269,18 @@ def run_existing_project(
     execute_typing: bool = False,
     mlst_conda_env: str | None = None,
     mlst_scheme: str | None = None,
+    execute_variants: bool = False,
+    variants_conda_env: str | None = None,
+    # The reference genome for SNP/indel calling is always one of the
+    # caller's own accepted input genomes, never a hardcoded species
+    # reference -- defaults to the first accepted genome if not given.
+    reference_genome_id: str | None = None,
+    variants_mincov: int = 10,
+    variants_minfrac: float = 0.0,
+    variants_minqual: float = 100.0,
+    variants_mapqual: int = 60,
+    variants_basequal: int = 13,
+    variant_qc_criteria: VariantQCCriteria | None = None,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -1215,7 +1247,133 @@ def run_existing_project(
         write_mlst_calls(tuple(all_calls), typing_root / "mlst_calls.tsv")
 
     # -------------------------------------------------
-    # 20. Final result
+    # 20. SNP / Indel / Core-genome Analysis (opt-in)
+    #
+    # `snippy` compares each non-reference accepted genome's assembly
+    # against ONE reference genome drawn from the accepted set itself
+    # (reference_genome_id, defaulting to the first accepted genome) --
+    # never a hardcoded species reference. Assemblies, not raw reads, are
+    # what this pipeline works with, so snippy runs in its --ctgs
+    # (contigs) mode -- confirmed via a real run to produce the same
+    # snps.tab/snps.vcf/snps.txt shape as its usual read-mapping mode.
+    #
+    # Mutation annotation (roadmap subphase 11.5, "SnpEff") needs no
+    # separate wrapper: when the reference is a GenBank file with real
+    # gene annotations (this project's own annotation output, if
+    # execute_annotation ran for the chosen reference genome), snippy's
+    # own bundled SnpEff automatically fills in snps.tab's EFFECT/GENE/
+    # PRODUCT/AA_POS columns -- verified via a real run using this
+    # project's own Bakta GenBank output as reference. Falls back to the
+    # reference's plain standardized FASTA (those columns come back
+    # empty) if annotation wasn't run -- an honest partial result, not a
+    # crash, logged as a warning below.
+    #
+    # Core-genome SNP matrix (11.3) is `snippy-core`, a real tool already
+    # bundled with snippy -- no separate installation.
+    # -------------------------------------------------
+
+    variants_screened = 0
+    variants_found = 0
+    core_genome_genomes = 0
+    variant_qc_pass = 0
+    variant_qc_fail = 0
+
+    if execute_variants and len(accepted) < 2:
+        logger.info(
+            "Variant calling skipped: %d accepted genome(s) -- need a reference plus at least one query.",
+            len(accepted),
+        )
+    elif execute_variants:
+        variants_root = output_root / "variants"
+
+        reference_result = accepted[0]
+        if reference_genome_id is not None:
+            matched = next((r for r in accepted if r.genome_id == reference_genome_id), None)
+            if matched is not None:
+                reference_result = matched
+            else:
+                logger.warning(
+                    "Variant calling: reference_genome_id %r not among accepted genomes -- "
+                    "falling back to %s.",
+                    reference_genome_id, reference_result.genome_id,
+                )
+
+        reference_summary_row = next(
+            (row for row in summary_rows if row.genome_id == reference_result.genome_id), None
+        )
+        if reference_summary_row is not None and reference_summary_row.genbank_path is not None:
+            reference_file = reference_summary_row.genbank_path
+        else:
+            reference_file = standardized_root / f"{reference_result.genome_id}.fna"
+            logger.warning(
+                "Variant calling: no annotated GenBank output for reference genome %s -- "
+                "using raw FASTA; mutation-effect columns (GENE/PRODUCT/EFFECT) will be empty.",
+                reference_result.genome_id,
+            )
+
+        snippy_config = SnippyConfig(
+            output_root=variants_root / "snippy", conda_env=variants_conda_env,
+            mincov=variants_mincov, minfrac=variants_minfrac, minqual=variants_minqual,
+            mapqual=variants_mapqual, basequal=variants_basequal,
+        )
+
+        query_results = tuple(r for r in accepted if r.genome_id != reference_result.genome_id)
+        total_variants = len(query_results)
+        per_genome_results = []
+        summaries = []
+        successful_dirs = []
+
+        for index, result in enumerate(query_results, 1):
+            logger.info(
+                "Variant calling %d/%d: %s starting...",
+                index, total_variants, result.genome_id,
+            )
+            query_fasta = standardized_root / f"{result.genome_id}.fna"
+            snippy_plan = plan_snippy(result.genome_id, reference_file, query_fasta, snippy_config)
+            snippy_result = execute_snippy(snippy_plan)
+            variants_screened += 1
+
+            summary = None
+            if snippy_result.returncode == 0:
+                successful_dirs.append(snippy_plan.output_dir)
+                summary = parse_snps_txt(result.genome_id, snippy_plan.output_dir / "snps.txt")
+                if summary is not None:
+                    summaries.append(summary)
+                    variants_found += summary.total
+
+            per_genome_results.append((result.genome_id, snippy_result, summary))
+
+            logger.info(
+                "Variant calling %d/%d: %s finished (returncode=%s, variants=%s)",
+                index, total_variants, result.genome_id,
+                snippy_result.returncode, summary.total if summary else None,
+            )
+
+        write_variant_summary(tuple(summaries), variants_root / "variant_summary.tsv")
+
+        core_stats_by_id: dict[str, object] = {}
+        if successful_dirs:
+            core_config = SnippyCoreConfig(output_root=variants_root / "core", conda_env=variants_conda_env)
+            core_plan = plan_snippy_core(reference_file, tuple(successful_dirs), core_config)
+            core_result = execute_snippy_core(core_plan)
+            if core_result.returncode == 0:
+                core_stats = parse_core_txt(core_plan.output_dir / "core.txt")
+                core_genome_genomes = len(core_stats)
+                core_stats_by_id = {stat.genome_id: stat for stat in core_stats}
+                write_core_genome_stats(core_stats, variants_root / "core_genome_stats.tsv")
+
+        qc_criteria = variant_qc_criteria or VariantQCCriteria()
+        for genome_id, snippy_result, summary in per_genome_results:
+            qc_result = assess_variant_quality(
+                genome_id, snippy_result, summary, core_stats_by_id.get(genome_id), qc_criteria,
+            )
+            if qc_result.passed:
+                variant_qc_pass += 1
+            else:
+                variant_qc_fail += 1
+
+    # -------------------------------------------------
+    # 21. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -1253,6 +1411,11 @@ def run_existing_project(
         mlst_calls_found=mlst_calls_found,
         typing_qc_pass=typing_qc_pass,
         typing_qc_fail=typing_qc_fail,
+        variants_screened=variants_screened,
+        variants_found=variants_found,
+        core_genome_genomes=core_genome_genomes,
+        variant_qc_pass=variant_qc_pass,
+        variant_qc_fail=variant_qc_fail,
         provenance=provenance_count,
     )
 

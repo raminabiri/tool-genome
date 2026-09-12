@@ -96,6 +96,18 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
             "mlst_conda_env": "mlst_env",
         },
     ),
+    PipelineStage(
+        key="variants",
+        label="SNP / Indel / Core-genome Analysis (Snippy + Snippy-core)",
+        # Off by default: needs its own dedicated conda env (snippy_env),
+        # and only does something useful with 2+ accepted genomes (one
+        # becomes the reference, the rest are compared against it).
+        enabled_by_default=False,
+        kwargs={
+            "execute_variants": True,
+            "variants_conda_env": "snippy_env",
+        },
+    ),
 )
 
 
