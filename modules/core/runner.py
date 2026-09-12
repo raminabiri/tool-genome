@@ -126,6 +126,22 @@ from modules.utils.profile_comparison import (
     compare_groups as compare_defense_groups,
     write_group_association as write_defense_group_association,
 )
+from modules.mobile_elements.is_domains import IS_PFAM_DOMAINS
+from modules.mobile_elements.prophage_domains import PROPHAGE_PFAM_DOMAINS
+from modules.mobile_elements.plasmid_screen import (
+    parse_plasmidfinder_tsv,
+    write_plasmid_hits,
+)
+from modules.mobile_elements.profile import (
+    build_mobile_element_matrix,
+    build_mobile_element_profile,
+    write_mobile_element_matrix,
+    write_mobile_element_report,
+)
+from modules.utils.profile_comparison import (
+    compare_groups as compare_mge_groups,
+    write_group_association as write_mge_group_association,
+)
 
 
 @dataclass(frozen=True)
@@ -157,6 +173,9 @@ class PipelineRunResult:
     crispr_arrays_found: int = 0
     cas_genomes_with_hits: int = 0
     rm_genomes_with_hits: int = 0
+    plasmid_genomes_found: int = 0
+    is_genomes_with_hits: int = 0
+    prophage_genomes_with_hits: int = 0
     provenance: int = 0
 
 
@@ -209,6 +228,12 @@ def run_existing_project(
     cas_max_evalue: float = 1e-10,
     rm_max_evalue: float = 1e-10,
     defense_groups: dict[str, bool] | None = None,
+    execute_mobile_elements: bool = False,
+    mge_conda_env: str | None = None,
+    mge_pfam_db: Path | None = None,
+    is_max_evalue: float = 1e-10,
+    prophage_max_evalue: float = 1e-10,
+    mge_groups: dict[str, bool] | None = None,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -697,6 +722,7 @@ def run_existing_project(
     virulence_screened = 0
     virulence_genes_found = 0
     pathogenicity_islands_found = 0
+    all_islands: tuple = ()
 
     if execute_virulence:
         virulence_root = output_root / "virulence"
@@ -990,7 +1016,126 @@ def run_existing_project(
             )
 
     # -------------------------------------------------
-    # 18. Final result
+    # 18. Mobile Genetic Elements (opt-in)
+    #
+    # Plasmid replicon typing (PlasmidFinder via abricate) works directly
+    # on genome nucleotide sequence, like VFDB/CARD above. IS element and
+    # prophage-hallmark detection reuse the same curated-Pfam-subset HMM
+    # approach as Phases 6/7 (modules.utils.pfam_hmm), so need annotation's
+    # protein output. Genomic island count is reused from Phase 5's
+    # IslandPath-DIMOB run (all_islands) rather than re-detected -- that
+    # tool's method has nothing organism- or virulence-specific about it.
+    # -------------------------------------------------
+
+    plasmid_genomes_found = 0
+    is_genomes_with_hits = 0
+    prophage_genomes_with_hits = 0
+
+    if execute_mobile_elements:
+        mge_root = output_root / "mobile_elements"
+
+        islands_by_genome: dict[str, int] = {}
+        for island in all_islands:
+            islands_by_genome[island.genome_id] = islands_by_genome.get(island.genome_id, 0) + 1
+
+        protein_path_by_genome = {row.genome_id: row.protein_path for row in summary_rows}
+        any_protein_available = any(
+            protein_path_by_genome.get(result.genome_id) is not None
+            and protein_path_by_genome[result.genome_id].is_file()
+            for result in accepted
+        )
+
+        is_hmm_db = None
+        prophage_hmm_db = None
+        if mge_pfam_db is not None and any_protein_available:
+            is_hmm_db = extract_hmm_subset(
+                mge_pfam_db, IS_PFAM_DOMAINS, mge_root / "is_reference", "is_pfam", mge_conda_env
+            )
+            prophage_hmm_db = extract_hmm_subset(
+                mge_pfam_db, PROPHAGE_PFAM_DOMAINS, mge_root / "prophage_reference", "prophage_pfam", mge_conda_env
+            )
+
+        mge_genome_ids = tuple(result.genome_id for result in accepted)
+        total_mge = len(accepted)
+        all_plasmid_hits = []
+        mge_profiles = []
+
+        for index, result in enumerate(accepted, 1):
+            logger.info(
+                "Mobile elements %d/%d: %s starting...",
+                index, total_mge, result.genome_id,
+            )
+            fasta = standardized_root / f"{result.genome_id}.fna"
+
+            plasmid_config = AbricateScreenConfig(
+                output_root=mge_root / "plasmid_screen", database="plasmidfinder", conda_env=mge_conda_env,
+            )
+            plasmid_plan = plan_abricate_screen(result.genome_id, fasta, plasmid_config)
+            plasmid_run_result = execute_abricate_screen(plasmid_plan)
+            plasmid_tsv = plasmid_plan.output_file if plasmid_run_result.returncode == 0 else None
+            plasmid_hits = parse_plasmidfinder_tsv(result.genome_id, plasmid_tsv)
+            all_plasmid_hits.extend(plasmid_hits)
+            if plasmid_hits:
+                plasmid_genomes_found += 1
+
+            is_hits: tuple = ()
+            prophage_hits: tuple = ()
+            protein_fasta = protein_path_by_genome.get(result.genome_id)
+            if is_hmm_db is not None and protein_fasta is not None and protein_fasta.is_file():
+                is_config = HmmScanConfig(
+                    output_root=mge_root / "is_screen", hmm_db=is_hmm_db,
+                    conda_env=mge_conda_env, evalue=is_max_evalue,
+                )
+                is_plan = plan_hmmscan(result.genome_id, protein_fasta, is_config, suffix="is")
+                is_run_result = execute_hmmscan(is_plan)
+                is_domtblout = is_plan.output_file if is_run_result.returncode == 0 else None
+                is_hits = parse_domtblout(
+                    result.genome_id, is_domtblout, is_max_evalue,
+                    keep_domain=lambda name: name in IS_PFAM_DOMAINS,
+                )
+
+                prophage_config = HmmScanConfig(
+                    output_root=mge_root / "prophage_screen", hmm_db=prophage_hmm_db,
+                    conda_env=mge_conda_env, evalue=prophage_max_evalue,
+                )
+                prophage_plan = plan_hmmscan(result.genome_id, protein_fasta, prophage_config, suffix="prophage")
+                prophage_run_result = execute_hmmscan(prophage_plan)
+                prophage_domtblout = prophage_plan.output_file if prophage_run_result.returncode == 0 else None
+                prophage_hits = parse_domtblout(
+                    result.genome_id, prophage_domtblout, prophage_max_evalue,
+                    keep_domain=lambda name: name in PROPHAGE_PFAM_DOMAINS,
+                )
+
+            if is_hits:
+                is_genomes_with_hits += 1
+            if prophage_hits:
+                prophage_genomes_with_hits += 1
+
+            mge_profiles.append(
+                build_mobile_element_profile(
+                    result.genome_id, plasmid_hits, is_hits, prophage_hits,
+                    islands_by_genome.get(result.genome_id, 0),
+                )
+            )
+
+            logger.info(
+                "Mobile elements %d/%d: %s finished (%d plasmid replicon(s), %d IS hit(s), %d prophage hallmark(s))",
+                index, total_mge, result.genome_id, len(plasmid_hits), len(is_hits), len(prophage_hits),
+            )
+
+        write_plasmid_hits(tuple(all_plasmid_hits), mge_root / "plasmid_hits.tsv")
+
+        mge_profiles = tuple(mge_profiles)
+        mge_matrix = build_mobile_element_matrix(mge_profiles)
+        write_mobile_element_matrix(mge_matrix, mge_genome_ids, mge_root / "mobile_element_matrix.tsv")
+        write_mobile_element_report(mge_profiles, mge_root / "mobile_element_report.tsv")
+
+        if mge_groups:
+            mge_association = compare_mge_groups(mge_matrix, mge_groups)
+            write_mge_group_association(mge_association, mge_root / "mobile_element_group_association.tsv")
+
+    # -------------------------------------------------
+    # 19. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -1021,6 +1166,9 @@ def run_existing_project(
         crispr_arrays_found=crispr_arrays_found,
         cas_genomes_with_hits=cas_genomes_with_hits,
         rm_genomes_with_hits=rm_genomes_with_hits,
+        plasmid_genomes_found=plasmid_genomes_found,
+        is_genomes_with_hits=is_genomes_with_hits,
+        prophage_genomes_with_hits=prophage_genomes_with_hits,
         provenance=provenance_count,
     )
 

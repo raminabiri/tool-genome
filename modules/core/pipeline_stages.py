@@ -74,6 +74,15 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
             "defense_conda_env": "genomepipe_tools",
         },
     ),
+    PipelineStage(
+        key="mobile_elements",
+        label="Mobile Genetic Elements (PlasmidFinder + Pfam-HMM)",
+        enabled_by_default=False,
+        kwargs={
+            "execute_mobile_elements": True,
+            "mge_conda_env": "genomepipe_tools",
+        },
+    ),
 )
 
 

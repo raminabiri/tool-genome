@@ -337,6 +337,10 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
         # Same reasoning: the Cas/R-M Pfam layer needs annotation's
         # protein output, minced (CRISPR arrays) does not.
         stage_kwargs.setdefault("defense_pfam_db", TA_PFAM_DB_PATH)
+    if "mobile_elements" in stages:
+        # Same reasoning again: the IS/prophage Pfam layer needs
+        # annotation's protein output, PlasmidFinder does not.
+        stage_kwargs.setdefault("mge_pfam_db", TA_PFAM_DB_PATH)
 
     print("\nRunning pipeline...\n")
     result = run_existing_project(config_path, limit=genome_limit, genome_ids=genome_ids, **stage_kwargs)
