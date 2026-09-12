@@ -1,0 +1,143 @@
+# Genomepipe
+
+[فارسی (RTL)](README.fa.md)
+
+A modular, organism-agnostic bacterial genomics pipeline: quality control and standardization, annotation, and a growing set of downstream analyses (AMR, virulence, toxin-antitoxin systems, and more per the roadmap below). It is being **developed and tested against real *Helicobacter pylori* genomes**, but the codebase itself names no organism anywhere — every analysis is driven by caller-supplied configuration (organism string, tool choice, thresholds), so the same code runs unchanged for any bacterium.
+
+> **Status**: Phases 1-6 of the [roadmap](#roadmap) are complete and verified against real data. This file is kept up to date every time a phase is added — see [Current status](#current-status) for the authoritative, current picture.
+
+## Table of contents
+
+- [Quick start](#quick-start)
+- [Design principles](#design-principles)
+- [Architecture](#architecture)
+- [Current status](#current-status)
+- [Real tool dependencies](#real-tool-dependencies)
+- [Repository layout](#repository-layout)
+- [Testing philosophy](#testing-philosophy)
+- [Roadmap](#roadmap)
+
+## Quick start
+
+```bash
+cd genomepipe
+.venv/bin/python3 genomepipe.py
+```
+
+This launches an interactive wizard that asks, in order: organism, project name (defaults to a slug of the organism, so repeat runs land in the same project folder instead of creating duplicates), existing-data-vs-download, and which analysis stages to run. **It always asks how many genomes to process** — there is deliberately no "process everything found" default, since a real local folder used during development holds 13,000+ genomes.
+
+To drive the pipeline directly from Python instead of the wizard, call `modules.core.runner.run_existing_project` — every keyword argument the wizard can set is a parameter there; see `modules/core/pipeline_stages.py` for the exact stage → parameter mapping.
+
+## Design principles
+
+These are enforced by convention and code review, not by a linter, so they're worth stating explicitly:
+
+1. **No organism hardcoding.** Nothing in `modules/` ever contains an `if organism == "..."` branch or a bacterium's name. Organism is always a plain string threaded through from project config to whichever external tool needs it (`--genus`/`--species` flags, BLAST/HMM database paths, etc.). Test fixtures use *H. pylori* as example data because real testing needs concrete input — that does not make the pipeline itself organism-specific.
+2. **Real-data verification, not just unit tests.** Every module that wraps an external tool has been run against a real genome (usually a real *H. pylori* assembly) through `run_existing_project` itself, not just a standalone script — several real bugs (a Prokka crash on long contig IDs, a Bakta/BLAST contig-naming mismatch, an AMRFinderPlus column rename between versions) were only found this way and are documented in the relevant module's docstring or commit message, not hidden.
+3. **Plan, then execute.** Every external-tool wrapper follows the same shape: a `plan_*`/`*Config` step that builds the exact command deterministically without running anything, and a separate `execute_*` step that actually runs it. This makes the planning logic unit-testable without the tool installed, and keeps "what would run" auditable before it does.
+4. **Extensible by registry, not by wizard rewrite.** `modules/core/pipeline_stages.py` is the single list of optional analysis stages the wizard offers; adding a future phase's stage is one entry in that list, not a wizard-flow change.
+5. **Honest about limitations.** Where a method has a real, known blind spot (e.g. a reference database's age, a detection method's sensitivity to a particular gene architecture), that limitation is documented in code comments and (see [Current status](#current-status)) here — not glossed over.
+
+## Architecture
+
+```
+genomepipe.py               interactive wizard entry point
+  -> modules/core/cli.py           the wizard itself (testable: every prompt takes an injectable input function)
+  -> modules/core/pipeline_stages.py   registry of optional stages the wizard offers
+  -> modules/core/runner.py        run_existing_project() -- the actual pipeline, phase by phase:
+
+     1. QC & standardization (always runs)
+        modules/qc/*, modules/standardization/*
+     2. Annotation (opt-in: execute_annotation)
+        modules/annotation/*  -- Prokka or Bakta, output-format-agnostic downstream (gene catalog,
+        functional annotation, functional categories all resolve each tool's own file naming)
+     3. AMR genomics (opt-in: execute_amr)
+        modules/amr/*  -- AMRFinderPlus (acquired genes + point mutations) + CARD via abricate
+        (intrinsic mechanisms) + keyword screening over the gene catalog (efflux/porin/enzyme
+        product descriptions AMRFinderPlus/CARD don't flag)
+     4. Virulence & pathogenicity (opt-in: execute_virulence)
+        modules/virulence/*  -- VFDB via abricate + IslandPath-DIMOB (needs annotation's GenBank output)
+     5. Toxin-antitoxin systems (opt-in: execute_toxin_antitoxin)
+        modules/toxin_antitoxin/*  -- TADB via BLAST (nucleotide-level, works without annotation) +
+        a curated Pfam-HMM domain subset (needs annotation's protein output; more sensitive to
+        divergent/novel systems than literal-sequence BLAST)
+```
+
+Every opt-in phase follows the same internal pattern: build a reference resource once per run (a BLAST db, an HMM subset), loop over accepted genomes logging progress per genome (so a 30-minute run doesn't look hung), write a hits table + a presence/absence matrix + a per-genome summary report, per phase.
+
+Data flows through a project directory, not a database:
+
+```
+projects/<name>/
+  config/project.yaml          organism, data_mode, input/output paths
+  input/genomes/                *.fna/*.fasta/*.fa, discovered recursively
+  output/
+    qc/, standardized/, provenance/
+    annotation/<genome_id>/     the tool's own output files + manifest.json
+    amr/, virulence/, toxin_antitoxin/
+```
+
+## Current status
+
+As of this writing (kept current — see the standing rule at the top of this section):
+
+| Phase | Name | Status | Notes |
+|---|---|---|---|
+| 1 | Architecture & Input Management | ✅ Done | Config schema, data-mode split, logging, provenance |
+| 2 | Genome QC & Standardization | ✅ Done | Validation, dedup, stats, filtering, standardized FASTA/header naming |
+| 3 | Annotation & Functional Genomics | ✅ Done | Prokka + Bakta, gene/protein catalog, functional annotation (COG/GO/KEGG from GFF `Dbxref`), functional category summary |
+| 4 | AMR Genomics | ✅ Done | AMRFinderPlus + CARD (abricate) + mechanism-keyword screening; point mutations use AMRFinderPlus's own organism panel rather than a hand-built one |
+| 5 | Virulence & Pathogenicity | ✅ Done | VFDB (abricate) + IslandPath-DIMOB; pairwise Jaccard similarity + group association |
+| 6 | Toxin-Antitoxin Systems | ✅ Done | TADB/BLAST + a curated Pfam-HMM domain layer (see limitations below) |
+| 7-20 | CRISPR-Cas/Defense, Mobile Genetic Elements, MLST/cgMLST, Pangenomics, SNP/Phylogenomics, Epidemiology, ... | ⬜ Not started | See the audited roadmap |
+
+**Known, honest limitations** (not bugs — documented so nobody re-discovers them the hard way):
+
+- **AMR point mutations** rely on AMRFinderPlus's own curated organism panel. For organisms/drugs with sparse curation, real resistance mutations can be missed — this is a coverage gap in the upstream database, not something this pipeline's code can currently close on its own.
+- **TADB** (the toxin-antitoxin BLAST reference) is a 2017 snapshot. It will miss toxin-antitoxin systems discovered or characterized since, or ones too divergent from anything catalogued. The Pfam-HMM layer (Phase 6) partly compensates — HMM profiles generalize better to divergent homologs than literal sequence BLAST — but is itself limited to a curated list of ~31 Pfam families known to be TA-specific (not every Pfam family with "toxin" in its name; several unrelated ones — animal venoms, Bt insecticidal toxins — were deliberately excluded after checking their real Pfam description).
+- **Toxin-antitoxin pairing** is a genomic-proximity heuristic (adjacent/overlapping genes on the same contig), which is real type-II TA operon biology, not an assumption specific to this pipeline — but it means a real pair split across a contig break in a fragmented draft assembly will be reported as two orphan hits, not a pair.
+- **IslandPath-DIMOB results are annotation-tool-dependent**: run for real on the same genome, Bakta's GenBank output yielded 2 pathogenicity islands and Prokka's yielded 0 for the identical sequence — both runs completed cleanly (verified via the full IslandPath log, not a crash), reflecting a real HMM/dinucleotide-bias sensitivity difference between the two annotators' gene calls, not a bug to "fix" by picking one number.
+
+## Real tool dependencies
+
+Genomepipe wraps real external bioinformatics tools rather than reimplementing them. On the development machine these live in two conda environments (a separate one for IslandPath was required — its Perl dependency stack conflicts with the main environment's):
+
+| Environment | Tools |
+|---|---|
+| `genomepipe_tools` | Prokka, Bakta, AMRFinderPlus, abricate (CARD/VFDB/...), BLAST+, HMMER, NCBI `datasets` CLI, sra-tools |
+| `islandpath_env` | IslandPath-DIMOB |
+
+Reference databases used: Bakta's bundled database (also reused for the Pfam-HMM toxin-antitoxin layer — no separate Pfam-A download needed), NCBI AMRFinderPlus database, abricate's CARD/VFDB databases, TADB (toxin-antitoxin BLAST reference, built once per project from a real download).
+
+None of these paths or environment names are hardcoded into pipeline logic — they're all caller-supplied configuration (see `modules/core/cli.py`'s constants for this machine's actual paths, which is exactly the kind of thing that should move to a config file if this ever runs on a second machine).
+
+## Repository layout
+
+```
+genomepipe.py              wizard entry point
+modules/
+  core/                     config, runner (the pipeline itself), cli (wizard), pipeline_stages (registry)
+  qc/                       validation, dedup, stats, filtering
+  standardization/          FASTA/header normalization, genome ID assignment
+  annotation/               Prokka/Bakta wrapping, gene catalog, functional annotation
+  amr/                      AMRFinderPlus, CARD/abricate, mechanism-keyword screening
+  virulence/                VFDB/abricate, IslandPath-DIMOB, profile comparison
+  toxin_antitoxin/          TADB/BLAST, Pfam-HMM domain screening, pairing
+  download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
+  provenance/               checksums, run metadata
+  utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's exact test)
+  assembly/, defense/, function/, gene_analysis/, genome_comparison/, merge/,
+  mobile_elements/, reporting/, structure/, typing/    reserved for phases 7-20, currently empty
+tests/                      pytest, mirrors the modules/ layout
+projects/                   per-organism project directories (config + input + output), not version-controlled
+```
+
+## Testing philosophy
+
+- **Unit tests** (`pytest`) cover every module's logic with synthetic-but-realistic fixtures — command construction, output parsing, matrix/report building — without needing any external tool installed. Run with `.venv/bin/python3 -m pytest tests/ modules/download/test_download.py`.
+- **Real-data verification** happens separately, by actually running `run_existing_project` against real genomes with the real tools installed. This is what catches the bugs unit tests structurally can't (a tool crashing on real-world input shapes, two tools disagreeing on contig naming, a reference database's version drift). Several such bugs are documented in module docstrings and commit history rather than hidden.
+- New phases are expected to follow both practices before being considered done, and to update this file.
+
+## Roadmap
+
+The authoritative, audited phase/subphase plan (20 phases) lives outside this repo as a spreadsheet the project maintains: `Genomepipe_Roadmap_to_Manuscript_v2.xlsx` (an audited revision of the original plan, with phase-by-phase hour estimates and rationale for every change from the original). Ask the maintainer for the current copy if you need the full subphase breakdown beyond the [Current status](#current-status) summary above.
