@@ -72,6 +72,11 @@ genomepipe.py               نقطهٔ ورود wizard تعاملی
         modules/defense/*  -- minced برای تشخیص آرایهٔ CRISPR (سطح نوکلئوتید، بدون نیاز به annotation)
         + یک زیرمجموعهٔ curated از دامنه‌های Pfam-HMM برای ژن‌های Cas و سیستم‌های R-M (به خروجی
         پروتئین annotation نیاز دارد، همان زیرساخت modules/utils/pfam_hmm.py فاز ۶ را به اشتراک می‌گذارد)
+     ۷. Mobile Genetic Elements (اختیاری: execute_mobile_elements)
+        modules/mobile_elements/*  -- PlasmidFinder از طریق abricate (سطح نوکلئوتید) + زیرمجموعه‌های
+        curated از Pfam-HMM برای عناصر IS و ژن‌های hallmark پروفاژ (به خروجی پروتئین annotation نیاز
+        دارد، modules/utils/pfam_hmm.py را به اشتراک می‌گذارد) + تعداد جزایر ژنومی که از اجرای
+        IslandPath-DIMOB در فاز ۵ استفادهٔ مجدد می‌شود، نه دوباره تشخیص داده می‌شود
 ```
 
 هر فاز اختیاری از یک الگوی داخلی یکسان پیروی می‌کند: یک منبع مرجع را یک‌بار برای کل اجرا می‌سازد (دیتابیس BLAST، زیرمجموعهٔ HMM)، روی ژنوم‌های پذیرفته‌شده حلقه می‌زند و پیشرفت هر ژنوم را لاگ می‌کند (تا یک اجرای ۳۰ دقیقه‌ای گیرکرده به‌نظر نرسد)، و یک جدول hit + یک ماتریس حضور/غیاب + یک گزارش خلاصهٔ per-genome می‌نویسد.
@@ -101,7 +106,8 @@ projects/<name>/
 | ۵ | Virulence & Pathogenicity | ✅ کامل | VFDB (از طریق abricate) + IslandPath-DIMOB؛ شباهت جفتی Jaccard + association بین گروه‌ها |
 | ۶ | سیستم‌های Toxin-Antitoxin | ✅ کامل | TADB/BLAST + یک لایهٔ Pfam-HMM curated (محدودیت‌ها را در پایین ببینید) |
 | ۷ | CRISPR-Cas، Restriction-Modification و Defense Systems | ✅ کامل | minced (آرایه‌های CRISPR) + Pfam-HMM curated برای ژن‌های Cas و سیستم‌های R-M (محدودیت‌ها را در پایین ببینید) |
-| ۸-۲۰ | Mobile Genetic Elements، MLST/cgMLST، Pangenomics، SNP/Phylogenomics، Epidemiology، ... | ⬜ شروع نشده | به roadmap ممیزی‌شده مراجعه کنید |
+| ۸ | Mobile Genetic Elements | ✅ کامل | PlasmidFinder (abricate) + Pfam-HMM curated برای عناصر IS/ژن‌های hallmark پروفاژ + جزایر ژنومی با استفادهٔ مجدد از فاز ۵ (محدودیت‌ها را در پایین ببینید) |
+| ۹-۲۰ | MLST/cgMLST، Pangenomics، SNP/Phylogenomics، Epidemiology، ... | ⬜ شروع نشده | به roadmap ممیزی‌شده مراجعه کنید |
 
 **محدودیت‌های واقعی و صادقانه** (باگ نیستند — مستند شده‌اند تا کسی مجبور نشود دوباره به سختی کشفشان کند):
 
@@ -111,6 +117,7 @@ projects/<name>/
 - **نتایج IslandPath-DIMOB به ابزار annotation وابسته‌اند**: در اجرای واقعی روی یک ژنوم یکسان، خروجی GenBank ساخته‌شده توسط Bakta ۲ جزیرهٔ بیماری‌زایی داد و خروجی Prokka برای همان توالی صفر — هر دو اجرا بدون خطا کامل شدند (با بررسی کامل لاگ IslandPath تایید شد، نه یک کرش)، که یک تفاوت واقعی در حساسیت HMM/دای‌نوکلئوتید-بایاس بین فراخوانی ژن دو annotator است، نه چیزی که با انتخاب یک عدد «درست» شود.
 - **Typing سیستم‌های CRISPR-Cas** (فاز ۷) بر اساس حضور دامنه‌های hallmark است، نه خروجی یک ابزار typing اختصاصی. CRISPRCasTyper (ابزاری کامل‌تر و فعالانه نگه‌داری‌شده) ابتدا امتحان شد اما نصبش (conda/pip) بارها به‌خاطر تداخل نسخهٔ biopython/tqdm و timeout حل‌کنندهٔ mamba شکست خورد — این یک محدودیت واقعی است، نه یک فرار از تلاش. چون Pfam معمولاً یک effector بزرگ (Cas9، Cas3) را به چند خانوادهٔ کوچک‌تر ساختاری می‌شکند، نسخهٔ اولیهٔ غربالگری Cas از آستانهٔ e-value خیلی سست (1e-5) استفاده می‌کرد و باعث می‌شد ۳ ژن نامرتبط به‌صورت ضعیف با یک قطعهٔ کوچک Cas3 (~1e-9) هم‌خوانی کاذب پیدا کنند، در کنار یک hit واقعی Cas9 (~1e-69) — یعنی «Type I» هم به‌اشتباه گزارش می‌شد. بعد از کشف این مورد روی یک ژنوم واقعیِ کنترل-مثبت (*Streptococcus pyogenes*، همان ارگانیسمی که Cas9 در آن کشف شد)، آستانهٔ پیش‌فرض به 1e-10 سخت‌گیرانه‌تر شد — تایید شد که Cas9 واقعی را نگه می‌دارد و hit های کاذب متقاطع را حذف می‌کند.
 - **تشخیص Restriction-Modification به سمت متیلاز متمایل است.** یکپارچه‌سازی واقعی با BLAST روی REBASE (رویکرد استاندارد و کامل‌تر) امتحان شد — سرور به درخواست‌های HEAD پاسخ می‌دهد اما هر تلاش GET/دانلود فایل توالی مرجع آن timeout یا خطای شبکه داد — و به‌عنوان یک کار بعدیِ مستند، نه چیزی که بی‌صدا کنار گذاشته شده باشد، ثبت شده. لایهٔ جایگزین Pfam-HMM به‌طور قابل‌اعتماد متیل‌ترانسفرازها (سمت «M») و زیرواحدهای اختصاصیت/محدودسازی نوع I را تشخیص می‌دهد، اما آنزیم‌های محدودکننده (restriction endonuclease) را به‌طور کلی کمتر تشخیص می‌دهد — چون این آنزیم‌ها حتی در یک کلاس اختصاصیت هم به‌طور معروفی کم‌حفاظت‌شده‌اند؛ دقیقاً همین دلیلی است که خودِ REBASE بر پایهٔ BLAST است نه یک لیست کوچک دامنهٔ curated.
+- **پوشش عناصر ژنتیکی متحرک واقعی است اما عمداً محدود.** تشخیص پلاسمید همان typing رپلیکون PlasmidFinder است (قابل‌اعتماد، اما نه typing کامل mobility/relaxase — آن کار MOB-suite است که نصب conda آن بارها timeout شد). تشخیص پروفاژ حضور ژن‌های hallmark است (ترمیناز/کپسید/اینتگرازِ فاژ)، صریحاً **نه** تشخیص کامل ناحیه/مرز پروفاژ که به یک ابزار اختصاصی (Phigaro، PHASTEST) نیاز دارد — نصب Phigaro هم شکست خورد/timeout شد. تشخیص عناصر IS (۱۳ دامنهٔ transposase‌ی curated) واقعی و تایید‌شده است اما محدودتر از یک ابزار اختصاصی مثل ISEScan که با conda نصب می‌شود اما در عمل خراب است (پایتون ۳.۵ قدیمی و منسوخ خودش را دارد که scipy در آن در زمان اجرا پیدا نمی‌شود) — یک درس کلی مفید: کد خروج تمیز `conda install` به این معنی نیست که ابزار واقعاً کار می‌کند؛ همیشه قبل از وصل‌کردن یک ابزار با `--help`/`--version` تایید کنید.
 
 ## ابزارهای واقعی مورد استفاده
 
@@ -138,12 +145,13 @@ modules/
   virulence/                VFDB/abricate، IslandPath-DIMOB، مقایسهٔ پروفایل
   toxin_antitoxin/          TADB/BLAST، غربالگری دامنهٔ Pfam-HMM، جفت‌سازی
   defense/                  minced (آرایه‌های CRISPR)، غربالگری دامنهٔ Pfam-HMM برای Cas/R-M، ماتریس پروفایل
+  mobile_elements/          PlasmidFinder، غربالگری دامنهٔ Pfam-HMM برای IS/پروفاژ، ماتریس پروفایل
   download/                 اداپتورهای NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG
   provenance/               checksum، متادیتای اجرا
   utils/                    ابزارهای کمکی مشترک و مستقل از دامنه (wrapper اجرای abricate، تست دقیق
                             فیشر، غربالگری HMM با زیرمجموعهٔ curated از Pfam)
   assembly/, function/, gene_analysis/, genome_comparison/, merge/,
-  mobile_elements/, reporting/, structure/, typing/    رزرو شده برای فازهای ۸ تا ۲۰، فعلاً خالی
+  reporting/, structure/, typing/    رزرو شده برای فازهای ۹ تا ۲۰، فعلاً خالی
 tests/                      pytest، هم‌ساختار با modules/
 projects/                   پوشه‌های پروژه به‌ازای هر ارگانیسم (config + input + output)، خارج از git
 ```

@@ -65,6 +65,11 @@ genomepipe.py               interactive wizard entry point
         modules/defense/*  -- minced for CRISPR array detection (nucleotide-level, works without
         annotation) + a curated Pfam-HMM domain subset for Cas genes and R-M systems (needs
         annotation's protein output, shares modules/utils/pfam_hmm.py's plumbing with Phase 6)
+     7. Mobile genetic elements (opt-in: execute_mobile_elements)
+        modules/mobile_elements/*  -- PlasmidFinder via abricate (nucleotide-level) + curated
+        Pfam-HMM subsets for IS elements and prophage hallmark genes (needs annotation's protein
+        output, shares modules/utils/pfam_hmm.py) + genomic island count reused from Phase 5's
+        IslandPath-DIMOB run rather than re-detected
 ```
 
 Every opt-in phase follows the same internal pattern: build a reference resource once per run (a BLAST db, an HMM subset), loop over accepted genomes logging progress per genome (so a 30-minute run doesn't look hung), write a hits table + a presence/absence matrix + a per-genome summary report, per phase.
@@ -94,7 +99,8 @@ As of this writing (kept current — see the standing rule at the top of this se
 | 5 | Virulence & Pathogenicity | ✅ Done | VFDB (abricate) + IslandPath-DIMOB; pairwise Jaccard similarity + group association |
 | 6 | Toxin-Antitoxin Systems | ✅ Done | TADB/BLAST + a curated Pfam-HMM domain layer (see limitations below) |
 | 7 | CRISPR-Cas, Restriction-Modification & Defense Systems | ✅ Done | minced (CRISPR arrays) + curated Pfam-HMM for Cas genes and R-M systems (see limitations below) |
-| 8-20 | Mobile Genetic Elements, MLST/cgMLST, Pangenomics, SNP/Phylogenomics, Epidemiology, ... | ⬜ Not started | See the audited roadmap |
+| 8 | Mobile Genetic Elements | ✅ Done | PlasmidFinder (abricate) + curated Pfam-HMM for IS elements/prophage hallmark genes + genomic islands reused from Phase 5 (see limitations below) |
+| 9-20 | MLST/cgMLST, Pangenomics, SNP/Phylogenomics, Epidemiology, ... | ⬜ Not started | See the audited roadmap |
 
 **Known, honest limitations** (not bugs — documented so nobody re-discovers them the hard way):
 
@@ -104,6 +110,7 @@ As of this writing (kept current — see the standing rule at the top of this se
 - **IslandPath-DIMOB results are annotation-tool-dependent**: run for real on the same genome, Bakta's GenBank output yielded 2 pathogenicity islands and Prokka's yielded 0 for the identical sequence — both runs completed cleanly (verified via the full IslandPath log, not a crash), reflecting a real HMM/dinucleotide-bias sensitivity difference between the two annotators' gene calls, not a bug to "fix" by picking one number.
 - **CRISPR-Cas typing** (Phase 7) is hallmark-domain presence, not a dedicated typer's output. CRISPRCasTyper was attempted first (a more complete, actively-maintained tool) but its conda/pip dependency resolution failed repeatedly in this environment after real effort; documented as a real gap. Because Pfam often splits one large effector (Cas9, Cas3) into several small structural-domain families, an early version of the Cas screen used too loose an e-value cutoff (1e-5) and let 3 unrelated genes weakly cross-match a small Cas3 fragment (~1e-9) alongside a real Cas9 hit (~1e-69), falsely calling "Type I present" too. The default was tightened to 1e-10 after this was caught via a real positive-control genome (*Streptococcus pyogenes*, the organism Cas9 was discovered in) -- verified to keep the real Cas9 and drop the cross-reactive calls.
 - **Restriction-Modification detection is methylase-biased.** Real REBASE BLAST integration (the standard, most complete approach) was attempted -- the server responds to HEAD requests but every GET/download attempt of its reference sequence file timed out or failed from this environment -- and is left as a documented follow-up rather than silently dropped. The Pfam-HMM fallback used instead reliably detects methyltransferases (the "M" side) and Type I specificity/restriction subunits, but under-detects restriction endonucleases generally, which are famously poorly conserved at the sequence level even within one specificity class -- this is exactly why REBASE itself is BLAST-based rather than a small curated domain set.
+- **Mobile genetic elements coverage is real but partial by design.** Plasmid detection is PlasmidFinder replicon typing (solid, but not full mobility/relaxase typing -- MOB-suite would give that; its conda install repeatedly timed out here). Prophage detection is hallmark-*gene* presence (terminase/capsid/phage-integrase Pfam domains), explicitly *not* full prophage region/boundary detection, which needs a dedicated tool (Phigaro, PHASTEST) -- Phigaro's conda install also failed/timed out. IS element detection (13 curated transposase Pfam domains) is real and verified but narrower than a dedicated tool like ISEScan, which installs via conda but turned out to be runtime-broken here (ships an unmaintained Python 3.5 with a missing scipy) -- a useful general lesson: a clean `conda install` exit code does not mean a tool actually runs; always verify with `--help`/`--version` before wiring one in.
 
 ## Real tool dependencies
 
@@ -131,12 +138,13 @@ modules/
   virulence/                VFDB/abricate, IslandPath-DIMOB, profile comparison
   toxin_antitoxin/          TADB/BLAST, Pfam-HMM domain screening, pairing
   defense/                  minced (CRISPR arrays), Pfam-HMM Cas/R-M domain screening, profile matrix
+  mobile_elements/          PlasmidFinder, Pfam-HMM IS/prophage domain screening, profile matrix
   download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
   provenance/               checksums, run metadata
   utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's
                             exact test, curated-Pfam-subset HMM screening)
   assembly/, function/, gene_analysis/, genome_comparison/, merge/,
-  mobile_elements/, reporting/, structure/, typing/    reserved for phases 8-20, currently empty
+  reporting/, structure/, typing/    reserved for phases 9-20, currently empty
 tests/                      pytest, mirrors the modules/ layout
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```
