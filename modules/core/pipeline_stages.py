@@ -120,6 +120,18 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
             "phylogeny_conda_env": "iqtree_env",
         },
     ),
+    PipelineStage(
+        key="plasmid_hgt",
+        label="Plasmid & Horizontal Gene Transfer Analysis (needs the mobile_elements stage)",
+        # Off by default: needs mobile_elements's real PlasmidFinder hits
+        # as input -- the wizard should offer this together with
+        # "mobile_elements", not alone. No new conda env of its own (pure
+        # analysis over already-produced outputs, no external tool).
+        enabled_by_default=False,
+        kwargs={
+            "execute_plasmid_hgt": True,
+        },
+    ),
 )
 
 

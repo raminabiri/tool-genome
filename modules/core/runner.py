@@ -177,6 +177,24 @@ from modules.phylogenomics.tree_analysis import (
     write_lineage_assignments,
 )
 from modules.phylogenomics.phylogeny_qc import PhylogenyQCCriteria, assess_phylogeny_quality
+from modules.plasmid_hgt.plasmid_classification import (
+    build_plasmid_classification,
+    build_plasmid_network,
+    write_plasmid_classification,
+    write_plasmid_network,
+)
+from modules.plasmid_hgt.gene_association import (
+    associate_amr_hits_with_plasmids,
+    associate_genes_with_plasmids,
+    associate_virulence_hits_with_plasmids,
+    identify_plasmid_contigs,
+    write_plasmid_associations,
+)
+from modules.plasmid_hgt.hgt_detection import (
+    detect_hgt_candidates,
+    load_contig_sequences,
+    write_hgt_candidates,
+)
 
 
 @dataclass(frozen=True)
@@ -225,6 +243,12 @@ class PipelineRunResult:
     lineages_assigned: int = 0
     clusters_assigned: int = 0
     phylogeny_qc_passed: bool | None = None
+    plasmid_classified_genomes: int = 0
+    plasmid_borne_genes_found: int = 0
+    plasmid_borne_amr_found: int = 0
+    plasmid_borne_virulence_found: int = 0
+    hgt_candidates_found: int = 0
+    plasmid_network_edges: int = 0
     provenance: int = 0
 
 
@@ -310,6 +334,12 @@ def run_existing_project(
     cluster_distance_threshold: float | None = None,
     phylogeny_metadata: dict[str, dict[str, str]] | None = None,
     phylogeny_qc_criteria: PhylogenyQCCriteria | None = None,
+    execute_plasmid_hgt: bool = False,
+    # A real, non-organism-specific statistical convention (|z| >= 2,
+    # ~95% two-tailed under a normal approximation over the genome's own
+    # per-gene GC distribution) -- not a tuned/invented cutoff. Set to
+    # None to report every gene's GC z-score with no filtering.
+    hgt_min_abs_zscore: float | None = 2.0,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -709,6 +739,7 @@ def run_existing_project(
     amr_genes_found = 0
     amr_extended_hits_found = 0
     mechanism_hits_found = 0
+    all_hits: list = []
 
     if execute_amr:
         amr_root = output_root / "amr"
@@ -721,7 +752,6 @@ def run_existing_project(
         )
 
         amr_genome_ids = tuple(result.genome_id for result in accepted)
-        all_hits = []
         total_amr = len(accepted)
 
         for index, result in enumerate(accepted, 1):
@@ -799,6 +829,7 @@ def run_existing_project(
     virulence_genes_found = 0
     pathogenicity_islands_found = 0
     all_islands: tuple = ()
+    all_virulence_hits: tuple = ()
 
     if execute_virulence:
         virulence_root = output_root / "virulence"
@@ -1106,6 +1137,7 @@ def run_existing_project(
     plasmid_genomes_found = 0
     is_genomes_with_hits = 0
     prophage_genomes_with_hits = 0
+    all_plasmid_hits: tuple = ()
 
     if execute_mobile_elements:
         mge_root = output_root / "mobile_elements"
@@ -1476,7 +1508,85 @@ def run_existing_project(
         ).passed
 
     # -------------------------------------------------
-    # 22. Final result
+    # 22. Plasmid & Horizontal Gene Transfer Analysis (opt-in)
+    #
+    # Reuses Phase 18's real PlasmidFinder hits (all_plasmid_hits) rather
+    # than re-screening -- needs execute_mobile_elements=True to have
+    # produced at least one real hit. Plasmid-gene/AMR/virulence
+    # association additionally uses the gene catalog (Phase 3) and the
+    # AMR/virulence hit lists (Phases 4/5); any of those being empty
+    # (their stage wasn't run) just means an empty association table for
+    # that category, not an error.
+    #
+    # HGT candidate detection (13.4) uses GC-content compositional-
+    # anomaly scoring (a real, standard, independent method), NOT the
+    # pangenome-accessory-gene method -- Phase 10 (Pangenomics) is
+    # deliberately deferred (see README's roadmap-reorder note).
+    # -------------------------------------------------
+
+    plasmid_classified_genomes = 0
+    plasmid_borne_genes_found = 0
+    plasmid_borne_amr_found = 0
+    plasmid_borne_virulence_found = 0
+    hgt_candidates_found = 0
+    plasmid_network_edges = 0
+
+    if execute_plasmid_hgt and not all_plasmid_hits:
+        logger.info(
+            "Plasmid/HGT analysis skipped: no plasmid replicon hits available "
+            "(requires execute_mobile_elements=True with at least one real hit)."
+        )
+    elif execute_plasmid_hgt:
+        plasmid_hgt_root = output_root / "plasmid_hgt"
+        plasmid_hits_tuple = tuple(all_plasmid_hits)
+
+        classifications = build_plasmid_classification(plasmid_hits_tuple)
+        plasmid_classified_genomes = len(classifications)
+        write_plasmid_classification(classifications, plasmid_hgt_root / "plasmid_classification.tsv")
+
+        network_edges = build_plasmid_network(plasmid_hits_tuple)
+        plasmid_network_edges = len(network_edges)
+        write_plasmid_network(network_edges, plasmid_hgt_root / "plasmid_network.tsv")
+
+        plasmid_contigs = identify_plasmid_contigs(plasmid_hits_tuple)
+
+        gene_associations = associate_genes_with_plasmids(gene_catalog, plasmid_contigs)
+        plasmid_borne_genes_found = sum(1 for a in gene_associations if a.plasmid_borne)
+
+        amr_associations = associate_amr_hits_with_plasmids(tuple(all_hits), plasmid_contigs)
+        plasmid_borne_amr_found = sum(1 for a in amr_associations if a.plasmid_borne)
+
+        virulence_associations = associate_virulence_hits_with_plasmids(
+            tuple(all_virulence_hits), plasmid_contigs,
+        )
+        plasmid_borne_virulence_found = sum(1 for a in virulence_associations if a.plasmid_borne)
+
+        write_plasmid_associations(
+            gene_associations + amr_associations + virulence_associations,
+            plasmid_hgt_root / "plasmid_gene_association.tsv",
+        )
+
+        contig_sequences_by_genome: dict[str, dict[str, str]] = {}
+        for result in accepted:
+            fasta = standardized_root / f"{result.genome_id}.fna"
+            if fasta.is_file():
+                contig_sequences_by_genome[result.genome_id] = load_contig_sequences(fasta)
+
+        hgt_candidates = detect_hgt_candidates(
+            gene_catalog, contig_sequences_by_genome, min_abs_zscore=hgt_min_abs_zscore,
+        )
+        hgt_candidates_found = len(hgt_candidates)
+        write_hgt_candidates(hgt_candidates, plasmid_hgt_root / "hgt_candidates.tsv")
+
+        logger.info(
+            "Plasmid/HGT analysis: %d genome(s) classified, %d network edge(s), %d plasmid-borne "
+            "gene(s), %d plasmid-borne AMR hit(s), %d plasmid-borne virulence hit(s), %d HGT candidate(s)",
+            plasmid_classified_genomes, plasmid_network_edges, plasmid_borne_genes_found,
+            plasmid_borne_amr_found, plasmid_borne_virulence_found, hgt_candidates_found,
+        )
+
+    # -------------------------------------------------
+    # 23. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -1524,6 +1634,12 @@ def run_existing_project(
         lineages_assigned=lineages_assigned,
         clusters_assigned=clusters_assigned,
         phylogeny_qc_passed=phylogeny_qc_passed,
+        plasmid_classified_genomes=plasmid_classified_genomes,
+        plasmid_borne_genes_found=plasmid_borne_genes_found,
+        plasmid_borne_amr_found=plasmid_borne_amr_found,
+        plasmid_borne_virulence_found=plasmid_borne_virulence_found,
+        hgt_candidates_found=hgt_candidates_found,
+        plasmid_network_edges=plasmid_network_edges,
         provenance=provenance_count,
     )
 

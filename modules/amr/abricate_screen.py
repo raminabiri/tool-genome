@@ -53,6 +53,7 @@ def parse_abricate_tsv(genome_id: str, tsv_path: Path | None, database_label: st
                     method=f"ABRICATE:{database_label}",
                     percent_coverage=to_float(row.get("%COVERAGE")),
                     percent_identity=to_float(row.get("%IDENTITY")),
+                    contig=row.get("SEQUENCE", ""),
                 )
             )
     return tuple(hits)

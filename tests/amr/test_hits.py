@@ -51,6 +51,7 @@ def test_parse_amrfinder_tsv_reads_by_column_name(tmp_path: Path):
     assert hit.gene_symbol == "blaTEM-1"
     assert hit.drug_class == "BETA-LACTAM"
     assert hit.percent_identity == 99.5
+    assert hit.contig == "contig1"
 
 
 def test_parse_amrfinder_tsv_reads_current_4x_column_names(tmp_path: Path):

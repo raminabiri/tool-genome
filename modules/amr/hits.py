@@ -25,6 +25,7 @@ class AMRHit:
     method: str
     percent_coverage: float
     percent_identity: float
+    contig: str = ""
 
 
 def to_float(value: str | None) -> float:
@@ -73,6 +74,7 @@ def parse_amrfinder_tsv(genome_id: str, tsv_path: Path | None) -> tuple[AMRHit, 
                     percent_identity=to_float(
                         _first(row, "% Identity to reference", "% Identity to reference sequence")
                     ),
+                    contig=_first(row, "Contig id"),
                 )
             )
     return tuple(hits)

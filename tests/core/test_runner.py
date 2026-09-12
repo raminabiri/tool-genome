@@ -1026,3 +1026,82 @@ def test_runner_phylogeny_skipped_without_core_alignment(tmp_path: Path):
 
     assert result.phylogeny_built is False
     assert not (project / "output" / "phylogeny").exists()
+
+
+def test_runner_runs_plasmid_hgt_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_plan(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "genome.gff3").write_text(
+            "##gff-version 3\n"
+            "contig1\tprodigal\tCDS\t1\t20\t.\t+\t0\tID=g1;locus_tag=g1;gene=tnpA;product=Transposase\n"
+            "contig2\tprodigal\tCDS\t1\t20\t.\t+\t0\tID=g2;locus_tag=g2;gene=dnaA;product=Chromosomal replication\n"
+            "##FASTA\n>contig1\nACGT\n>contig2\nACGT\n",
+            encoding="utf-8",
+        )
+        (plan.output_dir / "genome.faa").write_text(">g1\nMK\n>g2\nMK\n", encoding="utf-8")
+        return AnnotationRunResult(
+            genome_id=plan.genome_id, executed=True, returncode=0, stderr="",
+            validation=AnnotationValidationResult(plan.genome_id, valid=True, missing_files=()),
+        )
+
+    def fake_execute_abricate_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        if plan.output_file.name.endswith(".plasmidfinder.tsv"):
+            plan.output_file.write_text(
+                "FILE\tSEQUENCE\tSTART\tEND\tSTRAND\tGENE\tCOVERAGE\tCOVERAGE_MAP\tGAPS\t%COVERAGE\t%IDENTITY\tDATABASE\tACCESSION\tPRODUCT\tRESISTANCE\n"
+                "g.fna\tcontig1\t1\t100\t+\tIncFIB_1\t1-100/100\t===\t0/0\t100.00\t99.0\tplasmidfinder\tACC1\tIncFIB_1__ACC1\t\n",
+                encoding="utf-8",
+            )
+        else:
+            plan.output_file.write_text(
+                "FILE\tSEQUENCE\tSTART\tEND\tSTRAND\tGENE\tCOVERAGE\tCOVERAGE_MAP\tGAPS\t%COVERAGE\t%IDENTITY\tDATABASE\tACCESSION\tPRODUCT\tRESISTANCE\n",
+                encoding="utf-8",
+            )
+        return AbricateScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_extract_hmm_subset(pfam_db, domain_names, output_dir, subset_name, conda_env=None):
+        return tmp_path / f"fake_{subset_name}.hmm"
+
+    def fake_execute_hmmscan(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.output_file.write_text("", encoding="utf-8")
+        return HmmScanResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_plan", fake_execute_plan)
+    monkeypatch.setattr(runner_module, "execute_abricate_screen", fake_execute_abricate_screen)
+    monkeypatch.setattr(runner_module, "extract_hmm_subset", fake_extract_hmm_subset)
+    monkeypatch.setattr(runner_module, "execute_hmmscan", fake_execute_hmmscan)
+
+    result = run_existing_project(
+        config,
+        execute_annotation=True,
+        execute_mobile_elements=True,
+        mge_pfam_db=tmp_path / "pfam.h3m",
+        execute_plasmid_hgt=True,
+    )
+
+    assert result.plasmid_classified_genomes == 1
+    assert result.plasmid_borne_genes_found == 1
+    assert result.plasmid_network_edges == 0
+
+    plasmid_hgt_dir = project / "output" / "plasmid_hgt"
+    classification_lines = (plasmid_hgt_dir / "plasmid_classification.tsv").read_text(encoding="utf-8").splitlines()
+    assert "IncFIB_1" in classification_lines[1]
+
+    association_lines = (plasmid_hgt_dir / "plasmid_gene_association.tsv").read_text(encoding="utf-8").splitlines()
+    plasmid_borne_rows = [line for line in association_lines[1:] if line.endswith("True")]
+    assert len(plasmid_borne_rows) == 1
+    assert "g1" in plasmid_borne_rows[0]
+
+
+def test_runner_plasmid_hgt_skipped_without_plasmid_hits(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    result = run_existing_project(config, execute_plasmid_hgt=True)
+
+    assert result.plasmid_classified_genomes == 0
+    assert not (project / "output" / "plasmid_hgt").exists()

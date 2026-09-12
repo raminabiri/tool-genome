@@ -35,6 +35,7 @@ class VirulenceHit:
     database: str
     percent_coverage: float
     percent_identity: float
+    contig: str = ""
 
 
 _BRACKET_RE = re.compile(r"\[([^\[\]]+)\]")
@@ -83,6 +84,7 @@ def parse_vfdb_tsv(genome_id: str, tsv_path: Path | None, database_label: str = 
                     database=database_label,
                     percent_coverage=to_float(row.get("%COVERAGE")),
                     percent_identity=to_float(row.get("%IDENTITY")),
+                    contig=row.get("SEQUENCE", ""),
                 )
             )
     return tuple(hits)

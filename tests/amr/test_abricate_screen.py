@@ -72,6 +72,7 @@ def test_parse_abricate_tsv(tmp_path: Path):
     assert hit.drug_class == "FLUOROQUINOLONE"
     assert hit.method == "ABRICATE:card"
     assert hit.percent_identity == 98.5
+    assert hit.contig == "contig1"
 
 
 def test_parse_abricate_tsv_missing_file_returns_empty():

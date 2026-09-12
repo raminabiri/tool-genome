@@ -31,6 +31,7 @@ def test_parse_vfdb_tsv_extracts_vf_name_and_class(tmp_path: Path):
     assert hit.virulence_class == "Effector delivery system"
     assert hit.virulence_class_id == "VFC0086"
     assert hit.percent_identity == 97.5
+    assert hit.contig == "contig1"
 
 
 def test_parse_vfdb_tsv_handles_product_without_brackets(tmp_path: Path):

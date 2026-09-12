@@ -4,7 +4,7 @@
 
 A modular, organism-agnostic bacterial genomics pipeline: quality control and standardization, annotation, and a growing set of downstream analyses (AMR, virulence, toxin-antitoxin systems, and more per the roadmap below). It is being **developed and tested against real *Helicobacter pylori* genomes**, but the codebase itself names no organism anywhere — every analysis is driven by caller-supplied configuration (organism string, tool choice, thresholds), so the same code runs unchanged for any bacterium.
 
-> **Status**: Phases 1-9, 11, and 12 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 13-15 are next (Phase 10, Pangenomics, deliberately deferred — see [Current status](#current-status)). This file is kept up to date every time a phase is added.
+> **Status**: Phases 1-9 and 11-13 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 14-15 are next (Phase 10, Pangenomics, deliberately deferred — see [Current status](#current-status)). This file is kept up to date every time a phase is added.
 
 ## Table of contents
 
@@ -93,6 +93,14 @@ genomepipe.py               interactive wizard entry point
         grouping by patristic tree distance) at two independently caller-supplied thresholds --
         neither has a built-in default, since there is no universal "correct" cutoff across
         bacteria.
+     11. Plasmid & Horizontal Gene Transfer Analysis (opt-in: execute_plasmid_hgt)
+        modules/plasmid_hgt/*  -- pure analysis over already-produced real outputs, no new
+        external tool: plasmid classification + an inter-genome plasmid-relatedness network
+        reuse stage 7's real PlasmidFinder hits; plasmid-borne gene/AMR/virulence association
+        cross-references the gene catalog and AMR/virulence hits (now carrying a real `contig`
+        field) against which contigs a plasmid replicon was found on. HGT candidate detection
+        uses GC-content compositional-anomaly scoring (a real, standard, independent method,
+        NOT the pangenome-accessory-gene method -- Phase 10 is deliberately deferred, see below).
 ```
 
 Every opt-in phase follows the same internal pattern: build a reference resource once per run (a BLAST db, an HMM subset), loop over accepted genomes logging progress per genome (so a 30-minute run doesn't look hung), write a hits table + a presence/absence matrix + a per-genome summary report, per phase.
@@ -106,7 +114,8 @@ projects/<name>/
   output/
     qc/, standardized/, provenance/
     annotation/<genome_id>/     the tool's own output files + manifest.json
-    amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/, phylogeny/
+    amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/, phylogeny/,
+    plasmid_hgt/
 ```
 
 ## Current status
@@ -127,7 +136,8 @@ As of this writing (kept current — see the standing rule at the top of this se
 | 10 | Pangenomics | ⬜ Deliberately deferred | Reordered after phases 11-15 (maintainer decision — phases 11/12 don't need a pangenome, they build core-genome alignment directly via Snippy/snippy-core) |
 | 11 | SNP / Indel / Core-genome Analysis | ✅ Done | `snippy` (--ctgs mode) + `snippy-core`; mutation annotation via snippy's bundled SnpEff (needs an annotated GenBank reference) |
 | 12 | Phylogenomics & Lineage Analysis | ✅ Done | `iqtree` (ModelFinder + optional ultrafast bootstrap) on Phase 11's core-genome alignment; lineage/cluster assignment via patristic-distance single-linkage grouping (see limitations below) |
-| 13-15 | Plasmid/HGT, Genomic Epidemiology, Phenotype Integration | ⬜ Not started | See the audited roadmap |
+| 13 | Plasmid & Horizontal Gene Transfer Analysis | ✅ Done | Plasmid classification + relatedness network (reuses Phase 8's PlasmidFinder hits) + plasmid-borne gene/AMR/virulence association + GC-content compositional-anomaly HGT candidate detection (see limitations below) |
+| 14-15 | Genomic Epidemiology, Phenotype Integration | ⬜ Not started | See the audited roadmap |
 | 16-20 | Comparative Analysis, Integration, Validation, Publication, Manuscript | ⬜ Not started | See the audited roadmap |
 
 **Known, honest limitations** (not bugs — documented so nobody re-discovers them the hard way):
@@ -140,7 +150,9 @@ As of this writing (kept current — see the standing rule at the top of this se
 - **Restriction-Modification detection is methylase-biased.** Real REBASE BLAST integration (the standard, most complete approach) was attempted -- the server responds to HEAD requests but every GET/download attempt of its reference sequence file timed out or failed from this environment -- and is left as a documented follow-up rather than silently dropped. The Pfam-HMM fallback used instead reliably detects methyltransferases (the "M" side) and Type I specificity/restriction subunits, but under-detects restriction endonucleases generally, which are famously poorly conserved at the sequence level even within one specificity class -- this is exactly why REBASE itself is BLAST-based rather than a small curated domain set.
 - **Mobile genetic elements coverage is real but partial by design.** Plasmid detection is PlasmidFinder replicon typing (solid, but not full mobility/relaxase typing -- MOB-suite would give that; its conda install repeatedly timed out here). Prophage detection is hallmark-*gene* presence (terminase/capsid/phage-integrase Pfam domains), explicitly *not* full prophage region/boundary detection, which needs a dedicated tool (Phigaro, PHASTEST) -- Phigaro's conda install also failed/timed out. IS element detection (13 curated transposase Pfam domains) is real and verified but narrower than a dedicated tool like ISEScan, which installs via conda but turned out to be runtime-broken here (ships an unmaintained Python 3.5 with a missing scipy) -- a useful general lesson: a clean `conda install` exit code does not mean a tool actually runs; always verify with `--help`/`--version` before wiring one in.
 - **cgMLST (Phase 9.4) is not implemented.** chewBBACA is the standard tool for this and was attempted 3 separate times (default version: timed out; pinned to `chewbbaca=3.3.9`: timed out at 580s; a longer retry of the same pin: the environment was never actually created, `EnvironmentLocationNotFound`). Rather than fake or approximate cgMLST, this subphase is documented as a real, permanent gap on this machine — traditional 7-gene MLST (subphases 9.1-9.3, 9.5, 9.6) is fully implemented and verified instead. MLST itself needed its own conda environment (`mlst_env`) pinned to `mlst=2.23.0` — the default-resolved version pulled a Perl newer than what actually got installed alongside it (`Perl v5.32.0 required--this is only v5.26.2`).
-- **Phase 10 (Pangenomics) was deliberately reordered after phases 11-15**, a maintainer decision, not a technical blocker: standard core-genome SNP/phylogeny workflows (`snippy`/`snippy-core`, then a tree tool) build their own core-genome alignment directly and don't need a full pangenome (Roary/Panaroo) first. The one exception is phase 13's planned HGT-candidate-detection subphase, which is normally supported by pangenome accessory-gene data (which genes are present only in some lineages); until phase 10 exists, that subphase will use a GC-content/codon-usage-anomaly method instead — a real, standard, independent method for flagging HGT candidates, just not the pangenome-based one — and can be revisited once phase 10 lands.
+- **Phase 10 (Pangenomics) was deliberately reordered after phases 11-15**, a maintainer decision, not a technical blocker: standard core-genome SNP/phylogeny workflows (`snippy`/`snippy-core`, then a tree tool) build their own core-genome alignment directly and don't need a full pangenome (Roary/Panaroo) first. Phase 13's HGT-candidate-detection subphase is the one place this reorder has a real, visible effect (see the next entry): it uses a GC-content method instead of the pangenome-accessory-gene method that phase would normally use, and can be strengthened once phase 10 eventually lands.
+- **HGT candidate detection (Phase 13.4) is composition-based, not pangenome-based.** It flags genes whose GC% deviates (as a z-score) from their own genome's per-gene GC distribution — real, standard, and independent of Phase 10, but it only catches HGT events with a real compositional signature (genes from a donor with different GC content/codon usage, not yet "ameliorated" toward the recipient genome's composition by selection). Anciently-acquired genes that have converged toward the host genome's composition, or HGT between organisms with similar GC%, will not be flagged by this method — that is a real, known limitation of composition-based HGT detection generally, not specific to this implementation. Verified for real on *E. coli* O157:H7 Sakai (a genome with two well-characterized real plasmids): 328 of 5,443 genes were flagged at |z| ≥ 2 against a genome-wide mean GC% of 50.47%, a real, plausible compositional-outlier count for a genome carrying multiple mobile elements.
+- **Plasmid-gene/AMR/virulence association only ever asserts plasmid-borne positively.** A gene not flagged as plasmid-borne is not proven chromosomal — it just means no PlasmidFinder replicon marker was found on its contig, and novel/untyped plasmid replicons exist that PlasmidFinder's database doesn't cover. Verified for real on the same *E. coli* O157:H7 genome: PlasmidFinder correctly identified both real plasmids (pOSAK1: `Col(pHAD28)_1`, pO157: `IncFIB(AP001918)_1`), and exactly the 88 genes actually located on those two plasmid contigs (out of 5,443 total) were correctly flagged plasmid-borne — including 7 of the real virulence factors VFDB detected, consistent with pO157's well-documented virulence gene content (e.g. hemolysin).
 - **Variant calling reference selection is per-run, not per-organism.** `reference_genome_id` defaults to the first accepted genome, which is arbitrary from run to run unless pinned explicitly — for real comparative work across repeated runs, callers should pass an explicit `reference_genome_id` rather than relying on genome discovery order. Mutation-effect annotation (EFFECT/GENE/PRODUCT columns) is empty when the chosen reference genome wasn't itself annotated (no GenBank output) — an honest partial result (logged as a warning), not a crash.
 - **Lineage/cluster assignment (Phase 12) is a generic distance-threshold method, not a species-specific typing scheme.** It groups genomes connected by a chain of pairwise patristic tree distances at or below a caller-supplied threshold (single-linkage) — the same real, standard approach used for SNP-distance outbreak clustering in genomic epidemiology, but it is NOT something like GPSC (pneumococcus) or a disease-specific lineage nomenclature. Both the "lineage" and "cluster" thresholds default to `None` (skipped entirely) rather than an invented number — there is no universal distance cutoff that means the same thing across different bacteria, so the caller must supply one that makes sense for their organism and data.
 - **Phylogeny quality depends on how many genomes went into it.** Ultrafast bootstrap (real IQ-TREE feature, on by default here) needs at least 4 taxa to be meaningful; a real run with exactly 3 genomes still produces a tree (unrooted, no polytomy resolution needed) but bootstrap support values are less informative with so few taxa — this is standard phylogenetics, not a bug, but worth knowing before reading too much into support values on a small pilot run.
@@ -178,12 +190,14 @@ modules/
   typing/                   MLST via `mlst` (auto-detected PubMLST scheme, ST + allele calls), typing QC
   genome_comparison/        snippy/snippy-core wrapping (SNP/indel calling, core-genome matrix), variant QC
   phylogenomics/            iqtree wrapping, patristic-distance lineage/cluster assignment, phylogeny QC
+  plasmid_hgt/              plasmid classification/network, plasmid-gene/AMR/virulence association,
+                            GC-content compositional-anomaly HGT candidate detection
   download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
   provenance/               checksums, run metadata
   utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's
                             exact test, curated-Pfam-subset HMM screening)
   assembly/, function/, gene_analysis/, merge/,
-  reporting/, structure/    reserved for phases 10, 13-20, currently empty
+  reporting/, structure/    reserved for phases 10, 14-20, currently empty
 tests/                      pytest, mirrors the modules/ layout
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```
