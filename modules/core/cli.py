@@ -23,6 +23,7 @@ from modules.download.ncbi import NCBI
 from modules.download.sra import SRA
 from modules.download.uniprot import UniProt
 from modules.qc.input_manager import GenomeInputManager
+from modules.qc.assembly_classification import LEVEL_LABELS, LEVEL_ORDER, classify_genomes
 
 from .pipeline_stages import PIPELINE_STAGES, merge_stage_kwargs
 from .runner import PipelineRunResult, run_existing_project
@@ -130,14 +131,30 @@ def read_genome_list(path: Path) -> tuple[str, ...]:
 def ask_genome_selection(
     input_fn: InputFn = input,
     count_prompt: str = "How many genomes? (a positive number, required): ",
+    classifications: tuple = (),
 ) -> tuple[int | None, tuple[str, ...] | None]:
     """Returns (count, genome_ids) -- exactly one of the two is set. Lets
     someone re-run a specific handful of genomes out of a much larger
     folder (or a much larger available-online count) by accession/filename,
-    instead of only ever being able to say "the first N"."""
+    instead of only ever being able to say "the first N".
+
+    `classifications` (modules.qc.assembly_classification.
+    AssemblyClassification tuples, one per discovered genome) is optional
+    -- when given and non-empty, a third option lets someone pick by real
+    assembly level (Complete/Scaffold/Contig/...) instead, comma-separated
+    to select several levels at once, the same interaction already used
+    for analysis-stage selection."""
+    present_levels = tuple(level for level in LEVEL_ORDER if any(c.level == level for c in classifications))
+
     print("\nHow should genomes be selected?")
     print("  1. By count (the first N found/available)")
     print("  2. By a list file (one accession/filename per line)")
+    if present_levels:
+        print("  3. By real assembly level (from each genome's own FASTA header):")
+        for level in present_levels:
+            count = sum(1 for c in classifications if c.level == level)
+            print(f"       {level_index(present_levels, level)}. {LEVEL_LABELS[level]}: {count} genome(s)")
+
     while True:
         choice = ask("Choice [1]: ", input_fn) or "1"
         if choice == "1":
@@ -149,7 +166,27 @@ def ask_genome_selection(
                 if path.is_file():
                     return None, read_genome_list(path)
                 print(f"File not found: {path}")
-        print("Please enter 1 or 2.")
+        if choice == "3" and present_levels:
+            while True:
+                raw = ask(
+                    "Select level number(s), comma-separated (e.g. 1,2): ", input_fn
+                )
+                selected_levels = set()
+                for token in raw.split(","):
+                    token = token.strip()
+                    if token.isdigit() and 1 <= int(token) <= len(present_levels):
+                        selected_levels.add(present_levels[int(token) - 1])
+                if selected_levels:
+                    genome_ids = tuple(
+                        c.genome_id for c in classifications if c.level in selected_levels
+                    )
+                    return None, genome_ids
+                print("No valid level number(s) entered.")
+        print("Please enter 1" + (", 2, or 3" if present_levels else " or 2") + ".")
+
+
+def level_index(present_levels: tuple, level: str) -> int:
+    return present_levels.index(level) + 1
 
 
 # Menu numbering: 1 = QC (always runs, listed for visibility only -- there
@@ -311,11 +348,24 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
         input_root = ask_existing_input_root(project_root / "input", input_fn)
         found = GenomeInputManager(input_root / "genomes").discover()
         print(f"\n{len(found)} genome file(s) found in {input_root / 'genomes'}")
+        # Real assembly-level breakdown from each file's own FASTA header
+        # (see modules.qc.assembly_classification) -- reading only the
+        # first header line per file, so this stays fast even for a real
+        # 13,000+-genome folder.
+        classifications = classify_genomes(found)
+        level_summary = {level: 0 for level in LEVEL_ORDER}
+        for c in classifications:
+            level_summary[c.level] += 1
+        for level in LEVEL_ORDER:
+            if level_summary[level]:
+                print(f"  - {LEVEL_LABELS[level]}: {level_summary[level]}")
         # Required, no "all" option -- a real existing-data folder on this
         # machine has 13,207 genomes; defaulting to "process everything
         # found" would silently try to annotate/screen all of them.
         genome_limit, genome_ids = ask_genome_selection(
-            input_fn, count_prompt="How many of the found genomes should be processed? (a positive number, required): "
+            input_fn,
+            count_prompt="How many of the found genomes should be processed? (a positive number, required): ",
+            classifications=classifications,
         )
 
     output_root = project_root / "output"

@@ -26,6 +26,8 @@ cd genomepipe
 
 This launches an interactive wizard that asks, in order: organism, project name (defaults to a slug of the organism, so repeat runs land in the same project folder instead of creating duplicates), existing-data-vs-download, and which analysis stages to run. **It always asks how many genomes to process** — there is deliberately no "process everything found" default, since a real local folder used during development holds 13,000+ genomes.
 
+In existing-data mode, the wizard also classifies every discovered genome by its own FASTA header text (`modules/qc/assembly_classification.py`) into a real assembly level -- Complete/Reference, Scaffold, Contig, or Draft (unspecified) -- confirmed against 3 real assembly levels' actual NCBI header wording ("complete genome"/"complete sequence" vs "whole genome shotgun sequence", the latter further split by the literal words "scaffold"/"contig" where the submitter's own naming includes them). This is real data already in the file, not a heuristic guess from contig count (a real complete genome can have several real sequences -- a chromosome plus plasmids -- so record count alone can't tell complete from draft). Only the first header line of each file is read, so this stays fast even for a folder with thousands of genomes. Selection can then be by count, by a list file, or by one or more of these real levels at once (e.g. "Complete + Scaffold").
+
 To drive the pipeline directly from Python instead of the wizard, call `modules.core.runner.run_existing_project` — every keyword argument the wizard can set is a parameter there; see `modules/core/pipeline_stages.py` for the exact stage → parameter mapping.
 
 ## Design principles
@@ -192,7 +194,8 @@ None of these paths or environment names are hardcoded into pipeline logic — t
 genomepipe.py              wizard entry point
 modules/
   core/                     config, runner (the pipeline itself), cli (wizard), pipeline_stages (registry)
-  qc/                       validation, dedup, stats, filtering
+  qc/                       validation, dedup, stats, filtering, real-header-based assembly-level
+                            classification (wizard genome selection)
   standardization/          FASTA/header normalization, genome ID assignment
   annotation/               Prokka/Bakta wrapping, gene catalog, functional annotation
   amr/                      AMRFinderPlus, CARD/abricate, mechanism-keyword screening

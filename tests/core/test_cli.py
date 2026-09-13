@@ -114,6 +114,60 @@ def test_ask_genome_selection_reprompts_on_missing_file(tmp_path: Path):
     assert genome_ids == ("GCA_1",)
 
 
+def test_ask_genome_selection_shows_no_level_option_without_classifications():
+    from modules.core.cli import ask_genome_selection
+
+    input_fn = make_input_fn(["1", "2"])
+    count, genome_ids = ask_genome_selection(input_fn)
+    assert count == 2
+    assert genome_ids is None
+
+
+def test_ask_genome_selection_by_assembly_level():
+    from modules.core.cli import ask_genome_selection
+    from modules.qc.assembly_classification import AssemblyClassification, LEVEL_COMPLETE, LEVEL_CONTIG
+
+    classifications = (
+        AssemblyClassification("G001", Path("g1.fna"), LEVEL_COMPLETE),
+        AssemblyClassification("G002", Path("g2.fna"), LEVEL_COMPLETE),
+        AssemblyClassification("G003", Path("g3.fna"), LEVEL_CONTIG),
+    )
+
+    input_fn = make_input_fn(["3", "1"])
+    count, genome_ids = ask_genome_selection(input_fn, classifications=classifications)
+
+    assert count is None
+    assert genome_ids == ("G001", "G002")
+
+
+def test_ask_genome_selection_by_assembly_level_multiple_levels():
+    from modules.core.cli import ask_genome_selection
+    from modules.qc.assembly_classification import AssemblyClassification, LEVEL_COMPLETE, LEVEL_CONTIG
+
+    classifications = (
+        AssemblyClassification("G001", Path("g1.fna"), LEVEL_COMPLETE),
+        AssemblyClassification("G002", Path("g2.fna"), LEVEL_CONTIG),
+    )
+
+    input_fn = make_input_fn(["3", "1,2"])
+    count, genome_ids = ask_genome_selection(input_fn, classifications=classifications)
+
+    assert count is None
+    assert set(genome_ids) == {"G001", "G002"}
+
+
+def test_ask_genome_selection_by_assembly_level_reprompts_on_invalid_input():
+    from modules.core.cli import ask_genome_selection
+    from modules.qc.assembly_classification import AssemblyClassification, LEVEL_COMPLETE
+
+    classifications = (AssemblyClassification("G001", Path("g1.fna"), LEVEL_COMPLETE),)
+
+    input_fn = make_input_fn(["3", "99", "1"])
+    count, genome_ids = ask_genome_selection(input_fn, classifications=classifications)
+
+    assert genome_ids == ("G001",)
+
+
 def test_ask_selected_stages_empty_input_uses_defaults():
     input_fn = make_input_fn([""])
     assert set(ask_selected_stages(input_fn)) == {"annotation", "amr", "virulence"}
