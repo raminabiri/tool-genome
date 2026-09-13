@@ -13,6 +13,7 @@ from modules.core.runner import run_existing_project
 from modules.defense.crispr_screen import MincedResult
 from modules.genome_comparison.snippy_core import SnippyCoreResult
 from modules.genome_comparison.snippy_screen import SnippyResult
+from modules.pangenomics.panaroo_screen import PanarooResult
 from modules.phylogenomics.iqtree_screen import IQTreeResult
 from modules.typing.mlst_screen import MLSTResult
 from modules.utils.pfam_hmm import HmmScanResult
@@ -1175,3 +1176,66 @@ def test_runner_epidemiology_skipped_without_tree(tmp_path: Path):
 
     assert result.epi_genomes_dated == 0
     assert not (project / "output" / "epidemiology").exists()
+
+
+def test_runner_runs_pangenomics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    def fake_execute_plan(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "genome.gff3").write_text(
+            "##gff-version 3\n"
+            f"contig1\tprodigal\tCDS\t1\t20\t.\t+\t0\tID={plan.genome_id}_1;locus_tag={plan.genome_id}_1;product=X\n"
+            "##FASTA\n>contig1\nACGT\n",
+            encoding="utf-8",
+        )
+        (plan.output_dir / "genome.faa").write_text(">g1\nMK\n", encoding="utf-8")
+        return AnnotationRunResult(
+            genome_id=plan.genome_id, executed=True, returncode=0, stderr="",
+            validation=AnnotationValidationResult(plan.genome_id, valid=True, missing_files=()),
+        )
+
+    def fake_execute_panaroo(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "summary_statistics.txt").write_text(
+            "Core genes\t(99% <= strains <= 100%)\t2\n"
+            "Soft core genes\t(95% <= strains < 99%)\t0\n"
+            "Shell genes\t(15% <= strains < 95%)\t0\n"
+            "Cloud genes\t(0% <= strains < 15%)\t0\n"
+            "Total genes\t(0% <= strains <= 100%)\t2",
+            encoding="utf-8",
+        )
+        (plan.output_dir / "gene_presence_absence.Rtab").write_text(
+            "Gene\tg1\tg2\ngeneA\t1\t1\ngeneB\t1\t0\n", encoding="utf-8",
+        )
+        return PanarooResult(executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_plan", fake_execute_plan)
+    monkeypatch.setattr(runner_module, "execute_panaroo", fake_execute_panaroo)
+
+    result = run_existing_project(config, execute_annotation=True, execute_pangenomics=True)
+
+    assert result.pangenome_genomes == 2
+    assert result.core_genes_found == 2
+    assert result.unique_genes_found == 1
+
+    pangenomics_dir = project / "output" / "pangenomics"
+    stats_lines = (pangenomics_dir / "pangenome_stats.tsv").read_text(encoding="utf-8").splitlines()
+    assert stats_lines[1].split("\t")[0] == "2"
+
+    svg_content = (pangenomics_dir / "pangenome_stats.svg").read_text(encoding="utf-8")
+    assert svg_content.startswith("<svg")
+
+    unique_lines = (pangenomics_dir / "unique_genes.tsv").read_text(encoding="utf-8").splitlines()
+    assert unique_lines[1] == "geneB\tg1"
+
+
+def test_runner_pangenomics_skipped_with_fewer_than_two_annotated_genomes(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    result = run_existing_project(config, execute_pangenomics=True)
+
+    assert result.pangenome_genomes == 0
+    assert not (project / "output" / "pangenomics").exists()

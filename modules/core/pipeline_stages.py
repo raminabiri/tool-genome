@@ -145,6 +145,18 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
             "execute_epidemiology": True,
         },
     ),
+    PipelineStage(
+        key="pangenomics",
+        label="Pangenomics (Panaroo, needs the annotation stage + 2+ genomes)",
+        # Off by default: needs its own dedicated conda env (panaroo_env,
+        # a heavy Perl+Python dependency mix) AND at least 2 genomes'
+        # real annotation GFF3 output as input.
+        enabled_by_default=False,
+        kwargs={
+            "execute_pangenomics": True,
+            "pangenomics_conda_env": "panaroo_env",
+        },
+    ),
 )
 
 

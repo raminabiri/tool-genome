@@ -208,6 +208,19 @@ from modules.epidemiology.root_to_tip import (
     write_root_to_tip_points,
 )
 from modules.epidemiology.epidemiology_report import build_epidemiology_report, write_epidemiology_report
+from modules.pangenomics.panaroo_screen import PanarooConfig, execute_panaroo, plan_panaroo
+from modules.pangenomics.pangenome_stats import (
+    parse_summary_statistics,
+    render_pangenome_stats_svg,
+    write_pangenome_stats,
+)
+from modules.pangenomics.gene_presence_absence import (
+    classify_pangenome_genes,
+    find_unique_genes,
+    parse_presence_absence_rtab,
+    write_gene_classifications,
+    write_unique_genes,
+)
 
 
 @dataclass(frozen=True)
@@ -266,6 +279,12 @@ class PipelineRunResult:
     epi_clusters_summarized: int = 0
     transmission_candidates_found: int = 0
     root_to_tip_r_squared: float | None = None
+    pangenome_genomes: int = 0
+    core_genes_found: int = 0
+    soft_core_genes_found: int = 0
+    shell_genes_found: int = 0
+    cloud_genes_found: int = 0
+    unique_genes_found: int = 0
     provenance: int = 0
 
 
@@ -368,6 +387,11 @@ def run_existing_project(
     # organism- and outbreak-specific.
     transmission_max_patristic_distance: float | None = None,
     transmission_max_time_difference_years: float | None = None,
+    execute_pangenomics: bool = False,
+    pangenomics_conda_env: str | None = None,
+    # Panaroo's own real CLI option; "strict" is Panaroo's own
+    # recommended default for well-assembled genomes, not invented here.
+    pangenomics_clean_mode: str = "strict",
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -1668,7 +1692,83 @@ def run_existing_project(
         )
 
     # -------------------------------------------------
-    # 24. Final result
+    # 24. Pangenomics (opt-in)
+    #
+    # Needs real annotated GFF3 files from Phase 2 (Prokka/Bakta, with
+    # embedded ##FASTA) for at least 2 accepted genomes -- Panaroo's own
+    # real input requirement. Deliberately implemented LAST among phases
+    # 10-15 per the user's explicit reordering (phases 11-14 don't need
+    # a pangenome; see README's roadmap-reorder note). Core/soft-core/
+    # shell/cloud percentage bands are Panaroo's own real convention
+    # (shared with Roary), not invented here.
+    # -------------------------------------------------
+
+    pangenome_genomes = 0
+    core_genes_found = 0
+    soft_core_genes_found = 0
+    shell_genes_found = 0
+    cloud_genes_found = 0
+    unique_genes_found = 0
+
+    pangenomics_gff_paths = tuple(
+        row.gff_path for row in summary_rows
+        if row.gff_path is not None and row.gff_path.is_file()
+    )
+    # Panaroo names its matrix columns after each input GFF3 file's stem
+    # -- for this pipeline's own annotation output, that's always
+    # "genome_<genome_id>" (Phase 3's real filename convention), not our
+    # own genome_id. Build the real mapping to normalize it back.
+    pangenomics_genome_id_by_column = {
+        row.gff_path.stem: row.genome_id for row in summary_rows
+        if row.gff_path is not None and row.gff_path.is_file()
+    }
+
+    if execute_pangenomics and len(pangenomics_gff_paths) < 2:
+        logger.info(
+            "Pangenomics skipped: %d annotated genome(s) with a real GFF3 file -- "
+            "need execute_annotation=True with at least 2 successfully annotated genomes.",
+            len(pangenomics_gff_paths),
+        )
+    elif execute_pangenomics:
+        pangenomics_root = output_root / "pangenomics"
+        panaroo_config = PanarooConfig(
+            output_root=pangenomics_root, conda_env=pangenomics_conda_env,
+            clean_mode=pangenomics_clean_mode, threads=cpus,
+        )
+        logger.info("Pangenomics: building pangenome with Panaroo (%d genomes)...", len(pangenomics_gff_paths))
+        panaroo_plan = plan_panaroo(pangenomics_gff_paths, panaroo_config)
+        panaroo_result = execute_panaroo(panaroo_plan)
+
+        if panaroo_result.returncode == 0:
+            stats = parse_summary_statistics(pangenomics_root / "summary_statistics.txt")
+            if stats is not None:
+                pangenome_genomes = len(pangenomics_gff_paths)
+                core_genes_found = stats.core_genes
+                soft_core_genes_found = stats.soft_core_genes
+                shell_genes_found = stats.shell_genes
+                cloud_genes_found = stats.cloud_genes
+                write_pangenome_stats(stats, pangenomics_root / "pangenome_stats.tsv")
+                render_pangenome_stats_svg(stats, pangenomics_root / "pangenome_stats.svg")
+
+            matrix = parse_presence_absence_rtab(
+                pangenomics_root / "gene_presence_absence.Rtab", pangenomics_genome_id_by_column,
+            )
+            if matrix is not None:
+                classifications = classify_pangenome_genes(matrix)
+                write_gene_classifications(classifications, pangenomics_root / "gene_classifications.tsv")
+
+                unique_genes = find_unique_genes(matrix)
+                unique_genes_found = len(unique_genes)
+                write_unique_genes(unique_genes, pangenomics_root / "unique_genes.tsv")
+
+        logger.info(
+            "Pangenomics: finished (returncode=%s, core=%d, soft_core=%d, shell=%d, cloud=%d, unique=%d)",
+            panaroo_result.returncode, core_genes_found, soft_core_genes_found,
+            shell_genes_found, cloud_genes_found, unique_genes_found,
+        )
+
+    # -------------------------------------------------
+    # 25. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -1726,6 +1826,12 @@ def run_existing_project(
         epi_clusters_summarized=epi_clusters_summarized,
         transmission_candidates_found=transmission_candidates_found,
         root_to_tip_r_squared=root_to_tip_r_squared,
+        pangenome_genomes=pangenome_genomes,
+        core_genes_found=core_genes_found,
+        soft_core_genes_found=soft_core_genes_found,
+        shell_genes_found=shell_genes_found,
+        cloud_genes_found=cloud_genes_found,
+        unique_genes_found=unique_genes_found,
         provenance=provenance_count,
     )
 

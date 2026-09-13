@@ -4,7 +4,7 @@
 
 A modular, organism-agnostic bacterial genomics pipeline: quality control and standardization, annotation, and a growing set of downstream analyses (AMR, virulence, toxin-antitoxin systems, and more per the roadmap below). It is being **developed and tested against real *Helicobacter pylori* genomes**, but the codebase itself names no organism anywhere — every analysis is driven by caller-supplied configuration (organism string, tool choice, thresholds), so the same code runs unchanged for any bacterium.
 
-> **Status**: Phases 1-9 and 11-14 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phase 15 is next (Phase 10, Pangenomics, deliberately deferred — see [Current status](#current-status)). This file is kept up to date every time a phase is added.
+> **Status**: Phases 1-9 and 10-14 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phase 15 (Phenotype Integration) is next. This file is kept up to date every time a phase is added.
 
 ## Table of contents
 
@@ -101,8 +101,9 @@ genomepipe.py               interactive wizard entry point
         reuse stage 7's real PlasmidFinder hits; plasmid-borne gene/AMR/virulence association
         cross-references the gene catalog and AMR/virulence hits (now carrying a real `contig`
         field) against which contigs a plasmid replicon was found on. HGT candidate detection
-        uses GC-content compositional-anomaly scoring (a real, standard, independent method,
-        NOT the pangenome-accessory-gene method -- Phase 10 is deliberately deferred, see below).
+        uses GC-content compositional-anomaly scoring (a real, standard, independent method --
+        at the time this was built, Phase 10/Pangenomics was still deliberately deferred, see
+        the roadmap-reorder note below; this stays the primary HGT method regardless).
      12. Genomic Epidemiology (opt-in: execute_epidemiology)
         modules/epidemiology/*  -- reuses stage 10's real tree and cluster assignments. Collection
         date/geographic location are ALWAYS caller-supplied (epi_metadata), never fetched or
@@ -112,6 +113,15 @@ genomepipe.py               interactive wizard entry point
         (both thresholds optional, no built-in default); root-to-tip regression is the same real
         temporal-signal diagnostic TempEst reports (slope/R²), explicitly not a molecular-clock model
         fit. One combined per-genome epidemiology_report.tsv ties everything together.
+     13. Pangenomics (opt-in: execute_pangenomics)
+        modules/pangenomics/*  -- `panaroo` builds the pangenome directly from stage 2's real
+        annotated GFF3 output (Prokka/Bakta, with embedded ##FASTA), needing 2+ successfully
+        annotated genomes. Core/soft-core/shell/cloud percentage bands (99-100%/95-99%/15-95%/
+        0-15%) are Panaroo's own real, standard convention (shared with Roary), not invented
+        here -- this module only applies that same convention gene-by-gene (Panaroo's own report
+        only gives aggregate counts) to build a per-gene classification and find unique/singleton
+        genes. Implemented LAST among phases 10-15, a deliberate maintainer reorder (see below) --
+        phases 11/12's core-genome workflows never needed a pangenome to begin with.
 ```
 
 Every opt-in phase follows the same internal pattern: build a reference resource once per run (a BLAST db, an HMM subset), loop over accepted genomes logging progress per genome (so a 30-minute run doesn't look hung), write a hits table + a presence/absence matrix + a per-genome summary report, per phase.
@@ -144,7 +154,7 @@ As of this writing (kept current — see the standing rule at the top of this se
 | 7 | CRISPR-Cas, Restriction-Modification & Defense Systems | ✅ Done | minced (CRISPR arrays) + curated Pfam-HMM for Cas genes and R-M systems (see limitations below) |
 | 8 | Mobile Genetic Elements | ✅ Done | PlasmidFinder (abricate) + curated Pfam-HMM for IS elements/prophage hallmark genes + genomic islands reused from Phase 5 (see limitations below) |
 | 9 | MLST / Genotyping | ✅ Mostly done | MLST via `mlst` (auto-detected PubMLST scheme, ST assignment, allele calls) + typing QC; cgMLST (chewBBACA, subphase 9.4) out of scope — real install failures (see limitations below) |
-| 10 | Pangenomics | ⬜ Deliberately deferred | Reordered after phases 11-15 (maintainer decision — phases 11/12 don't need a pangenome, they build core-genome alignment directly via Snippy/snippy-core) |
+| 10 | Pangenomics | ✅ Done | `panaroo` on real annotated GFF3 output; per-gene core/soft-core/shell/cloud classification + unique-gene detection + a simple SVG summary chart. Implemented last per the maintainer's explicit reorder (see limitations below) |
 | 11 | SNP / Indel / Core-genome Analysis | ✅ Done | `snippy` (--ctgs mode) + `snippy-core`; mutation annotation via snippy's bundled SnpEff (needs an annotated GenBank reference) |
 | 12 | Phylogenomics & Lineage Analysis | ✅ Done | `iqtree` (ModelFinder + optional ultrafast bootstrap) on Phase 11's core-genome alignment; lineage/cluster assignment via patristic-distance single-linkage grouping (see limitations below) |
 | 13 | Plasmid & Horizontal Gene Transfer Analysis | ✅ Done | Plasmid classification + relatedness network (reuses Phase 8's PlasmidFinder hits) + plasmid-borne gene/AMR/virulence association + GC-content compositional-anomaly HGT candidate detection (see limitations below) |
@@ -162,7 +172,9 @@ As of this writing (kept current — see the standing rule at the top of this se
 - **Restriction-Modification detection is methylase-biased.** Real REBASE BLAST integration (the standard, most complete approach) was attempted -- the server responds to HEAD requests but every GET/download attempt of its reference sequence file timed out or failed from this environment -- and is left as a documented follow-up rather than silently dropped. The Pfam-HMM fallback used instead reliably detects methyltransferases (the "M" side) and Type I specificity/restriction subunits, but under-detects restriction endonucleases generally, which are famously poorly conserved at the sequence level even within one specificity class -- this is exactly why REBASE itself is BLAST-based rather than a small curated domain set.
 - **Mobile genetic elements coverage is real but partial by design.** Plasmid detection is PlasmidFinder replicon typing (solid, but not full mobility/relaxase typing -- MOB-suite would give that; its conda install repeatedly timed out here). Prophage detection is hallmark-*gene* presence (terminase/capsid/phage-integrase Pfam domains), explicitly *not* full prophage region/boundary detection, which needs a dedicated tool (Phigaro, PHASTEST) -- Phigaro's conda install also failed/timed out. IS element detection (13 curated transposase Pfam domains) is real and verified but narrower than a dedicated tool like ISEScan, which installs via conda but turned out to be runtime-broken here (ships an unmaintained Python 3.5 with a missing scipy) -- a useful general lesson: a clean `conda install` exit code does not mean a tool actually runs; always verify with `--help`/`--version` before wiring one in.
 - **cgMLST (Phase 9.4) is not implemented.** chewBBACA is the standard tool for this and was attempted 3 separate times (default version: timed out; pinned to `chewbbaca=3.3.9`: timed out at 580s; a longer retry of the same pin: the environment was never actually created, `EnvironmentLocationNotFound`). Rather than fake or approximate cgMLST, this subphase is documented as a real, permanent gap on this machine — traditional 7-gene MLST (subphases 9.1-9.3, 9.5, 9.6) is fully implemented and verified instead. MLST itself needed its own conda environment (`mlst_env`) pinned to `mlst=2.23.0` — the default-resolved version pulled a Perl newer than what actually got installed alongside it (`Perl v5.32.0 required--this is only v5.26.2`).
-- **Phase 10 (Pangenomics) was deliberately reordered after phases 11-15**, a maintainer decision, not a technical blocker: standard core-genome SNP/phylogeny workflows (`snippy`/`snippy-core`, then a tree tool) build their own core-genome alignment directly and don't need a full pangenome (Roary/Panaroo) first. Phase 13's HGT-candidate-detection subphase is the one place this reorder has a real, visible effect (see the next entry): it uses a GC-content method instead of the pangenome-accessory-gene method that phase would normally use, and can be strengthened once phase 10 eventually lands.
+- **Phase 10 (Pangenomics) was deliberately reordered after phases 11-14** (implemented last, not skipped), a maintainer decision, not a technical blocker: standard core-genome SNP/phylogeny workflows (`snippy`/`snippy-core`, then a tree tool) build their own core-genome alignment directly and don't need a full pangenome (Roary/Panaroo) first. Phase 13's HGT-candidate-detection subphase was built against this gap (composition-based, not pangenome-accessory-gene-based) and is left as-is even now that Phase 10 exists — it remains a real, valid, independent method, just not the one Phase 13's roadmap entry would normally use.
+- **Panaroo's real dependency footprint is large and mixed Perl+Python** (334 packages, including a full BioPerl stack) — this surfaced a real installation risk worth knowing about: two of three real install attempts on this machine hit transient network errors (a solver timeout on the full 334-package transaction, then an SSL/timeout error on a single package download) before the third attempt succeeded cleanly. Neither failure was a real dependency conflict (unlike the earlier real `mlst`/Perl-version mismatch) — both resolved on retry — but the sheer size of this environment makes install flakiness more likely here than for this project's smaller conda environments.
+- **Pangenome gene classification is per-file (Panaroo's own gene-family clustering), not independently re-validated by this pipeline.** Core/soft-core/shell/cloud percentage bands are applied here exactly as Panaroo/Roary define them (99-100%/95-99%/15-95%/0-15%), computed from Panaroo's own real `gene_presence_absence.Rtab` — this pipeline does not second-guess Panaroo's gene-family clustering itself (paralog splitting, gene fusion/fission handling, etc.), which is Panaroo's own, separately-validated real algorithm.
 - **HGT candidate detection (Phase 13.4) is composition-based, not pangenome-based.** It flags genes whose GC% deviates (as a z-score) from their own genome's per-gene GC distribution — real, standard, and independent of Phase 10, but it only catches HGT events with a real compositional signature (genes from a donor with different GC content/codon usage, not yet "ameliorated" toward the recipient genome's composition by selection). Anciently-acquired genes that have converged toward the host genome's composition, or HGT between organisms with similar GC%, will not be flagged by this method — that is a real, known limitation of composition-based HGT detection generally, not specific to this implementation. Verified for real on *E. coli* O157:H7 Sakai (a genome with two well-characterized real plasmids): 328 of 5,443 genes were flagged at |z| ≥ 2 against a genome-wide mean GC% of 50.47%, a real, plausible compositional-outlier count for a genome carrying multiple mobile elements.
 - **Plasmid-gene/AMR/virulence association only ever asserts plasmid-borne positively.** A gene not flagged as plasmid-borne is not proven chromosomal — it just means no PlasmidFinder replicon marker was found on its contig, and novel/untyped plasmid replicons exist that PlasmidFinder's database doesn't cover. Verified for real on the same *E. coli* O157:H7 genome: PlasmidFinder correctly identified both real plasmids (pOSAK1: `Col(pHAD28)_1`, pO157: `IncFIB(AP001918)_1`), and exactly the 88 genes actually located on those two plasmid contigs (out of 5,443 total) were correctly flagged plasmid-borne — including 7 of the real virulence factors VFDB detected, consistent with pO157's well-documented virulence gene content (e.g. hemolysin).
 - **Collection date and geographic location (Phase 14) are always caller-supplied, never fetched or invented.** This is a real, honest gap worth stating plainly: none of the 5 real *H. pylori* genomes used to develop this pipeline have a real `collection_date` BioSample attribute, and only one (GCA_000020245.1, BioSample SAMN02604319) has a real `geo_loc_name` ("Peru: Shimaa (Amazonian region)") — these fields only became standard practice in more recent genomic-surveillance submissions. A real outbreak investigation will have this in its own lab/surveillance records even when the public NCBI deposit doesn't carry it; this pipeline's job is to consume that caller-supplied metadata correctly, not to fabricate it. Dates support ISO-8601 partial precision (year/year-month/year-month-day) converted to a decimal year, the same precision-handling convention TempEst/BEAST use.
@@ -183,8 +195,9 @@ Genomepipe wraps real external bioinformatics tools rather than reimplementing t
 | `mlst_env` | `mlst` (pinned to `mlst=2.23.0` — see limitations) |
 | `snippy_env` | `snippy` + `snippy-core` (bundles its own bwa, samtools, bcftools, freebayes, SnpEff 5.0, snp-sites) |
 | `iqtree_env` | `iqtree` 3.1.3 |
+| `panaroo_env` | `panaroo` 1.8.0 (a large, mixed Perl+Python dependency footprint — see limitations) |
 
-Reference databases used: Bakta's bundled database (also reused for the Pfam-HMM toxin-antitoxin/defense/mobile-elements layers — no separate Pfam-A download needed), NCBI AMRFinderPlus database, abricate's CARD/VFDB/PlasmidFinder databases, TADB (toxin-antitoxin BLAST reference, built once per project from a real download), `mlst`'s bundled PubMLST scheme set (~144 schemes, auto-detected per genome). Variant calling (Phase 11) and phylogenomics (Phase 12) need no separate reference database — the "reference" is always one of the project's own input genomes, and the tree is built directly from Phase 11's own alignment output.
+Reference databases used: Bakta's bundled database (also reused for the Pfam-HMM toxin-antitoxin/defense/mobile-elements layers — no separate Pfam-A download needed), NCBI AMRFinderPlus database, abricate's CARD/VFDB/PlasmidFinder databases, TADB (toxin-antitoxin BLAST reference, built once per project from a real download), `mlst`'s bundled PubMLST scheme set (~144 schemes, auto-detected per genome). Variant calling (Phase 11) and phylogenomics (Phase 12) need no separate reference database — the "reference" is always one of the project's own input genomes, and the tree is built directly from Phase 11's own alignment output. Pangenomics (Phase 10) needs no separate reference database either — it clusters gene families directly from the project's own annotated GFF3 output.
 
 None of these paths or environment names are hardcoded into pipeline logic — they're all caller-supplied configuration (see `modules/core/cli.py`'s constants for this machine's actual paths, which is exactly the kind of thing that should move to a config file if this ever runs on a second machine).
 
@@ -210,12 +223,14 @@ modules/
                             GC-content compositional-anomaly HGT candidate detection
   epidemiology/             caller-supplied temporal/geo metadata, outbreak/cluster summaries,
                             transmission-candidate detection, root-to-tip regression
+  pangenomics/              panaroo wrapping, per-gene core/soft-core/shell/cloud classification,
+                            unique-gene detection, SVG summary chart
   download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
   provenance/               checksums, run metadata
   utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's
                             exact test, curated-Pfam-subset HMM screening)
   assembly/, function/, gene_analysis/, merge/,
-  reporting/, structure/    reserved for phases 10, 15-20, currently empty
+  reporting/, structure/    reserved for phases 15-20, currently empty
 tests/                      pytest, mirrors the modules/ layout
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```
