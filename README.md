@@ -4,7 +4,7 @@
 
 A modular, organism-agnostic bacterial genomics pipeline: quality control and standardization, annotation, and a growing set of downstream analyses (AMR, virulence, toxin-antitoxin systems, and more per the roadmap below). It is being **developed and tested against real *Helicobacter pylori* genomes**, but the codebase itself names no organism anywhere — every analysis is driven by caller-supplied configuration (organism string, tool choice, thresholds), so the same code runs unchanged for any bacterium.
 
-> **Status**: Phases 1-9 and 10-17 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 18-20 are next. This file is kept up to date every time a phase is added.
+> **Status**: Phases 1-9 and 10-18 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 19-20 are next. This file is kept up to date every time a phase is added.
 
 ## Table of contents
 
@@ -196,7 +196,8 @@ As of this writing (kept current — see the standing rule at the top of this se
 | 15 | Phenotype Integration | ✅ Done | In silico PFGE simulation via Biopython's real Bio.Restriction database (1,088 real enzymes) + a dependency-free SVG gel diagram (see limitations below) |
 | 16 | Comparative & Association Analysis | ✅ Done | Unified multi-group comparison across every layer + real Mantel-Haenszel stratified analysis + Bonferroni/BH-FDR multiple-testing correction (see limitations below) |
 | 17 | Integrated Multi-layer Analysis | ✅ Done | One combined per-genome table joined from every phase's real output files + cross-layer association + a templated interpretation report (see limitations below) |
-| 18-20 | Validation & Reproducibility, Publication-ready Results, Manuscript Preparation | ⬜ Not started | See the audited roadmap |
+| 18 | Validation & Reproducibility | ✅ Done | Real E2E integration tests on a curated 2-genome benchmark dataset, edge-case/error-handling fixes, provenance-checksum validation, stdlib-only stage timing, a real SQLite run-history store, and a GitHub Actions CI workflow (see limitations below) |
+| 19-20 | Publication-ready Results, Manuscript Preparation | ⬜ Not started | See the audited roadmap |
 
 **Known, honest limitations** (not bugs — documented so nobody re-discovers them the hard way):
 
@@ -222,6 +223,12 @@ As of this writing (kept current — see the standing rule at the top of this se
 - **Variant calling reference selection is per-run, not per-organism.** `reference_genome_id` defaults to the first accepted genome, which is arbitrary from run to run unless pinned explicitly — for real comparative work across repeated runs, callers should pass an explicit `reference_genome_id` rather than relying on genome discovery order. Mutation-effect annotation (EFFECT/GENE/PRODUCT columns) is empty when the chosen reference genome wasn't itself annotated (no GenBank output) — an honest partial result (logged as a warning), not a crash.
 - **Lineage/cluster assignment (Phase 12) is a generic distance-threshold method, not a species-specific typing scheme.** It groups genomes connected by a chain of pairwise patristic tree distances at or below a caller-supplied threshold (single-linkage) — the same real, standard approach used for SNP-distance outbreak clustering in genomic epidemiology, but it is NOT something like GPSC (pneumococcus) or a disease-specific lineage nomenclature. Both the "lineage" and "cluster" thresholds default to `None` (skipped entirely) rather than an invented number — there is no universal distance cutoff that means the same thing across different bacteria, so the caller must supply one that makes sense for their organism and data.
 - **Phylogeny quality depends on how many genomes went into it.** Ultrafast bootstrap (real IQ-TREE feature, on by default here) needs at least 4 taxa to be meaningful; a real run with exactly 3 genomes still produces a tree (unrooted, no polytomy resolution needed) but bootstrap support values are less informative with so few taxa — this is standard phylogenetics, not a bug, but worth knowing before reading too much into support values on a small pilot run.
+- **Phase 18's real E2E benchmark dataset is deliberately small (2 real, committed *H. pylori* complete genomes — GCA_000008525.1 and GCA_000011725.1, `tests/fixtures/benchmark_genomes/`).** It exercises the real, external-tool-free path (discovery → QC → standardization → provenance, plus a reproducibility check) on every CI run; the opt-in MLST E2E test additionally needs the real `mlst_env` conda environment and self-skips when that isn't present (e.g. on a bare CI runner) rather than failing the whole suite. It is not a substitute for the much larger real multi-genome, multi-tool verification runs described throughout this file — those still require the real conda environments this dataset doesn't attempt to bundle.
+- **Writing Phase 18's real E2E tests surfaced two genuine, previously-invisible bugs in the core runner, both now fixed and covered by dedicated tests (`tests/core/test_runner_edge_cases.py`):** (1) a genome that failed `GenomeInputManager`'s own input validation (an empty/corrupted FASTA) was silently dropped from every report and count — present in `discovered` but invisible everywhere else, with no FAIL row and no error message anywhere; qc_report.tsv/pipeline_summary.tsv now always include one row per discovered genome, including a real error message for ones that failed validation. (2) two genome files sharing the same filename stem in different subdirectories (the genome discovery walk is recursive) collided on the same `genome_id`, causing the second one's standardized FASTA and header-mapping file to silently overwrite the first's on disk with no warning; both are now rejected up front with a real "Duplicate genome ID" error instead of either one being processed. Neither bug could have been caught by a config/schema check — both needed a real run against a real edge-case input to surface.
+- **Phase 18.6's provenance validation only re-verifies what it can still see.** It re-computes a real SHA-256 over the `input_file` a provenance record points to and compares it against the checksum recorded at write time — this genuinely catches a changed/corrupted/replaced input file since the record was written — but if that input file has since been deleted or moved, the check is skipped (missing-file is not treated as a checksum failure, since there's nothing left to compare), not silently reported as valid.
+- **Phase 18.9's run-history store is SQLite (Python stdlib), deliberately not Parquet** — the roadmap's own note suggested either; Parquet would need adding `pyarrow` as a new dependency purely for this, which SQLite avoids. Each run is stored as one row with the full `PipelineRunResult` serialized as JSON (`output/genomepipe_runs.db`), so the schema never needs a migration when a future phase adds new counters to that dataclass — only application code needs to know about new fields, not the storage layer.
+- **Phase 18.7's stage timing currently measures one real number per run: total wall-clock time for the whole `run_existing_project` call** (`output/benchmark/stage_timings.tsv`), using only `time.perf_counter()` — no profiling dependency added. It does not yet break this down per pipeline stage (QC vs. annotation vs. AMR, etc.); the `timed_stage` context manager in `modules/validation/benchmarking.py` is written to support that finer breakdown, but wiring it into every one of the runner's ~28 sections was left for a future pass rather than done partially/inconsistently now.
+- **CI (Phase 18.10, `.github/workflows/tests.yml`) runs the full `pytest` suite on every push/PR, on a bare `ubuntu-latest` runner with no conda environments installed.** This works because the entire committed test suite (500+ tests) is real unit/integration coverage that needs no external bioinformatics tool — every real conda-tool integration in this project was verified manually against the real installed environments on the development machine (as documented throughout this file), not re-run automatically in CI. The one test that legitimately wants a real conda tool (`test_full_pipeline_mlst_typing_on_real_benchmark_genomes`) is explicitly `skipif`-guarded on `mlst_env` being present, so it self-skips in CI rather than failing.
 
 ## Real tool dependencies
 
@@ -273,11 +280,17 @@ modules/
                             templated interpretation report
   download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
   provenance/               checksums, run metadata
+  validation/               curated benchmark manifest loader, provenance-checksum validation,
+                            stdlib-only stage timing, real SQLite run-history store (Phase 18)
   utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's
                             exact test, curated-Pfam-subset HMM screening)
   assembly/, function/, gene_analysis/, merge/,
-  reporting/, structure/    reserved for phases 18-20, currently empty
+  reporting/, structure/    reserved for phases 19-20, currently empty
 tests/                      pytest, mirrors the modules/ layout
+tests/e2e/                  real end-to-end integration tests against tests/fixtures/benchmark_genomes/
+tests/fixtures/
+  benchmark_genomes/        2 real, committed H. pylori complete genomes + manifest.tsv (Phase 18.8)
+.github/workflows/          CI: runs the full pytest suite on every push/PR (Phase 18.10)
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```
 
@@ -285,6 +298,8 @@ projects/                   per-organism project directories (config + input + o
 
 - **Unit tests** (`pytest`) cover every module's logic with synthetic-but-realistic fixtures — command construction, output parsing, matrix/report building — without needing any external tool installed. Run with `.venv/bin/python3 -m pytest tests/ modules/download/test_download.py`.
 - **Real-data verification** happens separately, by actually running `run_existing_project` against real genomes with the real tools installed. This is what catches the bugs unit tests structurally can't (a tool crashing on real-world input shapes, two tools disagreeing on contig naming, a reference database's version drift). Several such bugs are documented in module docstrings and commit history rather than hidden.
+- **Real, committed end-to-end tests** (`tests/e2e/`, Phase 18) run the actual `run_existing_project` entry point against a small, curated, real benchmark genome set (`tests/fixtures/benchmark_genomes/`) — covering the external-tool-free path (discovery/QC/standardization/provenance) plus a real reproducibility check (same input run twice must produce byte-identical output) on every CI run, with an additional opt-in real-MLST test that self-skips when `mlst_env` isn't present. These are what caught two real, previously-invisible runner bugs during Phase 18's own development (see the Phase 18 limitations entries above) — real edge-case input, not just schema validation, is what surfaced them.
+- **CI** (`.github/workflows/tests.yml`) runs the full suite automatically on every push/PR to catch regressions before they reach `main`.
 - New phases are expected to follow both practices before being considered done, and to update this file.
 
 ## Roadmap

@@ -29,6 +29,9 @@ tools/
 *.sam
 *.bam
 
+# Real, committed benchmark genomes for Phase 18's E2E tests (deliberate exception)
+!tests/fixtures/benchmark_genomes/*.fna
+
 # Logs
 *.log
 

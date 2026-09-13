@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import build_context
 from .data_mode import require_existing_input
 from .logging import configure_logging, get_logger
-from .qc_pipeline import QCPipeline
+from .qc_pipeline import QCPipeline, QCPipelineResult
 
 from modules.qc.input_manager import GenomeInputManager, select_genomes_by_ids
-from modules.qc.qc_report import write_qc_report
+from modules.qc.qc_report import GenomeQCRecord, write_qc_report
+from modules.validation.benchmarking import StageTiming, write_benchmark_report
+from modules.validation.run_store import record_run
 from modules.annotation.engine import (
     AnnotationEngine,
     AnnotationEngineConfig,
@@ -451,6 +455,9 @@ def run_existing_project(
     # 1. Build project context
     # -------------------------------------------------
 
+    pipeline_start_time = time.perf_counter()
+    pipeline_started_at = datetime.now(timezone.utc).isoformat()
+
     context = build_context(config_path)
 
     input_root = require_existing_input(context)
@@ -491,18 +498,56 @@ def run_existing_project(
         len(genomes),
     )
 
+    # Two files with the same stem under different subdirectories (the
+    # discovery walk is recursive) would otherwise get the same genome_id
+    # and silently overwrite each other's standardized output on disk
+    # with no warning. Flag every genome sharing a duplicate ID as failed
+    # up front rather than processing them and losing one silently.
+    id_counts: dict[str, int] = {}
+    for genome in genomes:
+        id_counts[genome.genome_id] = id_counts.get(genome.genome_id, 0) + 1
+    duplicate_ids = {genome_id for genome_id, count in id_counts.items() if count > 1}
+
+    duplicate_results = tuple(
+        QCPipelineResult(
+            genome_id=genome.genome_id,
+            status="FAIL",
+            steps=("input_validation",),
+            metadata={"input_path": str(genome.path)},
+            validation_errors=(f"Duplicate genome ID: {genome.genome_id} ({genome.path})",),
+        )
+        for genome in genomes
+        if genome.genome_id in duplicate_ids
+    )
+
+    if duplicate_ids:
+        logger.warning(
+            "Skipping %d genome(s) sharing a duplicate genome ID: %s",
+            len(duplicate_results),
+            ", ".join(sorted(duplicate_ids)),
+        )
+
+    unique_genomes = tuple(genome for genome in genomes if genome.genome_id not in duplicate_ids)
+
     # -------------------------------------------------
     # 4. QC Pipeline
     # -------------------------------------------------
 
     pipeline = QCPipeline(genome_root)
 
-    results = pipeline.run(genomes)
+    results = pipeline.run(unique_genomes) + duplicate_results
 
     # -------------------------------------------------
     # 5. Keep results with QC records
     # -------------------------------------------------
 
+    # Genomes with a real qc_record: made it far enough through QC to have
+    # actual computed sequence stats (sequence count, N50, GC%). A genome
+    # that fails GenomeInputManager's own input validation (empty file,
+    # duplicate genome ID) never reaches qc_genome(), so it has no
+    # qc_record even though it IS one of the "results" -- it must not be
+    # silently dropped from the report/summary/counts below just because
+    # it lacks real stats to show.
     valid_results = tuple(
         result
         for result in results
@@ -511,13 +556,13 @@ def run_existing_project(
 
     qc_passed = tuple(
         result
-        for result in valid_results
+        for result in results
         if result.status == "PASS"
     )
 
     qc_failed = tuple(
         result
-        for result in valid_results
+        for result in results
         if result.status == "FAIL"
     )
 
@@ -530,13 +575,27 @@ def run_existing_project(
     # -------------------------------------------------
     # 6. Legacy QC report
     #
-    # Keep qc_report.tsv for backward compatibility.
+    # Keep qc_report.tsv for backward compatibility. Every discovered
+    # genome gets a row, even one that failed input validation before a
+    # real qc_record could be computed -- a placeholder record carries
+    # its real validation error instead of vanishing from the report.
     # -------------------------------------------------
 
     qc_records = tuple(
         result.qc_record
-        for result in valid_results
         if result.qc_record is not None
+        else GenomeQCRecord(
+            genome_id=result.genome_id,
+            path=Path(result.metadata.get("input_path", "")),
+            status=result.status,
+            sequence_count=0,
+            total_bases=0,
+            n50=0,
+            gc_percent=0.0,
+            invalid_bases=0,
+            errors=result.validation_errors,
+        )
+        for result in results
     )
 
     write_qc_report(
@@ -546,16 +605,23 @@ def run_existing_project(
 
     # -------------------------------------------------
     # 7. Genome filtering
+    #
+    # filter_genome (via QCPipeline.filter_results) already handles a
+    # missing qc_record explicitly (rejects with reason
+    # "qc_result_missing") -- feed it every result, not just the ones
+    # with real QC stats, so an input-validation failure is rejected
+    # visibly rather than being excluded before it ever reaches this
+    # step.
     # -------------------------------------------------
 
     filter_results = pipeline.filter_results(
-        valid_results
+        results
     )
 
     accepted = tuple(
         result
         for result, decision in zip(
-            valid_results,
+            results,
             filter_results,
         )
         if decision.accepted
@@ -564,7 +630,7 @@ def run_existing_project(
     logger.info(
         "Filtering complete: %d/%d genomes accepted",
         len(accepted),
-        len(valid_results),
+        len(results),
     )
 
     # -------------------------------------------------
@@ -574,7 +640,7 @@ def run_existing_project(
     output_root = context.output_root
 
     pipeline.write_summary(
-        valid_results,
+        results,
         output_root / "qc" / "pipeline_summary.tsv",
         filter_results,
     )
@@ -2102,6 +2168,31 @@ def run_existing_project(
 
     logger.info(
         "Integrated pipeline completed: %s",
+        result,
+    )
+
+    # -------------------------------------------------
+    # Phase 18.7: real wall-clock timing for this run, written using only
+    # time.perf_counter() (no profiling dependency added).
+    # -------------------------------------------------
+
+    total_elapsed = time.perf_counter() - pipeline_start_time
+    write_benchmark_report(
+        (StageTiming(stage="total_pipeline", elapsed_seconds=total_elapsed, item_count=len(genomes)),),
+        output_root / "benchmark" / "stage_timings.tsv",
+    )
+
+    # -------------------------------------------------
+    # Phase 18.9: real structured run-history storage (SQLite, stdlib
+    # only) -- every completed run is recorded so results can be compared
+    # across runs/machines later.
+    # -------------------------------------------------
+
+    record_run(
+        output_root / "genomepipe_runs.db",
+        context.project_name,
+        config_path,
+        pipeline_started_at,
         result,
     )
 
