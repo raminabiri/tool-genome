@@ -24,6 +24,7 @@ from modules.download.sra import SRA
 from modules.download.uniprot import UniProt
 from modules.qc.input_manager import GenomeInputManager
 from modules.qc.assembly_classification import LEVEL_LABELS, LEVEL_ORDER, classify_genomes
+from modules.pfge.enzyme_digest import COMMON_PFGE_ENZYMES, is_real_enzyme
 
 from .pipeline_stages import PIPELINE_STAGES, merge_stage_kwargs
 from .runner import PipelineRunResult, run_existing_project
@@ -224,6 +225,33 @@ def ask_selected_stages(input_fn: InputFn = input) -> tuple[str, ...]:
     return tuple(selected)
 
 
+def ask_pfge_enzymes(input_fn: InputFn = input) -> tuple[str, ...]:
+    """Enzymes are ALWAYS caller-supplied, never all 1,088 real
+    Bio.Restriction enzymes by default. COMMON_PFGE_ENZYMES is just a
+    quick-pick shortlist of real, commonly-used-for-PFGE enzymes --
+    typing any other real Bio.Restriction enzyme name works too."""
+    print("\nWhich restriction enzyme(s) for PFGE simulation? (real enzymes, from Biopython's")
+    print("Bio.Restriction database -- any of its 1,088 names works; these are just common")
+    print("real PFGE-typing choices to pick from quickly.)")
+    for i, name in enumerate(COMMON_PFGE_ENZYMES, 1):
+        print(f"  {i}. {name}")
+    raw = ask(
+        "Enter number(s) and/or other real enzyme name(s), comma-separated: ", input_fn
+    )
+    enzymes = []
+    for token in raw.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        if token.isdigit() and 1 <= int(token) <= len(COMMON_PFGE_ENZYMES):
+            enzymes.append(COMMON_PFGE_ENZYMES[int(token) - 1])
+        elif is_real_enzyme(token):
+            enzymes.append(token)
+        else:
+            print(f"  (skipping {token!r}: not a real Bio.Restriction enzyme name)")
+    return tuple(enzymes)
+
+
 def write_project_config(
     project_root: Path,
     project_name: str,
@@ -391,6 +419,13 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
         # Same reasoning again: the IS/prophage Pfam layer needs
         # annotation's protein output, PlasmidFinder does not.
         stage_kwargs.setdefault("mge_pfam_db", TA_PFAM_DB_PATH)
+    if "pfge" in stages:
+        enzymes = ask_pfge_enzymes(input_fn)
+        if enzymes:
+            stage_kwargs["pfge_enzymes"] = enzymes
+        else:
+            print("No valid enzyme(s) selected -- PFGE simulation will be skipped.")
+            stage_kwargs["execute_pfge"] = False
 
     print("\nRunning pipeline...\n")
     result = run_existing_project(config_path, limit=genome_limit, genome_ids=genome_ids, **stage_kwargs)

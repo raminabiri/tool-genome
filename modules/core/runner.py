@@ -221,6 +221,9 @@ from modules.pangenomics.gene_presence_absence import (
     write_gene_classifications,
     write_unique_genes,
 )
+from modules.qc.assembly_classification import LEVEL_COMPLETE, classify_assembly
+from modules.pfge.enzyme_digest import digest_genome, write_fragment_results
+from modules.pfge.gel_diagram import render_gel_svg
 
 
 @dataclass(frozen=True)
@@ -285,6 +288,8 @@ class PipelineRunResult:
     shell_genes_found: int = 0
     cloud_genes_found: int = 0
     unique_genes_found: int = 0
+    pfge_genomes_digested: int = 0
+    pfge_fragments_found: int = 0
     provenance: int = 0
 
 
@@ -392,6 +397,10 @@ def run_existing_project(
     # Panaroo's own real CLI option; "strict" is Panaroo's own
     # recommended default for well-assembled genomes, not invented here.
     pangenomics_clean_mode: str = "strict",
+    execute_pfge: bool = False,
+    # ALWAYS caller-supplied -- never all 1,088 real Bio.Restriction
+    # enzymes by default, never guessed. E.g. ("NotI", "XbaI").
+    pfge_enzymes: tuple[str, ...] = (),
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -1768,7 +1777,73 @@ def run_existing_project(
         )
 
     # -------------------------------------------------
-    # 25. Final result
+    # 25. PFGE Simulation (opt-in)
+    #
+    # In silico restriction digestion via Biopython's real
+    # Bio.Restriction database (1,088 real enzymes derived from REBASE)
+    # -- a well-established real bioinformatics technique (the same idea
+    # behind EMBOSS restrict/remap, NEBcutter, SnapGene/ApE), not
+    # something invented here. Enzymes are ALWAYS caller-supplied
+    # (pfge_enzymes) -- never all 1,088 by default, never guessed.
+    #
+    # Circularity is decided per genome from its real assembly-level
+    # classification (modules.qc.assembly_classification, reading the
+    # RAW input file's own real header text, not the standardized one --
+    # standardization replaces headers with "genome_id|contig_NNNNNN",
+    # losing the real "complete genome"/"whole genome shotgun sequence"
+    # wording): "complete" assemblies are treated as circular (real
+    # bacterial replicons are circular molecules); draft/scaffold/
+    # contig-level assemblies are treated as linear, since a fragmented
+    # assembly's true contig order relative to the real circular
+    # molecule is unknown -- treating each of its contigs as its own
+    # circle would invent a fictitious extra junction fragment at an
+    # arbitrary, wrong point.
+    # -------------------------------------------------
+
+    pfge_genomes_digested = 0
+    pfge_fragments_found = 0
+
+    if execute_pfge and not pfge_enzymes:
+        logger.info("PFGE simulation skipped: no enzyme(s) specified (pfge_enzymes is empty).")
+    elif execute_pfge:
+        pfge_root = output_root / "pfge"
+        all_results = []
+        lanes_by_enzyme: dict[str, dict[str, tuple[int, ...]]] = {enzyme: {} for enzyme in pfge_enzymes}
+
+        for index, result in enumerate(accepted, 1):
+            genome_input = genome_by_id.get(result.genome_id)
+            circular = True
+            if genome_input is not None:
+                classification = classify_assembly(result.genome_id, genome_input.path)
+                circular = classification.level == LEVEL_COMPLETE
+
+            fasta = standardized_root / f"{result.genome_id}.fna"
+            for enzyme_name in pfge_enzymes:
+                digest = digest_genome(result.genome_id, fasta, enzyme_name, circular=circular)
+                if digest is not None:
+                    all_results.append(digest)
+                    pfge_fragments_found += digest.fragment_count
+                    lanes_by_enzyme[enzyme_name][result.genome_id] = digest.fragment_lengths
+
+            pfge_genomes_digested += 1
+            logger.info(
+                "PFGE %d/%d: %s digested (circular=%s)",
+                index, len(accepted), result.genome_id, circular,
+            )
+
+        write_fragment_results(tuple(all_results), pfge_root / "pfge_fragments.tsv")
+
+        for enzyme_name, lanes in lanes_by_enzyme.items():
+            if lanes:
+                render_gel_svg(lanes, enzyme_name, pfge_root / f"gel_{enzyme_name}.svg")
+
+        logger.info(
+            "PFGE simulation: %d genome(s) digested with %d enzyme(s), %d total fragment(s)",
+            pfge_genomes_digested, len(pfge_enzymes), pfge_fragments_found,
+        )
+
+    # -------------------------------------------------
+    # 26. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -1832,6 +1907,8 @@ def run_existing_project(
         shell_genes_found=shell_genes_found,
         cloud_genes_found=cloud_genes_found,
         unique_genes_found=unique_genes_found,
+        pfge_genomes_digested=pfge_genomes_digested,
+        pfge_fragments_found=pfge_fragments_found,
         provenance=provenance_count,
     )
 

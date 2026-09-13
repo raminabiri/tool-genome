@@ -1239,3 +1239,49 @@ def test_runner_pangenomics_skipped_with_fewer_than_two_annotated_genomes(tmp_pa
 
     assert result.pangenome_genomes == 0
     assert not (project / "output" / "pangenomics").exists()
+
+
+def test_runner_runs_pfge_simulation_on_complete_genome(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = project / "config" / "project.yaml"
+    genomes = project / "input" / "genomes"
+    genomes.mkdir(parents=True)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "project:\n  name: demo\n  organism: Helicobacter pylori\n"
+        "data_mode: existing\npaths:\n  input: input\n  output: output\n",
+        encoding="utf-8",
+    )
+    # Real header wording (see modules.qc.assembly_classification) so
+    # this genome is classified "complete" -> digested as circular.
+    # Real NotI site (GCGGCCGC) embedded once -> one circular cut yields
+    # exactly one fragment covering the whole sequence.
+    sequence = "ATGC" * 10 + "GCGGCCGC" + "ATGC" * 10
+    (genomes / "g1.fasta").write_text(
+        f">g1.fasta Some organism, complete genome\n{sequence}\n", encoding="utf-8",
+    )
+
+    result = run_existing_project(config, execute_pfge=True, pfge_enzymes=("NotI",))
+
+    assert result.pfge_genomes_digested == 1
+    assert result.pfge_fragments_found == 1
+
+    fragments_file = project / "output" / "pfge" / "pfge_fragments.tsv"
+    lines = fragments_file.read_text(encoding="utf-8").splitlines()
+    assert lines[0].split("\t") == ["genome_id", "enzyme", "fragment_count", "fragment_lengths_bp"]
+    assert lines[1].startswith("g1\tNotI\t1\t")
+    assert lines[1].endswith(str(len(sequence)))
+
+    gel_file = project / "output" / "pfge" / "gel_NotI.svg"
+    assert gel_file.is_file()
+    assert gel_file.read_text(encoding="utf-8").startswith("<svg")
+
+
+def test_runner_pfge_skipped_without_enzymes(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    result = run_existing_project(config, execute_pfge=True)
+
+    assert result.pfge_genomes_digested == 0
+    assert not (project / "output" / "pfge").exists()

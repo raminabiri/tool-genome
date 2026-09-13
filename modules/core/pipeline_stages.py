@@ -157,6 +157,18 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
             "pangenomics_conda_env": "panaroo_env",
         },
     ),
+    PipelineStage(
+        key="pfge",
+        label="PFGE Simulation (in silico restriction digest, real enzyme(s) required)",
+        # Off by default: pfge_enzymes must be explicitly supplied by the
+        # wizard caller (never all 1,088 real Bio.Restriction enzymes by
+        # default) -- selecting this stage alone runs nothing useful
+        # without also setting pfge_enzymes.
+        enabled_by_default=False,
+        kwargs={
+            "execute_pfge": True,
+        },
+    ),
 )
 
 

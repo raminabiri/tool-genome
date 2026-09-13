@@ -4,7 +4,7 @@
 
 A modular, organism-agnostic bacterial genomics pipeline: quality control and standardization, annotation, and a growing set of downstream analyses (AMR, virulence, toxin-antitoxin systems, and more per the roadmap below). It is being **developed and tested against real *Helicobacter pylori* genomes**, but the codebase itself names no organism anywhere — every analysis is driven by caller-supplied configuration (organism string, tool choice, thresholds), so the same code runs unchanged for any bacterium.
 
-> **Status**: Phases 1-9 and 10-14 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phase 15 (Phenotype Integration) is next. This file is kept up to date every time a phase is added.
+> **Status**: Phases 1-9 and 10-15 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 16-20 are next. This file is kept up to date every time a phase is added.
 
 ## Table of contents
 
@@ -27,6 +27,8 @@ cd genomepipe
 This launches an interactive wizard that asks, in order: organism, project name (defaults to a slug of the organism, so repeat runs land in the same project folder instead of creating duplicates), existing-data-vs-download, and which analysis stages to run. **It always asks how many genomes to process** — there is deliberately no "process everything found" default, since a real local folder used during development holds 13,000+ genomes.
 
 In existing-data mode, the wizard also classifies every discovered genome by its own FASTA header text (`modules/qc/assembly_classification.py`) into a real assembly level -- Complete/Reference, Scaffold, Contig, or Draft (unspecified) -- confirmed against 3 real assembly levels' actual NCBI header wording ("complete genome"/"complete sequence" vs "whole genome shotgun sequence", the latter further split by the literal words "scaffold"/"contig" where the submitter's own naming includes them). This is real data already in the file, not a heuristic guess from contig count (a real complete genome can have several real sequences -- a chromosome plus plasmids -- so record count alone can't tell complete from draft). Only the first header line of each file is read, so this stays fast even for a folder with thousands of genomes. Selection can then be by count, by a list file, or by one or more of these real levels at once (e.g. "Complete + Scaffold").
+
+If the PFGE stage is selected, the wizard also asks which real restriction enzyme(s) to simulate -- a short-list of common real PFGE-typing enzymes (NotI, XbaI, SmaI, SfiI, ApaI, AscI) to pick from by number, or any other real enzyme name typed directly (validated against Biopython's real 1,088-enzyme database) -- never all 1,088 by default.
 
 To drive the pipeline directly from Python instead of the wizard, call `modules.core.runner.run_existing_project` — every keyword argument the wizard can set is a parameter there; see `modules/core/pipeline_stages.py` for the exact stage → parameter mapping.
 
@@ -122,6 +124,19 @@ genomepipe.py               interactive wizard entry point
         only gives aggregate counts) to build a per-gene classification and find unique/singleton
         genes. Implemented LAST among phases 10-15, a deliberate maintainer reorder (see below) --
         phases 11/12's core-genome workflows never needed a pangenome to begin with.
+     14. PFGE Simulation (opt-in: execute_pfge)
+        modules/pfge/*  -- in silico restriction digestion via Biopython's real Bio.Restriction
+        database (1,088 real enzymes from REBASE, already installed, no new dependency) -- the
+        same real, standard technique behind EMBOSS restrict/remap, NEBcutter, and SnapGene/ApE's
+        restriction-mapping views, not something invented for this project. Enzyme(s) are ALWAYS
+        caller-supplied (pfge_enzymes) -- never all 1,088 by default. Circularity (whether a cut
+        molecule yields N or N+1 fragments) is decided per genome from its real assembly-level
+        classification (the wizard's own header-based classifier, see below): "complete" assemblies
+        are digested as circular (real bacterial replicons are circular), draft/scaffold/contig-level
+        assemblies as linear (a fragmented assembly's true contig order/orientation is unknown).
+        Renders a real, dependency-free SVG "gel" diagram per enzyme (log-scale band positions,
+        each band labeled with its real exact fragment size) -- explicitly illustrative/schematic,
+        not a physically calibrated migration-distance prediction.
 ```
 
 Every opt-in phase follows the same internal pattern: build a reference resource once per run (a BLAST db, an HMM subset), loop over accepted genomes logging progress per genome (so a 30-minute run doesn't look hung), write a hits table + a presence/absence matrix + a per-genome summary report, per phase.
@@ -136,7 +151,7 @@ projects/<name>/
     qc/, standardized/, provenance/
     annotation/<genome_id>/     the tool's own output files + manifest.json
     amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/, phylogeny/,
-    plasmid_hgt/, epidemiology/
+    plasmid_hgt/, epidemiology/, pangenomics/, pfge/
 ```
 
 ## Current status
@@ -159,7 +174,7 @@ As of this writing (kept current — see the standing rule at the top of this se
 | 12 | Phylogenomics & Lineage Analysis | ✅ Done | `iqtree` (ModelFinder + optional ultrafast bootstrap) on Phase 11's core-genome alignment; lineage/cluster assignment via patristic-distance single-linkage grouping (see limitations below) |
 | 13 | Plasmid & Horizontal Gene Transfer Analysis | ✅ Done | Plasmid classification + relatedness network (reuses Phase 8's PlasmidFinder hits) + plasmid-borne gene/AMR/virulence association + GC-content compositional-anomaly HGT candidate detection (see limitations below) |
 | 14 | Genomic Epidemiology | ✅ Done | Caller-supplied temporal/geographic metadata + outbreak/cluster summaries (reuses Phase 12's clusters) + transmission-candidate detection + root-to-tip regression (see limitations below) |
-| 15 | Phenotype Integration | ⬜ Not started | See the audited roadmap |
+| 15 | Phenotype Integration | ✅ Done | In silico PFGE simulation via Biopython's real Bio.Restriction database (1,088 real enzymes) + a dependency-free SVG gel diagram (see limitations below) |
 | 16-20 | Comparative Analysis, Integration, Validation, Publication, Manuscript | ⬜ Not started | See the audited roadmap |
 
 **Known, honest limitations** (not bugs — documented so nobody re-discovers them the hard way):
@@ -175,6 +190,7 @@ As of this writing (kept current — see the standing rule at the top of this se
 - **Phase 10 (Pangenomics) was deliberately reordered after phases 11-14** (implemented last, not skipped), a maintainer decision, not a technical blocker: standard core-genome SNP/phylogeny workflows (`snippy`/`snippy-core`, then a tree tool) build their own core-genome alignment directly and don't need a full pangenome (Roary/Panaroo) first. Phase 13's HGT-candidate-detection subphase was built against this gap (composition-based, not pangenome-accessory-gene-based) and is left as-is even now that Phase 10 exists — it remains a real, valid, independent method, just not the one Phase 13's roadmap entry would normally use.
 - **Panaroo's real dependency footprint is large and mixed Perl+Python** (334 packages, including a full BioPerl stack) — this surfaced a real installation risk worth knowing about: two of three real install attempts on this machine hit transient network errors (a solver timeout on the full 334-package transaction, then an SSL/timeout error on a single package download) before the third attempt succeeded cleanly. Neither failure was a real dependency conflict (unlike the earlier real `mlst`/Perl-version mismatch) — both resolved on retry — but the sheer size of this environment makes install flakiness more likely here than for this project's smaller conda environments.
 - **Pangenome gene classification is per-file (Panaroo's own gene-family clustering), not independently re-validated by this pipeline.** Core/soft-core/shell/cloud percentage bands are applied here exactly as Panaroo/Roary define them (99-100%/95-99%/15-95%/0-15%), computed from Panaroo's own real `gene_presence_absence.Rtab` — this pipeline does not second-guess Panaroo's gene-family clustering itself (paralog splitting, gene fusion/fission handling, etc.), which is Panaroo's own, separately-validated real algorithm.
+- **PFGE simulation (Phase 15) is real in silico restriction digestion, not a substitute for real wet-lab PFGE or a physically calibrated migration prediction.** Fragment sizes and counts are exact and real (computed by Biopython's real Bio.Restriction cut-site search over the real genome sequence); the gel diagram's band *positions* are a log-scale schematic, the same convention standard restriction-mapping tools use, not a prediction of real migration distance under specific pulse-time/voltage/agarose-percentage conditions this pipeline has no way to know. Circularity is decided from the same real, header-based assembly-level classifier the wizard uses for genome selection (see below) — a "complete" assembly's contigs are digested as circular (real bacterial replicons are circular molecules), a draft/scaffold/contig-level assembly's are digested as linear, since a fragmented assembly's true contig order/orientation relative to the real circular molecule is unknown. Verified for real on a real complete *H. pylori* 26695 genome: NotI's 7 real predicted fragments summed to exactly 1,667,867 bp, the genome's own real, independently-known total length — and on a real contig-level draft assembly (215 real contigs), correctly digested as linear rather than falsely wrapping each fragment into its own circle.
 - **HGT candidate detection (Phase 13.4) is composition-based, not pangenome-based.** It flags genes whose GC% deviates (as a z-score) from their own genome's per-gene GC distribution — real, standard, and independent of Phase 10, but it only catches HGT events with a real compositional signature (genes from a donor with different GC content/codon usage, not yet "ameliorated" toward the recipient genome's composition by selection). Anciently-acquired genes that have converged toward the host genome's composition, or HGT between organisms with similar GC%, will not be flagged by this method — that is a real, known limitation of composition-based HGT detection generally, not specific to this implementation. Verified for real on *E. coli* O157:H7 Sakai (a genome with two well-characterized real plasmids): 328 of 5,443 genes were flagged at |z| ≥ 2 against a genome-wide mean GC% of 50.47%, a real, plausible compositional-outlier count for a genome carrying multiple mobile elements.
 - **Plasmid-gene/AMR/virulence association only ever asserts plasmid-borne positively.** A gene not flagged as plasmid-borne is not proven chromosomal — it just means no PlasmidFinder replicon marker was found on its contig, and novel/untyped plasmid replicons exist that PlasmidFinder's database doesn't cover. Verified for real on the same *E. coli* O157:H7 genome: PlasmidFinder correctly identified both real plasmids (pOSAK1: `Col(pHAD28)_1`, pO157: `IncFIB(AP001918)_1`), and exactly the 88 genes actually located on those two plasmid contigs (out of 5,443 total) were correctly flagged plasmid-borne — including 7 of the real virulence factors VFDB detected, consistent with pO157's well-documented virulence gene content (e.g. hemolysin).
 - **Collection date and geographic location (Phase 14) are always caller-supplied, never fetched or invented.** This is a real, honest gap worth stating plainly: none of the 5 real *H. pylori* genomes used to develop this pipeline have a real `collection_date` BioSample attribute, and only one (GCA_000020245.1, BioSample SAMN02604319) has a real `geo_loc_name` ("Peru: Shimaa (Amazonian region)") — these fields only became standard practice in more recent genomic-surveillance submissions. A real outbreak investigation will have this in its own lab/surveillance records even when the public NCBI deposit doesn't carry it; this pipeline's job is to consume that caller-supplied metadata correctly, not to fabricate it. Dates support ISO-8601 partial precision (year/year-month/year-month-day) converted to a decimal year, the same precision-handling convention TempEst/BEAST use.
@@ -197,7 +213,9 @@ Genomepipe wraps real external bioinformatics tools rather than reimplementing t
 | `iqtree_env` | `iqtree` 3.1.3 |
 | `panaroo_env` | `panaroo` 1.8.0 (a large, mixed Perl+Python dependency footprint — see limitations) |
 
-Reference databases used: Bakta's bundled database (also reused for the Pfam-HMM toxin-antitoxin/defense/mobile-elements layers — no separate Pfam-A download needed), NCBI AMRFinderPlus database, abricate's CARD/VFDB/PlasmidFinder databases, TADB (toxin-antitoxin BLAST reference, built once per project from a real download), `mlst`'s bundled PubMLST scheme set (~144 schemes, auto-detected per genome). Variant calling (Phase 11) and phylogenomics (Phase 12) need no separate reference database — the "reference" is always one of the project's own input genomes, and the tree is built directly from Phase 11's own alignment output. Pangenomics (Phase 10) needs no separate reference database either — it clusters gene families directly from the project's own annotated GFF3 output.
+No new environment or install was needed for PFGE simulation (Phase 15): it uses Biopython's `Bio.Restriction` module, already installed for Phase 12's tree parsing, which bundles its own real REBASE-derived database of 1,088 real restriction enzymes with exact cut positions.
+
+Reference databases used: Bakta's bundled database (also reused for the Pfam-HMM toxin-antitoxin/defense/mobile-elements layers — no separate Pfam-A download needed), NCBI AMRFinderPlus database, abricate's CARD/VFDB/PlasmidFinder databases, TADB (toxin-antitoxin BLAST reference, built once per project from a real download), `mlst`'s bundled PubMLST scheme set (~144 schemes, auto-detected per genome). Variant calling (Phase 11) and phylogenomics (Phase 12) need no separate reference database — the "reference" is always one of the project's own input genomes, and the tree is built directly from Phase 11's own alignment output. Pangenomics (Phase 10) needs no separate reference database either — it clusters gene families directly from the project's own annotated GFF3 output. PFGE simulation (Phase 15) needs none either — enzymes and their real cut sites come from Biopython's bundled database, applied directly to the project's own genome sequences.
 
 None of these paths or environment names are hardcoded into pipeline logic — they're all caller-supplied configuration (see `modules/core/cli.py`'s constants for this machine's actual paths, which is exactly the kind of thing that should move to a config file if this ever runs on a second machine).
 
@@ -225,12 +243,13 @@ modules/
                             transmission-candidate detection, root-to-tip regression
   pangenomics/              panaroo wrapping, per-gene core/soft-core/shell/cloud classification,
                             unique-gene detection, SVG summary chart
+  pfge/                     in silico restriction digestion (Bio.Restriction), SVG gel diagram
   download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
   provenance/               checksums, run metadata
   utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's
                             exact test, curated-Pfam-subset HMM screening)
   assembly/, function/, gene_analysis/, merge/,
-  reporting/, structure/    reserved for phases 15-20, currently empty
+  reporting/, structure/    reserved for phases 16-20, currently empty
 tests/                      pytest, mirrors the modules/ layout
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```

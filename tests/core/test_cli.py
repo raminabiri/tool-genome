@@ -515,3 +515,48 @@ def test_run_wizard_download_flow_invokes_ncbi_with_limit(
     run_wizard(input_fn)
 
     assert calls == {"max_genomes": 3, "execute": True}
+
+
+def test_ask_pfge_enzymes_by_number():
+    from modules.core.cli import ask_pfge_enzymes
+
+    input_fn = make_input_fn(["1"])
+    enzymes = ask_pfge_enzymes(input_fn)
+
+    assert enzymes == ("NotI",)
+
+
+def test_ask_pfge_enzymes_multiple_by_number():
+    from modules.core.cli import ask_pfge_enzymes
+
+    input_fn = make_input_fn(["1,2"])
+    enzymes = ask_pfge_enzymes(input_fn)
+
+    assert enzymes == ("NotI", "XbaI")
+
+
+def test_ask_pfge_enzymes_by_real_name():
+    from modules.core.cli import ask_pfge_enzymes
+
+    input_fn = make_input_fn(["AscI"])
+    enzymes = ask_pfge_enzymes(input_fn)
+
+    assert enzymes == ("AscI",)
+
+
+def test_ask_pfge_enzymes_skips_fake_name():
+    from modules.core.cli import ask_pfge_enzymes
+
+    input_fn = make_input_fn(["NotARealEnzyme123,NotI"])
+    enzymes = ask_pfge_enzymes(input_fn)
+
+    assert enzymes == ("NotI",)
+
+
+def test_ask_pfge_enzymes_empty_input_returns_empty():
+    from modules.core.cli import ask_pfge_enzymes
+
+    input_fn = make_input_fn([""])
+    enzymes = ask_pfge_enzymes(input_fn)
+
+    assert enzymes == ()
