@@ -1285,3 +1285,119 @@ def test_runner_pfge_skipped_without_enzymes(tmp_path: Path):
 
     assert result.pfge_genomes_digested == 0
     assert not (project / "output" / "pfge").exists()
+
+
+def test_runner_runs_comparative_association_across_layers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    amr_tsv_header = (
+        "Protein id\tContig id\tStart\tStop\tStrand\tElement symbol\tElement name\t"
+        "Scope\tType\tSubtype\tClass\tSubclass\tMethod\tTarget length\t"
+        "Reference sequence length\t% Coverage of reference\t% Identity to reference\t"
+        "Alignment length\tClosest reference accession\tClosest reference name\n"
+    )
+    amr_row = (
+        "prot1\tcontig1\t1\t100\t+\tblaX\tblaX protein\tcore\tAMR\tAMR\t"
+        "BETA-LACTAM\tBETA-LACTAM\tBLASTX\t100\t100\t100.0\t99.0\t100\tACC1\tref\n"
+    )
+
+    def fake_execute_amr_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        # blaX only in g1 (matches comparison group "resistant" = {g1: True, g2: False}).
+        if plan.genome_id == "g1":
+            plan.output_file.write_text(amr_tsv_header + amr_row, encoding="utf-8")
+        else:
+            plan.output_file.write_text(amr_tsv_header, encoding="utf-8")
+        return AMRScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_amr_screen", fake_execute_amr_screen)
+
+    result = run_existing_project(
+        config,
+        execute_amr=True,
+        comparison_groups={"resistant": {"g1": True, "g2": False}},
+        stratify_by={"g1": "lineageA", "g2": "lineageA"},
+    )
+
+    assert result.comparative_associations_found == 1  # one AMR feature (blaX) tested
+    assert result.stratified_associations_found == 1
+
+    comparative_dir = project / "output" / "comparative"
+    assoc_lines = (comparative_dir / "resistant__amr_association.tsv").read_text(encoding="utf-8").splitlines()
+    assert assoc_lines[1].startswith("blaX\t1\t0\t0\t1")  # present_in_group=1, present_outside=0
+
+    corrected_lines = (comparative_dir / "multiple_testing_correction.tsv").read_text(encoding="utf-8").splitlines()
+    assert corrected_lines[0].split("\t") == ["label", "p_value", "bonferroni", "benjamini_hochberg"]
+    assert len(corrected_lines) == 2  # header + 1 tested feature
+
+    stratified_lines = (comparative_dir / "resistant__amr_stratified.tsv").read_text(encoding="utf-8").splitlines()
+    assert stratified_lines[0].split("\t") == ["feature", "pooled_odds_ratio", "chi_square", "p_value", "strata_used"]
+
+
+def test_runner_comparative_association_skipped_without_comparison_groups(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    result = run_existing_project(config)
+
+    assert result.comparative_associations_found == 0
+    assert not (project / "output" / "comparative").exists()
+
+
+def test_runner_runs_integrated_analysis_reading_real_amr_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    amr_tsv_header = (
+        "Protein id\tContig id\tStart\tStop\tStrand\tElement symbol\tElement name\t"
+        "Scope\tType\tSubtype\tClass\tSubclass\tMethod\tTarget length\t"
+        "Reference sequence length\t% Coverage of reference\t% Identity to reference\t"
+        "Alignment length\tClosest reference accession\tClosest reference name\n"
+    )
+    amr_row = (
+        "prot1\tcontig1\t1\t100\t+\tblaX\tblaX protein\tcore\tAMR\tAMR\t"
+        "BETA-LACTAM\tBETA-LACTAM\tBLASTX\t100\t100\t100.0\t99.0\t100\tACC1\tref\n"
+    )
+
+    def fake_execute_amr_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        if plan.genome_id == "g1":
+            plan.output_file.write_text(amr_tsv_header + amr_row, encoding="utf-8")
+        else:
+            plan.output_file.write_text(amr_tsv_header, encoding="utf-8")
+        return AMRScreenResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_amr_screen", fake_execute_amr_screen)
+
+    result = run_existing_project(config, execute_amr=True, execute_integration=True)
+
+    assert result.integrated_genomes == 2
+    assert result.cross_layer_associations_tested == 21  # C(7,2) real layer pairs
+
+    integration_dir = project / "output" / "integration"
+    rows = (integration_dir / "integrated_genome_data.tsv").read_text(encoding="utf-8").splitlines()
+    assert rows[0].split("\t")[:2] == ["genome_id", "amr_gene_count"]
+    g1_row = next(line for line in rows[1:] if line.startswith("g1\t"))
+    assert g1_row.split("\t")[1] == "1"
+    g2_row = next(line for line in rows[1:] if line.startswith("g2\t"))
+    assert g2_row.split("\t")[1] == "0"
+
+    cross_layer_file = integration_dir / "cross_layer_associations.tsv"
+    assert cross_layer_file.is_file()
+
+    report_text = (integration_dir / "interpretation_report.txt").read_text(encoding="utf-8")
+    assert "2 genome(s)" in report_text
+    assert "AMR genes present in: 1/2" in report_text
+
+
+def test_runner_integration_skipped_by_default(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    result = run_existing_project(config)
+
+    assert result.integrated_genomes == 0
+    assert not (project / "output" / "integration").exists()

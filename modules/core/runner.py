@@ -224,6 +224,22 @@ from modules.pangenomics.gene_presence_absence import (
 from modules.qc.assembly_classification import LEVEL_COMPLETE, classify_assembly
 from modules.pfge.enzyme_digest import digest_genome, write_fragment_results
 from modules.pfge.gel_diagram import render_gel_svg
+from modules.utils.profile_comparison import compare_groups, write_group_association
+from modules.comparative.multiple_testing import correct_p_values, write_corrected_p_values
+from modules.comparative.stratified_analysis import (
+    build_strata,
+    mantel_haenszel_test,
+    write_mantel_haenszel_results,
+)
+from modules.integration.data_model import build_integrated_rows, write_integrated_rows
+from modules.integration.cross_layer_association import (
+    cross_layer_associations,
+    write_cross_layer_associations,
+)
+from modules.integration.interpretation_report import (
+    build_interpretation_report,
+    write_interpretation_report,
+)
 
 
 @dataclass(frozen=True)
@@ -290,6 +306,11 @@ class PipelineRunResult:
     unique_genes_found: int = 0
     pfge_genomes_digested: int = 0
     pfge_fragments_found: int = 0
+    comparative_associations_found: int = 0
+    comparative_significant_after_correction: int = 0
+    stratified_associations_found: int = 0
+    integrated_genomes: int = 0
+    cross_layer_associations_tested: int = 0
     provenance: int = 0
 
 
@@ -401,6 +422,29 @@ def run_existing_project(
     # ALWAYS caller-supplied -- never all 1,088 real Bio.Restriction
     # enzymes by default, never guessed. E.g. ("NotI", "XbaI").
     pfge_enzymes: tuple[str, ...] = (),
+    # Unified multi-group comparison (Phase 16.1): group_name ->
+    # {genome_id: present_in_group}. Tested against every real feature
+    # matrix already built by earlier phases -- reuses the exact same
+    # Fisher's-exact machinery those phases use for their own single-
+    # group association (amr_phenotypes, virulence_groups, ta_groups,
+    # defense_groups, mge_groups), which still work independently.
+    comparison_groups: dict[str, dict[str, bool]] | None = None,
+    # Optional: genome_id -> stratum name (e.g. a Phase 12 lineage/
+    # cluster id) -- when given, also runs a real Mantel-Haenszel
+    # stratified test per (group, layer, feature) alongside the plain
+    # (unstratified) association above.
+    stratify_by: dict[str, str] | None = None,
+    # A real, standard, non-organism-specific statistical convention
+    # (BH-FDR < 0.05), used only to COUNT how many associations survive
+    # correction -- every corrected p-value is written regardless.
+    comparative_significance_threshold: float = 0.05,
+    # Phase 17: reads the pipeline's own real per-genome output files
+    # already written by every earlier phase (a real, decoupled join --
+    # see modules.integration.data_model) rather than needing every
+    # earlier phase's intermediate objects threaded through this
+    # function; runs regardless of which of those phases were enabled,
+    # skipping any that weren't.
+    execute_integration: bool = False,
 ) -> PipelineRunResult:
 
     # -------------------------------------------------
@@ -801,6 +845,7 @@ def run_existing_project(
     amr_extended_hits_found = 0
     mechanism_hits_found = 0
     all_hits: list = []
+    amr_matrix: dict = {}
 
     if execute_amr:
         amr_root = output_root / "amr"
@@ -891,6 +936,7 @@ def run_existing_project(
     pathogenicity_islands_found = 0
     all_islands: tuple = ()
     all_virulence_hits: tuple = ()
+    virulence_matrix: dict = {}
 
     if execute_virulence:
         virulence_root = output_root / "virulence"
@@ -980,6 +1026,7 @@ def run_existing_project(
 
     ta_screened = 0
     ta_pairs_found = 0
+    ta_matrix: dict = {}
 
     if execute_toxin_antitoxin:
         ta_root = output_root / "toxin_antitoxin"
@@ -1086,6 +1133,7 @@ def run_existing_project(
     crispr_arrays_found = 0
     cas_genomes_with_hits = 0
     rm_genomes_with_hits = 0
+    defense_matrix: dict = {}
 
     if execute_defense:
         defense_root = output_root / "defense"
@@ -1199,6 +1247,7 @@ def run_existing_project(
     is_genomes_with_hits = 0
     prophage_genomes_with_hits = 0
     all_plasmid_hits: tuple = ()
+    mge_matrix: dict = {}
 
     if execute_mobile_elements:
         mge_root = output_root / "mobile_elements"
@@ -1718,6 +1767,7 @@ def run_existing_project(
     shell_genes_found = 0
     cloud_genes_found = 0
     unique_genes_found = 0
+    pangenome_presence_matrix = None
 
     pangenomics_gff_paths = tuple(
         row.gff_path for row in summary_rows
@@ -1762,6 +1812,7 @@ def run_existing_project(
             matrix = parse_presence_absence_rtab(
                 pangenomics_root / "gene_presence_absence.Rtab", pangenomics_genome_id_by_column,
             )
+            pangenome_presence_matrix = matrix
             if matrix is not None:
                 classifications = classify_pangenome_genes(matrix)
                 write_gene_classifications(classifications, pangenomics_root / "gene_classifications.tsv")
@@ -1843,7 +1894,139 @@ def run_existing_project(
         )
 
     # -------------------------------------------------
-    # 26. Final result
+    # 26. Comparative & Association Analysis (opt-in via comparison_groups)
+    #
+    # A single caller-supplied multi-group definition (comparison_groups)
+    # is tested against every real feature matrix already built by
+    # earlier phases (AMR/virulence/TA/defense/mobile-element/pangenome)
+    # -- reusing the SAME real Fisher's-exact machinery those phases
+    # already use for their own single-group association
+    # (amr_phenotypes/virulence_groups/ta_groups/defense_groups/
+    # mge_groups, which still work independently of this), instead of
+    # specifying the same grouping separately for each layer. Every
+    # resulting p-value across every (group, layer, feature) combination
+    # gets a real multiple-testing correction (Bonferroni + Benjamini-
+    # Hochberg FDR) in one place. Optional stratify_by additionally runs
+    # a real Mantel-Haenszel stratified test per (group, layer, feature).
+    # -------------------------------------------------
+
+    comparative_associations_found = 0
+    comparative_significant_after_correction = 0
+    stratified_associations_found = 0
+
+    if comparison_groups:
+        comparative_root = output_root / "comparative"
+        layer_matrices: dict[str, dict] = {}
+        if amr_matrix:
+            layer_matrices["amr"] = amr_matrix
+        if virulence_matrix:
+            layer_matrices["virulence"] = virulence_matrix
+        if ta_matrix:
+            layer_matrices["toxin_antitoxin"] = ta_matrix
+        if defense_matrix:
+            layer_matrices["defense"] = defense_matrix
+        if mge_matrix:
+            layer_matrices["mobile_elements"] = mge_matrix
+        if pangenome_presence_matrix is not None:
+            # Same genome_id -> {gene: bool} shape every other layer's
+            # matrix already has -- feeds into the SAME loop below for
+            # both plain and stratified association, rather than a
+            # separate pangenome-only code path.
+            layer_matrices["pangenome"] = {
+                genome_id: {
+                    gene: presence.get(genome_id, False)
+                    for gene, presence in pangenome_presence_matrix.genes.items()
+                }
+                for genome_id in pangenome_presence_matrix.genome_ids
+            }
+
+        all_p_values: list[tuple[str, float]] = []
+        all_mh_results = []
+
+        for group_name, group_membership in comparison_groups.items():
+            for layer_name, layer_matrix in layer_matrices.items():
+                assoc_results = compare_groups(layer_matrix, group_membership)
+                for r in assoc_results:
+                    all_p_values.append((f"{group_name}|{layer_name}|{r.feature}", r.p_value))
+                write_group_association(
+                    assoc_results, comparative_root / f"{group_name}__{layer_name}_association.tsv",
+                )
+                comparative_associations_found += len(assoc_results)
+
+            if stratify_by:
+                for layer_name, layer_matrix in layer_matrices.items():
+                    features = sorted({feature for row in layer_matrix.values() for feature in row})
+                    layer_mh_results = []
+                    for feature in features:
+                        strata = build_strata(layer_matrix, feature, group_membership, stratify_by)
+                        mh_result = mantel_haenszel_test(feature, strata)
+                        if mh_result is not None:
+                            layer_mh_results.append(mh_result)
+                    if layer_mh_results:
+                        write_mantel_haenszel_results(
+                            tuple(layer_mh_results),
+                            comparative_root / f"{group_name}__{layer_name}_stratified.tsv",
+                        )
+                        all_mh_results.extend(layer_mh_results)
+
+        stratified_associations_found = len(all_mh_results)
+
+        if all_p_values:
+            corrected = correct_p_values(tuple(all_p_values))
+            write_corrected_p_values(corrected, comparative_root / "multiple_testing_correction.tsv")
+            comparative_significant_after_correction = sum(
+                1 for c in corrected if c.benjamini_hochberg < comparative_significance_threshold
+            )
+
+        logger.info(
+            "Comparative analysis: %d group(s), %d association(s) tested, %d significant after "
+            "BH-FDR correction, %d stratified test(s)",
+            len(comparison_groups), comparative_associations_found,
+            comparative_significant_after_correction, stratified_associations_found,
+        )
+
+    # -------------------------------------------------
+    # 27. Integrated Multi-layer Analysis (opt-in)
+    #
+    # Reads the pipeline's own real per-genome output files already
+    # written by every earlier phase (a real, decoupled join -- see
+    # modules.integration.data_model) rather than needing every earlier
+    # phase's intermediate objects threaded through this already-large
+    # function; works regardless of which of those phases were actually
+    # enabled for this run, skipping any that weren't. Cross-layer
+    # association (17.5) reuses the SAME real Fisher's-exact test as
+    # every other association in this pipeline; the interpretation
+    # report (17.6) is a templated summary of real numbers, not a
+    # generated narrative.
+    # -------------------------------------------------
+
+    integrated_genomes = 0
+    cross_layer_associations_tested = 0
+
+    if execute_integration:
+        integration_root = output_root / "integration"
+        accepted_genome_ids = tuple(result.genome_id for result in accepted)
+
+        integrated_rows = build_integrated_rows(output_root, accepted_genome_ids)
+        integrated_genomes = len(integrated_rows)
+        write_integrated_rows(integrated_rows, integration_root / "integrated_genome_data.tsv")
+
+        cross_layer_results = cross_layer_associations(integrated_rows)
+        cross_layer_associations_tested = len(cross_layer_results)
+        write_cross_layer_associations(cross_layer_results, integration_root / "cross_layer_associations.tsv")
+
+        interpretation_text = build_interpretation_report(
+            integrated_rows, cross_layer_results, comparative_significance_threshold,
+        )
+        write_interpretation_report(interpretation_text, integration_root / "interpretation_report.txt")
+
+        logger.info(
+            "Integrated analysis: %d genome(s), %d cross-layer association(s) tested",
+            integrated_genomes, cross_layer_associations_tested,
+        )
+
+    # -------------------------------------------------
+    # 28. Final result
     # -------------------------------------------------
 
     result = PipelineRunResult(
@@ -1909,6 +2092,11 @@ def run_existing_project(
         unique_genes_found=unique_genes_found,
         pfge_genomes_digested=pfge_genomes_digested,
         pfge_fragments_found=pfge_fragments_found,
+        comparative_associations_found=comparative_associations_found,
+        comparative_significant_after_correction=comparative_significant_after_correction,
+        stratified_associations_found=stratified_associations_found,
+        integrated_genomes=integrated_genomes,
+        cross_layer_associations_tested=cross_layer_associations_tested,
         provenance=provenance_count,
     )
 

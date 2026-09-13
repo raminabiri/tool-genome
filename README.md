@@ -4,7 +4,7 @@
 
 A modular, organism-agnostic bacterial genomics pipeline: quality control and standardization, annotation, and a growing set of downstream analyses (AMR, virulence, toxin-antitoxin systems, and more per the roadmap below). It is being **developed and tested against real *Helicobacter pylori* genomes**, but the codebase itself names no organism anywhere — every analysis is driven by caller-supplied configuration (organism string, tool choice, thresholds), so the same code runs unchanged for any bacterium.
 
-> **Status**: Phases 1-9 and 10-15 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 16-20 are next. This file is kept up to date every time a phase is added.
+> **Status**: Phases 1-9 and 10-17 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 18-20 are next. This file is kept up to date every time a phase is added.
 
 ## Table of contents
 
@@ -137,6 +137,25 @@ genomepipe.py               interactive wizard entry point
         Renders a real, dependency-free SVG "gel" diagram per enzyme (log-scale band positions,
         each band labeled with its real exact fragment size) -- explicitly illustrative/schematic,
         not a physically calibrated migration-distance prediction.
+     15. Comparative & Association Analysis (opt-in: comparison_groups)
+        modules/comparative/*  -- a single caller-supplied multi-group definition (comparison_groups:
+        group_name -> {genome_id: bool}, loadable from a plain TSV) is tested against every real
+        feature matrix already built by earlier phases (AMR/virulence/TA/defense/mobile-element/
+        pangenome) in one pass, reusing the SAME real Fisher's-exact machinery those phases already
+        use for their own single-group association (amr_phenotypes/virulence_groups/ta_groups/
+        defense_groups/mge_groups, which still work independently). Every resulting p-value gets a
+        real multiple-testing correction (Bonferroni + Benjamini-Hochberg FDR) in one place. Optional
+        stratify_by (genome_id -> stratum name, e.g. a Phase 12 lineage) additionally runs a real
+        Mantel-Haenszel stratified test (Mantel & Haenszel, 1959) per (group, layer, feature) --
+        controls for a confounding variable rather than pooling all genomes into one 2x2 table.
+     16. Integrated Multi-layer Analysis (opt-in: execute_integration)
+        modules/integration/*  -- reads the pipeline's own real per-genome output files already
+        written by every earlier phase (a real, decoupled join over real files, not a live
+        cross-phase object graph) into one combined per-genome table. Cross-layer association tests
+        whether presence of one layer (e.g. plasmid) is associated with another (e.g. AMR genes)
+        across the project's own genomes, reusing the same real Fisher's-exact test again. A short
+        plain-text interpretation report is templated directly from these real numbers -- not a
+        generated narrative, nothing not traceable to something this pipeline actually computed.
 ```
 
 Every opt-in phase follows the same internal pattern: build a reference resource once per run (a BLAST db, an HMM subset), loop over accepted genomes logging progress per genome (so a 30-minute run doesn't look hung), write a hits table + a presence/absence matrix + a per-genome summary report, per phase.
@@ -175,7 +194,9 @@ As of this writing (kept current — see the standing rule at the top of this se
 | 13 | Plasmid & Horizontal Gene Transfer Analysis | ✅ Done | Plasmid classification + relatedness network (reuses Phase 8's PlasmidFinder hits) + plasmid-borne gene/AMR/virulence association + GC-content compositional-anomaly HGT candidate detection (see limitations below) |
 | 14 | Genomic Epidemiology | ✅ Done | Caller-supplied temporal/geographic metadata + outbreak/cluster summaries (reuses Phase 12's clusters) + transmission-candidate detection + root-to-tip regression (see limitations below) |
 | 15 | Phenotype Integration | ✅ Done | In silico PFGE simulation via Biopython's real Bio.Restriction database (1,088 real enzymes) + a dependency-free SVG gel diagram (see limitations below) |
-| 16-20 | Comparative Analysis, Integration, Validation, Publication, Manuscript | ⬜ Not started | See the audited roadmap |
+| 16 | Comparative & Association Analysis | ✅ Done | Unified multi-group comparison across every layer + real Mantel-Haenszel stratified analysis + Bonferroni/BH-FDR multiple-testing correction (see limitations below) |
+| 17 | Integrated Multi-layer Analysis | ✅ Done | One combined per-genome table joined from every phase's real output files + cross-layer association + a templated interpretation report (see limitations below) |
+| 18-20 | Validation & Reproducibility, Publication-ready Results, Manuscript Preparation | ⬜ Not started | See the audited roadmap |
 
 **Known, honest limitations** (not bugs — documented so nobody re-discovers them the hard way):
 
@@ -191,6 +212,8 @@ As of this writing (kept current — see the standing rule at the top of this se
 - **Panaroo's real dependency footprint is large and mixed Perl+Python** (334 packages, including a full BioPerl stack) — this surfaced a real installation risk worth knowing about: two of three real install attempts on this machine hit transient network errors (a solver timeout on the full 334-package transaction, then an SSL/timeout error on a single package download) before the third attempt succeeded cleanly. Neither failure was a real dependency conflict (unlike the earlier real `mlst`/Perl-version mismatch) — both resolved on retry — but the sheer size of this environment makes install flakiness more likely here than for this project's smaller conda environments.
 - **Pangenome gene classification is per-file (Panaroo's own gene-family clustering), not independently re-validated by this pipeline.** Core/soft-core/shell/cloud percentage bands are applied here exactly as Panaroo/Roary define them (99-100%/95-99%/15-95%/0-15%), computed from Panaroo's own real `gene_presence_absence.Rtab` — this pipeline does not second-guess Panaroo's gene-family clustering itself (paralog splitting, gene fusion/fission handling, etc.), which is Panaroo's own, separately-validated real algorithm.
 - **PFGE simulation (Phase 15) is real in silico restriction digestion, not a substitute for real wet-lab PFGE or a physically calibrated migration prediction.** Fragment sizes and counts are exact and real (computed by Biopython's real Bio.Restriction cut-site search over the real genome sequence); the gel diagram's band *positions* are a log-scale schematic, the same convention standard restriction-mapping tools use, not a prediction of real migration distance under specific pulse-time/voltage/agarose-percentage conditions this pipeline has no way to know. Circularity is decided from the same real, header-based assembly-level classifier the wizard uses for genome selection (see below) — a "complete" assembly's contigs are digested as circular (real bacterial replicons are circular molecules), a draft/scaffold/contig-level assembly's are digested as linear, since a fragmented assembly's true contig order/orientation relative to the real circular molecule is unknown. Verified for real on a real complete *H. pylori* 26695 genome: NotI's 7 real predicted fragments summed to exactly 1,667,867 bp, the genome's own real, independently-known total length — and on a real contig-level draft assembly (215 real contigs), correctly digested as linear rather than falsely wrapping each fragment into its own circle.
+- **Comparative association (Phase 16) reuses the SAME simple 2x2 Fisher's-exact test as every earlier per-layer association** — it does not implement a general logistic-regression-style multivariable model with several simultaneous predictors, "multivariable" here specifically means the real Mantel-Haenszel stratified test (controlling for ONE stratifying variable at a time, e.g. lineage), a real, standard, well-established method (Mantel & Haenszel, 1959) — not a claim of arbitrary multi-predictor modeling. Multiple-testing correction (Bonferroni, Benjamini-Hochberg FDR) is applied across every p-value collected in one run, but the correction only ever tells you which associations survive a chosen significance convention (BH-FDR < 0.05 by default, itself a real, standard, non-organism-specific statistical convention, not a tuned cutoff) — it says nothing about biological causality.
+- **Integrated multi-layer analysis (Phase 17) is a real, decoupled join over this pipeline's own output files, not a live re-computation.** If an earlier phase wasn't run for a project (e.g. no `execute_virulence`), its corresponding integrated-row fields simply default to 0/empty rather than being estimated or inferred — an honest gap in the joined table, not a silently wrong number. A real bug was caught and fixed via end-to-end testing during this phase's own development: Panaroo's real `gene_presence_absence.Rtab` file on disk keeps its own real `genome_<genome_id>` column names (Phase 10's in-memory remapping to this pipeline's own genome_id is never written back to that file) — the integration layer now rebuilds the same real mapping itself before reading it, verified against a real Panaroo run's actual saved file.
 - **HGT candidate detection (Phase 13.4) is composition-based, not pangenome-based.** It flags genes whose GC% deviates (as a z-score) from their own genome's per-gene GC distribution — real, standard, and independent of Phase 10, but it only catches HGT events with a real compositional signature (genes from a donor with different GC content/codon usage, not yet "ameliorated" toward the recipient genome's composition by selection). Anciently-acquired genes that have converged toward the host genome's composition, or HGT between organisms with similar GC%, will not be flagged by this method — that is a real, known limitation of composition-based HGT detection generally, not specific to this implementation. Verified for real on *E. coli* O157:H7 Sakai (a genome with two well-characterized real plasmids): 328 of 5,443 genes were flagged at |z| ≥ 2 against a genome-wide mean GC% of 50.47%, a real, plausible compositional-outlier count for a genome carrying multiple mobile elements.
 - **Plasmid-gene/AMR/virulence association only ever asserts plasmid-borne positively.** A gene not flagged as plasmid-borne is not proven chromosomal — it just means no PlasmidFinder replicon marker was found on its contig, and novel/untyped plasmid replicons exist that PlasmidFinder's database doesn't cover. Verified for real on the same *E. coli* O157:H7 genome: PlasmidFinder correctly identified both real plasmids (pOSAK1: `Col(pHAD28)_1`, pO157: `IncFIB(AP001918)_1`), and exactly the 88 genes actually located on those two plasmid contigs (out of 5,443 total) were correctly flagged plasmid-borne — including 7 of the real virulence factors VFDB detected, consistent with pO157's well-documented virulence gene content (e.g. hemolysin).
 - **Collection date and geographic location (Phase 14) are always caller-supplied, never fetched or invented.** This is a real, honest gap worth stating plainly: none of the 5 real *H. pylori* genomes used to develop this pipeline have a real `collection_date` BioSample attribute, and only one (GCA_000020245.1, BioSample SAMN02604319) has a real `geo_loc_name` ("Peru: Shimaa (Amazonian region)") — these fields only became standard practice in more recent genomic-surveillance submissions. A real outbreak investigation will have this in its own lab/surveillance records even when the public NCBI deposit doesn't carry it; this pipeline's job is to consume that caller-supplied metadata correctly, not to fabricate it. Dates support ISO-8601 partial precision (year/year-month/year-month-day) converted to a decimal year, the same precision-handling convention TempEst/BEAST use.
@@ -244,12 +267,16 @@ modules/
   pangenomics/              panaroo wrapping, per-gene core/soft-core/shell/cloud classification,
                             unique-gene detection, SVG summary chart
   pfge/                     in silico restriction digestion (Bio.Restriction), SVG gel diagram
+  comparative/              unified multi-group comparison, pangenome gene association, real
+                            Mantel-Haenszel stratified test, Bonferroni/BH-FDR correction
+  integration/              cross-phase integrated data model, cross-layer association,
+                            templated interpretation report
   download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
   provenance/               checksums, run metadata
   utils/                    shared, domain-agnostic helpers (abricate execution wrapper, Fisher's
                             exact test, curated-Pfam-subset HMM screening)
   assembly/, function/, gene_analysis/, merge/,
-  reporting/, structure/    reserved for phases 16-20, currently empty
+  reporting/, structure/    reserved for phases 18-20, currently empty
 tests/                      pytest, mirrors the modules/ layout
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```
