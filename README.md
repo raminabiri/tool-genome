@@ -6,8 +6,36 @@ A modular, organism-agnostic bacterial genomics pipeline: quality control and st
 
 > **Status**: Phases 1-9 and 10-18 of the [roadmap](#roadmap) are complete and verified against real data (Phase 9's cgMLST subphase excepted — see limitations). Phases 19-20 are next. This file is kept up to date every time a phase is added.
 
+| Item | Value |
+|---|---|
+| Platform | Genomepipe |
+| Type | Modular Bioinformatics Pipeline |
+| Language | Python |
+| Operating Systems | Linux |
+| Organism scope | Any bacterium (organism-agnostic by architecture — see [Design principles](#design-principles)); developed/tested against real *Helicobacter pylori*, plus positive-control runs on real *E. coli* and *S. pyogenes* genomes |
+| Core analyses | QC, annotation, AMR, virulence, toxin-antitoxin systems, CRISPR-Cas/restriction-modification, mobile elements, MLST typing, variant calling, phylogenomics, genomic epidemiology, pangenomics, in silico PFGE simulation, cross-layer statistical association |
+| External tools | Prokka/Bakta, AMRFinderPlus, abricate, minced, `mlst`, snippy, IQ-TREE, Panaroo, Biopython |
+| Status | Active development — Phases 1-18 of 20 complete (see [Current status](#current-status)) |
+| License | TBD |
+
+## Validated Case Studies
+
+A sample of the real-genome verification runs behind the [Current status](#current-status) table below — every number here comes from an actual `run_existing_project` run against real genome data with the real external tool installed, not a simulated or synthetic result.
+
+| Organism | Real verification | Result |
+|---|---|---|
+| *H. pylori* 26695 (complete genome) | In silico PFGE, NotI digestion | 7 real fragments summing to exactly **1,667,867 bp** — that genome's own independently-known total length |
+| *H. pylori* (real 215-contig draft) | PFGE circularity handling | Correctly digested as linear, not falsely wrapped into 215 fictitious circles |
+| *E. coli* O157:H7 Sakai | Plasmid typing + gene association | Both real plasmids (pOSAK1, pO157) correctly typed; exactly the **88** real genes on those two contigs flagged plasmid-borne, including 7 real VFDB virulence hits |
+| *E. coli* O157:H7 Sakai | Composition-based HGT detection | **328/5,443** genes flagged at \|z\|≥2 against a genome-wide mean GC% of 50.47% |
+| *Streptococcus pyogenes* | CRISPR-Cas defense-system screen | Real Cas9 locus detected at ~1e-69; a real false positive (3 spurious cross-reactive hits at e-value 1e-5) found and fixed by tightening the threshold to 1e-10 |
+| 4 real *H. pylori* genomes | Pangenomics (Panaroo) | **1,309** core / 510 shell / 366 unique genes of 6,126 total — exactly matched an independent manual verification run |
+| 2 real *H. pylori* genomes | Core-genome variant calling (snippy) | **47,926** real variants called with correct gene-level annotation via snippy's bundled SnpEff |
+| 30 real *H. pylori* genomes | PFGE pattern grouping + multi-gel batching | 30 distinct real pulsotypes correctly split across 2 gel images (20 + 10 lanes) |
+
 ## Table of contents
 
+- [Validated Case Studies](#validated-case-studies)
 - [Quick start](#quick-start)
 - [Design principles](#design-principles)
 - [Architecture](#architecture)
@@ -43,6 +71,24 @@ These are enforced by convention and code review, not by a linter, so they're wo
 5. **Honest about limitations.** Where a method has a real, known blind spot (e.g. a reference database's age, a detection method's sensitivity to a particular gene architecture), that limitation is documented in code comments and (see [Current status](#current-status)) here — not glossed over.
 
 ## Architecture
+
+High-level flow (every step past QC/standardization is opt-in — see the detailed phase-by-phase breakdown below):
+
+```
+Genome FASTA (real, local or downloaded)
+      ↓
+QC & standardization
+      ↓
+Annotation (Prokka / Bakta)
+      ↓
+AMR · virulence · toxin-antitoxin · defense systems · mobile elements
+      ↓
+Typing · variant calling · phylogenomics · pangenomics
+      ↓
+Genomic epidemiology · PFGE simulation · plasmid/HGT analysis
+      ↓
+Cross-layer statistical association + integrated per-genome report
+```
 
 ```
 genomepipe.py               interactive wizard entry point
