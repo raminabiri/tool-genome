@@ -4,16 +4,11 @@ __pycache__/
 *.py[cod]
 *.so
 
-# GenomePipe project data
+# GenomePipe project data (each projects/<Name>/ is a per-organism
+# workspace -- config/README/run.py plus real genome input and pipeline
+# output; the whole directory is machine-specific and untracked)
 projects/
 databases/
-
-# Project template workspace (Projects/<Name>/): keep the template
-# scaffolding itself tracked (README.md, run.py, config/, figures/,
-# tables/, manuscript/) but not the heavy, machine-specific genome
-# input and pipeline output each copy accumulates.
-Projects/*/input/
-Projects/*/output/
 
 # Local annotation tool installs/databases (large, machine-specific)
 tools/

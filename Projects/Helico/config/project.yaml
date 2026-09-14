@@ -1,7 +1,0 @@
-project:
-  name: Helico
-  organism: Helicobacter pylori
-data_mode: existing
-paths:
-  input: input
-  output: output
