@@ -1265,6 +1265,8 @@ def test_runner_runs_pfge_simulation_on_complete_genome(tmp_path: Path):
 
     assert result.pfge_genomes_digested == 1
     assert result.pfge_fragments_found == 1
+    assert result.pfge_pattern_groups_found == 1
+    assert result.pfge_gel_images_written == 1
 
     fragments_file = project / "output" / "pfge" / "pfge_fragments.tsv"
     lines = fragments_file.read_text(encoding="utf-8").splitlines()
@@ -1272,7 +1274,11 @@ def test_runner_runs_pfge_simulation_on_complete_genome(tmp_path: Path):
     assert lines[1].startswith("g1\tNotI\t1\t")
     assert lines[1].endswith(str(len(sequence)))
 
-    gel_file = project / "output" / "pfge" / "gel_NotI.svg"
+    pattern_groups_file = project / "output" / "pfge" / "pattern_groups_NotI.tsv"
+    assert pattern_groups_file.is_file()
+    assert "g1" in pattern_groups_file.read_text(encoding="utf-8")
+
+    gel_file = project / "output" / "pfge" / "gel_NotI_batch1.svg"
     assert gel_file.is_file()
     assert gel_file.read_text(encoding="utf-8").startswith("<svg")
 

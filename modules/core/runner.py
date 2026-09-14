@@ -227,7 +227,8 @@ from modules.pangenomics.gene_presence_absence import (
 )
 from modules.qc.assembly_classification import LEVEL_COMPLETE, classify_assembly
 from modules.pfge.enzyme_digest import digest_genome, write_fragment_results
-from modules.pfge.gel_diagram import render_gel_svg
+from modules.pfge.gel_diagram import render_gel_batches
+from modules.pfge.pattern_comparison import group_by_pattern, write_pattern_groups
 from modules.utils.profile_comparison import compare_groups, write_group_association
 from modules.comparative.multiple_testing import correct_p_values, write_corrected_p_values
 from modules.comparative.stratified_analysis import (
@@ -310,6 +311,8 @@ class PipelineRunResult:
     unique_genes_found: int = 0
     pfge_genomes_digested: int = 0
     pfge_fragments_found: int = 0
+    pfge_pattern_groups_found: int = 0
+    pfge_gel_images_written: int = 0
     comparative_associations_found: int = 0
     comparative_significant_after_correction: int = 0
     stratified_associations_found: int = 0
@@ -426,6 +429,18 @@ def run_existing_project(
     # ALWAYS caller-supplied -- never all 1,088 real Bio.Restriction
     # enzymes by default, never guessed. E.g. ("NotI", "XbaI").
     pfge_enzymes: tuple[str, ...] = (),
+    # Real molecular-epidemiology convention (Dice/band-matching-style
+    # tolerance, e.g. BioNumerics; see modules.pfge.pattern_comparison):
+    # genomes whose real fragment pattern matches within this relative
+    # tolerance are treated as the same pulsotype and collapsed to one
+    # representative lane before rendering, rather than drawing a
+    # separate lane per genome regardless of how many share a pattern.
+    pfge_pattern_tolerance_percent: float = 1.0,
+    # A real gel has a physical lane-count limit (commonly ~20-26
+    # wells) -- distinct pulsotypes beyond this are split across
+    # multiple gel images rather than drawn onto one unrealistically
+    # wide image.
+    pfge_lanes_per_gel: int = 20,
     # Unified multi-group comparison (Phase 16.1): group_name ->
     # {genome_id: present_in_group}. Tested against every real feature
     # matrix already built by earlier phases -- reuses the exact same
@@ -1919,13 +1934,15 @@ def run_existing_project(
 
     pfge_genomes_digested = 0
     pfge_fragments_found = 0
+    pfge_pattern_groups_found = 0
+    pfge_gel_images_written = 0
 
     if execute_pfge and not pfge_enzymes:
         logger.info("PFGE simulation skipped: no enzyme(s) specified (pfge_enzymes is empty).")
     elif execute_pfge:
         pfge_root = output_root / "pfge"
         all_results = []
-        lanes_by_enzyme: dict[str, dict[str, tuple[int, ...]]] = {enzyme: {} for enzyme in pfge_enzymes}
+        results_by_enzyme: dict[str, list] = {enzyme: [] for enzyme in pfge_enzymes}
 
         for index, result in enumerate(accepted, 1):
             genome_input = genome_by_id.get(result.genome_id)
@@ -1940,7 +1957,7 @@ def run_existing_project(
                 if digest is not None:
                     all_results.append(digest)
                     pfge_fragments_found += digest.fragment_count
-                    lanes_by_enzyme[enzyme_name][result.genome_id] = digest.fragment_lengths
+                    results_by_enzyme[enzyme_name].append(digest)
 
             pfge_genomes_digested += 1
             logger.info(
@@ -1950,13 +1967,36 @@ def run_existing_project(
 
         write_fragment_results(tuple(all_results), pfge_root / "pfge_fragments.tsv")
 
-        for enzyme_name, lanes in lanes_by_enzyme.items():
-            if lanes:
-                render_gel_svg(lanes, enzyme_name, pfge_root / f"gel_{enzyme_name}.svg")
+        # Real genomes sharing the same real fragment pattern (within a
+        # real molecular-epidemiology tolerance -- see
+        # modules.pfge.pattern_comparison) are collapsed to one
+        # representative lane before rendering, and the resulting
+        # representative set is split across multiple gel images at
+        # most pfge_lanes_per_gel lanes each -- mirroring a real gel's
+        # physical lane-count limit rather than drawing every genome
+        # onto one unrealistically wide image.
+        for enzyme_name, enzyme_results in results_by_enzyme.items():
+            if not enzyme_results:
+                continue
+
+            groups = group_by_pattern(tuple(enzyme_results), pfge_pattern_tolerance_percent)
+            pfge_pattern_groups_found += len(groups)
+            write_pattern_groups(groups, pfge_root / f"pattern_groups_{enzyme_name}.tsv")
+
+            representative_lanes = {
+                group.representative.genome_id: group.representative.fragment_lengths
+                for group in groups
+            }
+            written = render_gel_batches(
+                representative_lanes, enzyme_name, pfge_root, pfge_lanes_per_gel,
+            )
+            pfge_gel_images_written += len(written)
 
         logger.info(
-            "PFGE simulation: %d genome(s) digested with %d enzyme(s), %d total fragment(s)",
+            "PFGE simulation: %d genome(s) digested with %d enzyme(s), %d total fragment(s), "
+            "%d pattern group(s), %d gel image(s) written",
             pfge_genomes_digested, len(pfge_enzymes), pfge_fragments_found,
+            pfge_pattern_groups_found, pfge_gel_images_written,
         )
 
     # -------------------------------------------------
@@ -2158,6 +2198,8 @@ def run_existing_project(
         unique_genes_found=unique_genes_found,
         pfge_genomes_digested=pfge_genomes_digested,
         pfge_fragments_found=pfge_fragments_found,
+        pfge_pattern_groups_found=pfge_pattern_groups_found,
+        pfge_gel_images_written=pfge_gel_images_written,
         comparative_associations_found=comparative_associations_found,
         comparative_significant_after_correction=comparative_significant_after_correction,
         stratified_associations_found=stratified_associations_found,

@@ -17,6 +17,8 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+DEFAULT_LANES_PER_GEL = 20
+
 
 def render_gel_svg(
     lanes: dict[str, tuple[int, ...]],
@@ -70,3 +72,35 @@ def render_gel_svg(
     parts.append("</svg>")
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(parts) + "\n", encoding="utf-8")
+
+
+def render_gel_batches(
+    lanes: dict[str, tuple[int, ...]],
+    enzyme_name: str,
+    output_dir: Path,
+    lanes_per_gel: int = DEFAULT_LANES_PER_GEL,
+) -> tuple[Path, ...]:
+    """Split a real, potentially large lane set into multiple gel images
+    of at most `lanes_per_gel` lanes each -- a real gel has a physical
+    lane-count limit (commonly cited around 20-26 wells), so one image
+    per <= lanes_per_gel genomes mirrors how this many isolates would
+    actually be run in real PFGE practice, rather than cramming every
+    genome onto one unrealistically wide image."""
+    if lanes_per_gel <= 0:
+        raise ValueError("lanes_per_gel must be a positive integer")
+
+    items = list(lanes.items())
+    if not items:
+        return ()
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    total_batches = (len(items) + lanes_per_gel - 1) // lanes_per_gel
+
+    for batch_index in range(total_batches):
+        batch_items = items[batch_index * lanes_per_gel: (batch_index + 1) * lanes_per_gel]
+        batch_path = output_dir / f"gel_{enzyme_name}_batch{batch_index + 1}.svg"
+        render_gel_svg(dict(batch_items), enzyme_name, batch_path)
+        written.append(batch_path)
+
+    return tuple(written)
