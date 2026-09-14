@@ -9,7 +9,10 @@ attribute (93% of the full collection has both) so the epidemiology and
 comparative-association phases have real, non-invented data to work with,
 not placeholders.
 
-All output goes to: projects/helicobacter_pylori_case_study/output/
+All output goes to: projects/helicobacter_pylori/manuscript/case_study/output/
+-- nested under the single consolidated helicobacter_pylori project
+folder (not a separate top-level projects/helicobacter_pylori_case_study/
+folder) so there is exactly one project root for this organism.
 
 Usage:
     .venv/bin/python3 manuscripts/case_study/run_case_study.py
@@ -25,7 +28,7 @@ terminal, e.g.:
         > manuscripts/case_study/case_study_run.log 2>&1 &
 
 Then watch progress with:
-    tail -f projects/helicobacter_pylori_case_study/output/logs/pipeline.log
+    tail -f projects/helicobacter_pylori/manuscript/case_study/output/logs/pipeline.log
 
 The script is idempotent: re-running it will not re-select/re-copy
 genomes if 50 are already present, and run_existing_project itself is
@@ -50,12 +53,12 @@ SOURCE_GENOMES_DIR = (
 )
 METADATA_CSV = ROOT / "projects" / "helicobacter_pylori" / "input" / "metadata" / "metadata_all.csv"
 
-PROJECT_ROOT = ROOT / "projects" / "helicobacter_pylori_case_study"
-CONFIG_PATH = PROJECT_ROOT / "config" / "project.yaml"
-GENOMES_DIR = PROJECT_ROOT / "input" / "genomes"
-MANIFEST_PATH = PROJECT_ROOT / "selection_manifest.tsv"
-EPI_METADATA_PATH = PROJECT_ROOT / "epi_metadata.json"
-COMPARISON_GROUPS_PATH = PROJECT_ROOT / "comparison_groups.json"
+CASE_STUDY_ROOT = ROOT / "projects" / "helicobacter_pylori" / "manuscript" / "case_study"
+CONFIG_PATH = CASE_STUDY_ROOT / "config" / "project.yaml"
+GENOMES_DIR = CASE_STUDY_ROOT / "input" / "genomes"
+MANIFEST_PATH = CASE_STUDY_ROOT / "selection_manifest.tsv"
+EPI_METADATA_PATH = CASE_STUDY_ROOT / "epi_metadata.json"
+COMPARISON_GROUPS_PATH = CASE_STUDY_ROOT / "comparison_groups.json"
 
 N_GENOMES = 50
 SEED = 42
@@ -183,7 +186,7 @@ def _ensure_config() -> None:
         return
     CONFIG_PATH.write_text(
         "project:\n"
-        "  name: helicobacter_pylori_case_study\n"
+        "  name: helicobacter_pylori_manuscript_case_study\n"
         "  organism: Helicobacter pylori\n"
         "data_mode: existing\n"
         "paths:\n"
