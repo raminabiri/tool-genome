@@ -1,0 +1,14 @@
+# Genomepipe web dashboard theme -- a professional dark scientific-software
+# look (Galaxy/Seqera-style) instead of Streamlit's generic default, with an
+# emerald accent commonly associated with genomics/biotech branding.
+
+[theme]
+base = "dark"
+primaryColor = "#10B981"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#1A1F29"
+textColor = "#FAFAFA"
+font = "sans serif"
+
+[server]
+headless = true

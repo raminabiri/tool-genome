@@ -1,14 +1,17 @@
 """Genomepipe local web dashboard (Stage 1 of 3 -- see webapp/README.md).
 
-A single-user, local-only Streamlit app: a password gate, a live view of
-whichever project's run_full_pipeline_phased.py is currently running
-(parses its real log file for progress, no separate tracking needed),
-and a browser for the real TSV outputs each phase has already written.
+A single-user, local-only Streamlit app: a persistent sidebar showing all
+7 phases' real status (done / running / pending, from real output files
+on disk plus the live log), a tab to pick and launch any phase, a data/
+reference-genome settings panel, and a browser for the real TSV outputs
+each phase has already written.
 
-This does NOT start or control pipeline runs itself -- it only reads
-real state already on disk (the log file, output/*.tsv), so it cannot
-interfere with a run already in progress. Run it in a second terminal,
-independent of run_full_pipeline_phased.py:
+Launching a phase spawns run_full_pipeline_phased.py --phase N as a
+detached subprocess -- guarded by find_running_pipeline_pid(), which
+scans the live process table directly (not a lock file) so it also
+detects a run started the plain terminal way, before this UI ever
+touched it. Run it in a second terminal, independent of any pipeline
+run already going:
 
     .venv/bin/streamlit run webapp/app.py
 
@@ -52,6 +55,72 @@ REQUIRE_LOGIN = False
 # PFGE) -- "<timestamp> | INFO | <Stage name> <done>/<total>: ...". One
 # generic pattern covers all of them; no per-stage special-casing.
 PROGRESS_LINE = re.compile(r"^\S+ [\d:,]+ \| INFO \| (.+?) (\d+)/(\d+):")
+
+# Which of the 7 phases each real per-genome log stage belongs to --
+# phases 4/5/7 (phylogeny, pangenomics, integration) are single-shot,
+# not per-genome loops, so they never appear here (handled separately).
+STAGE_TO_PHASE = {
+    "Annotation": 1,
+    "AMR": 2,
+    "Virulence": 2,
+    "Toxin-Antitoxin": 2,
+    "Defense systems": 2,
+    "Mobile elements": 2,
+    "Typing": 2,
+    "Variant calling": 3,
+    "PFGE": 6,
+}
+
+# One real output file per phase whose existence means that phase's
+# run_existing_project call actually completed -- checked directly on
+# disk, not inferred from log text (which phase's own subprocess may not
+# have flushed yet, or may be silent for single-shot phases).
+PHASE_OUTPUT_MARKERS = {
+    1: "annotation/annotation_summary.tsv",
+    2: "amr/amr_report.tsv",
+    3: "variants/variant_summary.tsv",
+    4: "phylogeny/lineage_assignments.tsv",
+    5: "pangenomics/pangenome_stats.tsv",
+    6: "pfge/pfge_fragments.tsv",
+    7: "integration/integrated_genome_data.tsv",
+}
+
+
+def phase_statuses(project_root: Path) -> dict[int, str]:
+    """One of "done" / "running" / "pending" per phase (1-7), determined
+    from real state on disk -- an output marker file's existence for
+    "done", and (only when a genomepipe process is actually alive) the
+    log's own current-stage line for "running". Never guesses "running"
+    for a phase from timing alone."""
+    output_root = project_root / "output"
+    log_path = output_root / "logs" / "pipeline.log"
+
+    current_phase = None
+    if find_running_pipeline_pid() is not None and log_path.is_file():
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        progress = _latest_progress(lines)
+        if progress:
+            current_phase = STAGE_TO_PHASE.get(progress[0])
+
+    statuses: dict[int, str] = {}
+    for phase_number, marker in PHASE_OUTPUT_MARKERS.items():
+        if (output_root / marker).is_file():
+            statuses[phase_number] = "done"
+        elif phase_number == current_phase:
+            statuses[phase_number] = "running"
+        else:
+            statuses[phase_number] = "pending"
+    return statuses
+
+
+PHASE_STATUS_ICON = {"done": "✅", "running": "🟡", "pending": "⬜"}
+
+
+def _render_phase_stepper(project_root: Path) -> None:
+    statuses = phase_statuses(project_root)
+    for phase_number, label in PHASE_LABELS.items():
+        icon = PHASE_STATUS_ICON[statuses[phase_number]]
+        st.sidebar.markdown(f"{icon} {label}")
 
 
 def _get_or_create_password() -> str:
@@ -155,13 +224,18 @@ def _render_run_tab(project_name: str, project_root: Path) -> None:
         return
 
     saved_reference = _load_saved_reference(project_root)
+    statuses = phase_statuses(project_root)
     st.success("هیچ اجرای دیگه‌ای در حال حاضر فعال نیست -- می‌تونید هر فازی رو شروع کنید.")
 
     for phase_number, label in PHASE_LABELS.items():
         needs_reference = phase_number == 3
-        disabled = needs_reference and not saved_reference
-        button_label = f"▶️ {label}"
-        if disabled:
+        already_done = statuses[phase_number] == "done"
+        disabled = (needs_reference and not saved_reference) or already_done
+        icon = PHASE_STATUS_ICON[statuses[phase_number]]
+        button_label = f"{icon} ▶️ {label}"
+        if already_done:
+            button_label += "  (قبلاً تمام شده)"
+        elif needs_reference and not saved_reference:
             button_label += "  (اول باید reference رو توی تب «داده» ذخیره کنید)"
         if st.button(button_label, key=f"run_phase_{phase_number}", disabled=disabled):
             command = [
@@ -230,6 +304,12 @@ def main() -> None:
 
     if REQUIRE_LOGIN and st.sidebar.button("خروج"):
         st.session_state["authenticated"] = False
+        st.rerun()
+
+    st.sidebar.divider()
+    st.sidebar.subheader("وضعیت فازها")
+    _render_phase_stepper(project_root)
+    if st.sidebar.button("🔄 تازه‌سازی وضعیت"):
         st.rerun()
 
     full_ids, complete_ids = compute_or_load_genome_selection(project_root)
