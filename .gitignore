@@ -13,6 +13,9 @@ databases/
 # Local annotation tool installs/databases (large, machine-specific)
 tools/
 
+# Reference literature (large PDFs, personal reading copies, not project source)
+papers/
+
 # Downloaded archives
 *.zip
 *.tar
