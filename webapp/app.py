@@ -215,9 +215,20 @@ def _run_phase(project_name: str, phase_number: int, reference_genome_id: str | 
     )
 
 
-def _go(view: str) -> None:
-    st.session_state["view"] = view
-    st.rerun()
+def _icon_link(icon: str, label: str, view: str) -> None:
+    """A real <a href="?view=..."> styled to look like the old icon
+    button -- unlike st.button() (a JS-triggered <button>, not a real
+    link), this gives the browser's own right-click menu (Open link in
+    new tab/window, copy link, etc.), and the URL is directly
+    bookmarkable/shareable. Navigation is read back in main() via
+    st.query_params."""
+    st.markdown(
+        f"""<a href="?view={view}" target="_self" class="gp-icon-link">
+                <div class="gp-icon-glyph">{icon}</div>
+                <div class="gp-icon-label">{label}</div>
+            </a>""",
+        unsafe_allow_html=True,
+    )
 
 
 def _top_bar() -> None:
@@ -226,9 +237,7 @@ def _top_bar() -> None:
     everywhere, not just on the home page."""
     col_home, col_title = st.columns([1, 9])
     with col_home:
-        st.write("")
-        if st.button("🏠", key="nav_home_button", help="Home"):
-            _go("home")
+        _icon_link("🏠", "Home", "home")
     with col_title:
         st.markdown(
             "<h1 style='font-size:3.2rem; margin-bottom:0;'>🧬 GENOMEPIPE</h1>",
@@ -266,18 +275,6 @@ def _render_results(output_root: Path, dirs: tuple[str, ...]) -> None:
     )
 
 
-def _icon_button(icon: str, label: str, key: str) -> bool:
-    """A big icon (custom CSS font-size, ~3x a normal button's text)
-    stacked above a normal-sized clickable label -- st.button() alone
-    renders its whole label at one uniform size, so the icon and the
-    label are two separate elements sharing one narrow column."""
-    st.markdown(
-        f"<div style='text-align:center; font-size:3.4rem; line-height:1.2;'>{icon}</div>",
-        unsafe_allow_html=True,
-    )
-    return st.button(label, key=key, use_container_width=True)
-
-
 def render_home() -> None:
     _top_bar()
     st.caption(APP_DESCRIPTION)
@@ -286,20 +283,16 @@ def render_home() -> None:
     cols = st.columns(7)
     for index, (phase_number, label) in enumerate(PHASE_SHORT_LABELS.items()):
         with cols[index]:
-            if _icon_button(PHASE_ICONS[phase_number], label, key=f"nav_phase_{phase_number}"):
-                _go(f"phase_{phase_number}")
+            _icon_link(PHASE_ICONS[phase_number], label, f"phase_{phase_number}")
 
     st.divider()
     util_cols = st.columns(7)
     with util_cols[0]:
-        if _icon_button("⏳", "Working", key="nav_working"):
-            _go("working")
+        _icon_link("⏳", "Working", "working")
     with util_cols[1]:
-        if _icon_button("⚙️", "Settings", key="nav_settings"):
-            _go("settings")
+        _icon_link("⚙️", "Settings", "settings")
     with util_cols[2]:
-        if _icon_button("📖", "Help", key="nav_help"):
-            _go("help")
+        _icon_link("📖", "Help", "help")
 
 
 def render_phase_page(phase_number: int, project_name: str, project_root: Path) -> None:
@@ -410,16 +403,41 @@ def render_help() -> None:
         st.warning("README.md not found.")
 
 
-def _inject_background_css() -> None:
+def _inject_page_css() -> None:
     # config.toml sets a flat backgroundColor (Streamlit's theme system
     # has no gradient option) -- this layers a multi-shade blue gradient
-    # on top of it, requested explicitly, without touching text/widget
-    # colors that the theme already controls.
+    # on top of it. Also styles .gp-icon-link (see _icon_link) so a real
+    # <a href> looks like the old icon button, big glyph over a smaller
+    # label -- real links, not JS-only buttons, so the browser's own
+    # right-click menu (open in new tab/window, copy link, ...) works.
     st.markdown(
         """
         <style>
         .stApp {
             background: linear-gradient(160deg, #060B18 0%, #0B1B33 35%, #123258 70%, #163C66 100%);
+        }
+        .gp-icon-link {
+            display: block;
+            text-decoration: none;
+            text-align: center;
+            border: 1px solid rgba(59, 130, 246, 0.4);
+            border-radius: 10px;
+            padding: 14px 6px;
+            background: rgba(255, 255, 255, 0.03);
+            transition: background 0.15s ease;
+        }
+        .gp-icon-link:hover {
+            background: rgba(59, 130, 246, 0.18);
+            border-color: #3B82F6;
+        }
+        .gp-icon-glyph {
+            font-size: 3.4rem;
+            line-height: 1.2;
+        }
+        .gp-icon-label {
+            font-size: 0.95rem;
+            color: #FAFAFA;
+            margin-top: 6px;
         }
         </style>
         """,
@@ -427,9 +445,21 @@ def _inject_background_css() -> None:
     )
 
 
+def _resolve_view() -> str:
+    """The URL's own ?view=... query param is the source of truth on
+    each page load (so a link opened in a new tab/window shows the
+    right page immediately, not the home page) -- falls back to
+    session_state for in-session navigation, then "home"."""
+    query_view = st.query_params.get("view")
+    if query_view:
+        st.session_state["view"] = query_view
+        return query_view
+    return st.session_state.get("view", "home")
+
+
 def main() -> None:
     st.set_page_config(page_title="Genomepipe", page_icon="🧬", layout="wide")
-    _inject_background_css()
+    _inject_page_css()
 
     if REQUIRE_LOGIN and not _login_gate():
         st.stop()
@@ -447,7 +477,7 @@ def main() -> None:
 
     full_ids, complete_ids = compute_or_load_genome_selection(project_root)
 
-    view = st.session_state.get("view", "home")
+    view = _resolve_view()
     if view == "home":
         render_home()
     elif view.startswith("phase_"):
