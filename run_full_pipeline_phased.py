@@ -1,7 +1,6 @@
 """Phase-by-phase full pipeline run over a real, already-populated
-project under projects/<name>/ (this file lives under the
-helicobacter_pylori project, but works for any project with real genome
-data -- it asks which one to use rather than assuming).
+project under projects/<name>/ -- names no project itself; it asks which
+one to use.
 
 Unlike run.py (one blocking call), this runs one phase per
 run_existing_project call, prints that phase's real result, and asks
@@ -14,7 +13,7 @@ sessions over hours-to-days -- an interactive y/N prompt will not
 survive a plain `nohup ... &` disconnect):
 
     tmux new -s genomepipe
-    .venv/bin/python3 projects/helicobacter_pylori/run_full_pipeline_phased.py
+    .venv/bin/python3 run_full_pipeline_phased.py
 
 Watch progress in another pane while a phase is running:
 
@@ -80,7 +79,7 @@ import csv
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from modules.core.runner import run_existing_project  # noqa: E402
