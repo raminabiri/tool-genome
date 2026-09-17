@@ -248,6 +248,12 @@ def phase_1_annotation(config: Path, full_ids: tuple[str, ...]) -> None:
         genome_ids=full_ids,
         cpus=CPUS,
         execute_annotation=True,
+        # This phase alone can genuinely take weeks over a large
+        # collection -- if the run is interrupted (machine restart,
+        # closed terminal) and this script is simply re-run, only
+        # genomes that don't already have valid real output get
+        # (re-)annotated; already-done ones are skipped, not redone.
+        skip_existing_annotation=True,
         annotation_tool="bakta",
         annotation_conda_env=GENOMEPIPE_TOOLS_ENV,
         annotation_database=BAKTA_DB_PATH,

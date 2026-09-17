@@ -337,6 +337,18 @@ def run_existing_project(
     annotation_conda_env: str | None = None,
     annotation_database: Path | None = None,
     execute_annotation: bool = False,
+    # A real annotation run over a large collection can genuinely span
+    # days and be interrupted (machine restart, terminal closed). Without
+    # this, re-running execute_annotation=True over the same genome_ids
+    # would re-invoke Bakta/Prokka on genomes already successfully
+    # annotated -- which errors (they refuse to overwrite an --outdir
+    # they already own) -- redoing nothing useful and blocking the
+    # genomes that still need to run. When True, each genome's real
+    # existing output is checked first (the same execution-free
+    # validation reuse_existing_annotation uses); already-valid genomes
+    # are skipped (not re-run, original manifest left untouched), and
+    # only the remaining genomes are actually annotated.
+    skip_existing_annotation: bool = False,
     # For a phase-by-phase, multi-call run over the same project (annotate
     # in one call, pause, then screen AMR/virulence/etc. in later calls
     # without re-annotating): set this True on those later calls instead
@@ -867,15 +879,33 @@ def run_existing_project(
         total_annotation = len(annotation_plans)
 
         for index, plan in enumerate(annotation_plans, 1):
-            logger.info(
-                "Annotation %d/%d: %s (%s) starting...",
-                index, total_annotation, plan.genome_id, annotation_tool,
-            )
-            run_result = execute_plan(plan)
+            skip_validation = None
+            if skip_existing_annotation:
+                skip_validation = validate_annotation_output(
+                    plan.genome_id, plan.output_dir, plan.tool.core_outputs
+                )
+
+            if skip_validation is not None and skip_validation.valid:
+                logger.info(
+                    "Annotation %d/%d: %s already has valid output on disk -- "
+                    "skipping (resume).",
+                    index, total_annotation, plan.genome_id,
+                )
+                run_result = AnnotationRunResult(
+                    genome_id=plan.genome_id, executed=False, returncode=0,
+                    stderr="", validation=skip_validation,
+                )
+            else:
+                logger.info(
+                    "Annotation %d/%d: %s (%s) starting...",
+                    index, total_annotation, plan.genome_id, annotation_tool,
+                )
+                run_result = execute_plan(plan)
+
             summary_row = build_summary_row(plan, run_result)
             summary_rows.append(summary_row)
 
-            if run_result.executed and run_result.returncode == 0 and (
+            if (run_result.executed or run_result.returncode == 0) and (
                 run_result.validation is not None and run_result.validation.valid
             ):
                 annotation_success += 1
@@ -896,35 +926,40 @@ def run_existing_project(
             else:
                 annotation_qc_fail += 1
 
-            manifest = create_annotation_manifest(
-                genome_id=plan.genome_id,
-                input_file=plan.fasta,
-                tool=plan.tool.name,
-                tool_version="",
-                parameters={
-                    "command": list(plan.command),
-                    "executed": run_result.executed,
-                    "returncode": run_result.returncode,
-                    "validation_valid": (
-                        run_result.validation.valid
-                        if run_result.validation is not None
-                        else None
-                    ),
-                    "missing_files": (
-                        list(run_result.validation.missing_files)
-                        if run_result.validation is not None
-                        else []
-                    ),
-                    "stderr_tail": run_result.stderr,
-                    "annotation_qc_passed": qc_result.passed,
-                    "annotation_qc_reasons": list(qc_result.reasons),
-                },
-            )
+            # Skipped genomes keep their original, authentic manifest from
+            # whichever earlier call actually ran the tool -- writing a new
+            # one here (executed=False) would overwrite real history with
+            # a less informative record.
+            if run_result.executed:
+                manifest = create_annotation_manifest(
+                    genome_id=plan.genome_id,
+                    input_file=plan.fasta,
+                    tool=plan.tool.name,
+                    tool_version="",
+                    parameters={
+                        "command": list(plan.command),
+                        "executed": run_result.executed,
+                        "returncode": run_result.returncode,
+                        "validation_valid": (
+                            run_result.validation.valid
+                            if run_result.validation is not None
+                            else None
+                        ),
+                        "missing_files": (
+                            list(run_result.validation.missing_files)
+                            if run_result.validation is not None
+                            else []
+                        ),
+                        "stderr_tail": run_result.stderr,
+                        "annotation_qc_passed": qc_result.passed,
+                        "annotation_qc_reasons": list(qc_result.reasons),
+                    },
+                )
 
-            save_annotation_manifest(
-                manifest,
-                plan.output_dir / "manifest.json",
-            )
+                save_annotation_manifest(
+                    manifest,
+                    plan.output_dir / "manifest.json",
+                )
 
     elif reuse_existing_annotation:
         qc_criteria = annotation_qc_criteria or AnnotationQCCriteria()

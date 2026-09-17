@@ -241,6 +241,49 @@ def _fake_execute_plan_writes_full_bakta_output(plan, timeout=None):
     )
 
 
+def test_runner_skip_existing_annotation_resumes_an_interrupted_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A real, multi-day annotation run over a large collection can be
+    interrupted (machine restart) partway through. Re-running with
+    skip_existing_annotation=True over the SAME genome_ids must not
+    re-invoke the tool on genomes that already have valid real output
+    (Bakta/Prokka would error trying to overwrite their own --outdir) --
+    only the genomes still missing valid output should actually run."""
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    # g1 already has real, valid annotation output on disk (simulating a
+    # prior call that completed before the interruption).
+    g1_output_dir = project / "output" / "annotation" / "g1"
+    g1_output_dir.mkdir(parents=True)
+    (g1_output_dir / "genome.gff3").write_text(
+        "##gff-version 3\ncontig1\tbakta\tCDS\t1\t99\t.\t+\t0\tID=g1\n##FASTA\n>contig1\nACGT\n",
+        encoding="utf-8",
+    )
+    (g1_output_dir / "genome.gbff").write_text("LOCUS placeholder\n//\n", encoding="utf-8")
+    (g1_output_dir / "genome.faa").write_text(">g1\nMKT\n", encoding="utf-8")
+    (g1_output_dir / "genome.fna").write_text(">contig1\nACGT\n", encoding="utf-8")
+
+    def fake_execute_plan(plan, timeout=None):
+        if plan.genome_id == "g1":
+            raise AssertionError("g1 already has valid output -- must not be re-run")
+        return _fake_execute_plan_writes_full_bakta_output(plan, timeout)
+
+    monkeypatch.setattr(runner_module, "execute_plan", fake_execute_plan)
+
+    result = run_existing_project(
+        config, annotation_tool="bakta", execute_annotation=True, skip_existing_annotation=True,
+    )
+
+    assert result.annotation_success == 2
+    assert result.annotation_failed == 0
+    # g1's manifest must be untouched (it never had one written by this
+    # skipped call) -- only g2 (actually run) gets a real manifest.
+    assert not (g1_output_dir / "manifest.json").exists()
+    assert (project / "output" / "annotation" / "g2" / "manifest.json").exists()
+
+
 def test_runner_reuses_existing_annotation_across_separate_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
