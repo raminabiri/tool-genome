@@ -40,6 +40,12 @@ from run_full_pipeline_phased import (  # noqa: E402
 PASSWORD_FILE = Path(__file__).resolve().parent / "password.txt"
 PIPELINE_SCRIPT = ROOT / "run_full_pipeline_phased.py"
 
+# Off by default per explicit request (single-user, local-only tool --
+# the password prompt was pure friction with no one else to keep out).
+# Set to True to bring the login page back; _login_gate() itself is
+# untouched below, so re-enabling is exactly this one flag.
+REQUIRE_LOGIN = False
+
 # A real log line this pipeline's own runner.py writes for every
 # per-genome loop, across every stage (Annotation, AMR, Virulence,
 # Toxin-Antitoxin, Defense, Mobile elements, Typing, Variant calling,
@@ -208,7 +214,7 @@ def _render_results_tab(project_root: Path) -> None:
 def main() -> None:
     st.set_page_config(page_title="Genomepipe", page_icon="🧬", layout="wide")
 
-    if not _login_gate():
+    if REQUIRE_LOGIN and not _login_gate():
         st.stop()
 
     candidates = [c for c in _discover_project_candidates() if c[2] > 0]
@@ -222,7 +228,7 @@ def main() -> None:
     genome_count = next(c[2] for c in candidates if c[0] == project_name)
     st.sidebar.caption(f"{genome_count} فایل ژنوم واقعی")
 
-    if st.sidebar.button("خروج"):
+    if REQUIRE_LOGIN and st.sidebar.button("خروج"):
         st.session_state["authenticated"] = False
         st.rerun()
 
