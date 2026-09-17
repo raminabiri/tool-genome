@@ -87,6 +87,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+from modules.core.config import ConfigError, build_context  # noqa: E402
 from modules.core.runner import run_existing_project  # noqa: E402
 from modules.qc.assembly_classification import (  # noqa: E402
     LEVEL_COMPLETE,
@@ -114,7 +115,11 @@ CPUS = 12
 def _discover_project_candidates() -> list[tuple[str, Path, int]]:
     """Real projects under projects/<name>/ that have a real
     config/project.yaml and at least one real genome file --
-    (project_name, project_root, real_genome_file_count)."""
+    (project_name, project_root, real_genome_file_count). Counts genomes
+    at the project's own real configured input path (build_context,
+    the same resolution run_existing_project itself uses -- an absolute
+    path outside the project folder is honored, not just the
+    conventional input/genomes/ layout), not a hardcoded location."""
     candidates: list[tuple[str, Path, int]] = []
     if not PROJECTS_ROOT.is_dir():
         return candidates
@@ -122,7 +127,11 @@ def _discover_project_candidates() -> list[tuple[str, Path, int]]:
         config_path = project_dir / "config" / "project.yaml"
         if not config_path.is_file():
             continue
-        genome_count = len(GenomeInputManager(project_dir / "input" / "genomes").discover())
+        try:
+            input_root = build_context(config_path).input_root
+        except ConfigError:
+            input_root = project_dir / "input" / "genomes"
+        genome_count = len(GenomeInputManager(input_root).discover())
         candidates.append((project_dir.name, project_dir, genome_count))
     return candidates
 

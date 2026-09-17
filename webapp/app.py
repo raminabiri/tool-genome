@@ -34,14 +34,34 @@ sys.path.insert(0, str(ROOT))
 
 from run_full_pipeline_phased import (  # noqa: E402
     PHASE_LABELS,
+    PROJECTS_ROOT,
     _discover_project_candidates,
     _suggest_reference_candidates,
     compute_or_load_genome_selection,
     find_running_pipeline_pid,
 )
+from modules.core.cli import EXECUTABLE_DOWNLOAD_SOURCES, slugify_project_name  # noqa: E402
+from modules.qc.input_manager import GenomeInputManager  # noqa: E402
+from get_genomes import find_running_download_pid  # noqa: E402
 
 PASSWORD_FILE = Path(__file__).resolve().parent / "password.txt"
 PIPELINE_SCRIPT = ROOT / "run_full_pipeline_phased.py"
+GET_GENOMES_SCRIPT = ROOT / "get_genomes.py"
+
+# Icons for the real, working download sources (EXECUTABLE_DOWNLOAD_SOURCES
+# in modules.core.cli -- DDBJ/IMG exist as adapters but aren't wired to
+# real automatic execution, so they're deliberately not offered here).
+DOWNLOAD_SOURCE_ICONS = {
+    "ncbi": ("📚", "NCBI"),
+    "ena": ("🇪🇺", "ENA"),
+    "gtdb": ("🌍", "GTDB"),
+    "bvbrc": ("🦠", "BV-BRC"),
+    "sra": ("🧫", "SRA (reads)"),
+    "uniprot": ("🔬", "UniProt (proteins)"),
+}
+assert set(DOWNLOAD_SOURCE_ICONS) == EXECUTABLE_DOWNLOAD_SOURCES, (
+    "DOWNLOAD_SOURCE_ICONS has drifted out of sync with modules.core.cli's real working sources"
+)
 
 # Off by default per explicit request (single-user, local-only tool --
 # the password prompt was pure friction with no one else to keep out).
@@ -317,6 +337,93 @@ def _render_results(output_root: Path, dirs: tuple[str, ...]) -> None:
     )
 
 
+def render_get_genomes(project_name: str) -> None:
+    """Get real genome data for a project -- a local folder already on
+    this server, or a real download from a public database. Wraps
+    get_genomes.py, launched as a detached subprocess exactly like a
+    pipeline stage, with its own real safety guard: refuses to touch a
+    project's config while any pipeline run is active against it."""
+    _top_bar()
+    st.header("📥 Get Genomes")
+
+    pipeline_pid = find_running_pipeline_pid()
+    download_pid = find_running_download_pid()
+    if pipeline_pid is not None:
+        st.warning(
+            f"A pipeline run is currently in progress (PID {pipeline_pid}). "
+            f"Genome acquisition is blocked until it finishes -- changing input "
+            f"data while a run might be reading it is a real risk."
+        )
+        return
+    if download_pid is not None:
+        st.info(f"A download is already in progress (PID {download_pid}). Check back shortly.")
+        return
+
+    mode = st.radio("Source", ["💻 Local folder (already on this server)", "🌐 Download from a public database"])
+
+    new_project_name = st.text_input("Project name", value=project_name)
+    organism = st.text_input("Organism", placeholder='e.g. "Helicobacter pylori"')
+
+    if mode.startswith("💻"):
+        path_text = st.text_input("Folder path on this server")
+        if st.button("🔍 Scan"):
+            if path_text and Path(path_text).is_dir():
+                count = len(GenomeInputManager(Path(path_text)).discover())
+                st.success(f"Found {count} real genome file(s) at that path.")
+            else:
+                st.error("Not a real directory on this server.")
+
+        force = st.checkbox("Allow repointing an existing project's input (overwrites its current data path)")
+
+        if st.button("▶ Use this folder", disabled=not (organism and path_text)):
+            command = [
+                sys.executable, str(GET_GENOMES_SCRIPT),
+                "--project", new_project_name, "--organism", organism,
+                "local", "--path", path_text,
+            ]
+            if force:
+                command.append("--force")
+            log_path = PROJECTS_ROOT / slugify_project_name(new_project_name) / "output" / "logs" / "download.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("ab") as log_file:
+                subprocess.Popen(
+                    command, cwd=str(ROOT), stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
+                )
+            st.success("Started -- reload this page shortly to see the result.")
+
+    else:
+        st.caption("Only real, working download sources are offered (DDBJ/IMG are not wired to automatic execution).")
+        selected_sources: list[str] = []
+        cols = st.columns(len(DOWNLOAD_SOURCE_ICONS))
+        for col, (key, (icon, label)) in zip(cols, DOWNLOAD_SOURCE_ICONS.items()):
+            with col:
+                if st.checkbox(f"{icon} {label}", key=f"db_{key}"):
+                    selected_sources.append(key)
+
+        max_genomes = st.number_input("Maximum genomes to fetch", min_value=1, value=50, step=1)
+
+        if st.button("⬇ Download", disabled=not (organism and selected_sources)):
+            command = [
+                sys.executable, str(GET_GENOMES_SCRIPT),
+                "--project", new_project_name, "--organism", organism,
+                "web", "--databases", ",".join(selected_sources), "--count", str(int(max_genomes)),
+            ]
+            log_path = PROJECTS_ROOT / slugify_project_name(new_project_name) / "output" / "logs" / "download.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("ab") as log_file:
+                subprocess.Popen(
+                    command, cwd=str(ROOT), stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
+                )
+            st.success("Download started -- this can take a while; reload this page to check the log below.")
+
+    log_path = PROJECTS_ROOT / slugify_project_name(new_project_name) / "output" / "logs" / "download.log" if new_project_name else None
+    if log_path and log_path.is_file():
+        st.divider()
+        st.subheader("Download log (last 30 lines)")
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        st.code("\n".join(lines[-30:]) or "(empty)", language=None)
+
+
 _ICONS_PER_ROW = 7
 
 
@@ -336,7 +443,7 @@ def render_home() -> None:
     st.caption(APP_DESCRIPTION)
     st.write("")
 
-    phase_items = [
+    phase_items = [("📥", "Get Genomes", "get_genomes")] + [
         (PHASE_ICONS[phase_number], label, f"phase_{phase_number}")
         for phase_number, label in PHASE_SHORT_LABELS.items()
     ]
@@ -519,8 +626,21 @@ def main() -> None:
         st.stop()
 
     candidates = [c for c in _discover_project_candidates() if c[2] > 0]
+    view = _resolve_view()
+
+    # Get Genomes creates/points a project at real data itself -- it does
+    # not need an existing project selected first, so it must stay
+    # reachable even before any project has real genomes yet.
+    if view == "get_genomes":
+        default_name = candidates[0][0] if candidates else ""
+        render_get_genomes(default_name)
+        return
+
     if not candidates:
-        st.error(f"No real project found under {ROOT / 'projects'}.")
+        st.info("No project with real genomes yet.")
+        _top_bar()
+        st.write("Use Get Genomes to add one.")
+        _icon_link("📥", "Get Genomes", "get_genomes")
         st.stop()
 
     if len(candidates) == 1:
@@ -531,7 +651,6 @@ def main() -> None:
 
     full_ids, complete_ids = compute_or_load_genome_selection(project_root)
 
-    view = _resolve_view()
     if view == "home":
         render_home()
     elif view.startswith("phase_"):
