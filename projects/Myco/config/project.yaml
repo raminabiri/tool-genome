@@ -1,0 +1,7 @@
+project:
+  name: Myco
+  organism: Mycobacterium tuberculosis
+data_mode: existing
+paths:
+  input: input
+  output: output

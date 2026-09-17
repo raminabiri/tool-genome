@@ -5,9 +5,23 @@ __pycache__/
 *.so
 
 # GenomePipe project data (each projects/<Name>/ is a per-organism
-# workspace -- config/README/run.py plus real genome input and pipeline
-# output; the whole directory is machine-specific and untracked)
-projects/
+# workspace). Real genome input/output/manuscript content stays
+# untracked (large, machine-specific) -- but the project's own scaffold
+# (config, README, the run scripts that drive it, and small plain-text
+# genome-selection manifests a run script computed) is real, hand-
+# written/reviewed source, not machine-specific data, so it IS tracked.
+# Order matters here: a directory must be un-ignored before git will
+# look inside it for further un-ignore rules on files within it.
+projects/*
+!projects/*/
+projects/*/*
+!projects/*/README.md
+!projects/*/run.py
+!projects/*/run_*.py
+!projects/*/*.txt
+!projects/*/config/
+projects/*/config/*
+!projects/*/config/project.yaml
 databases/
 
 # Local annotation tool installs/databases (large, machine-specific)
