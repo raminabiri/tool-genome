@@ -220,9 +220,20 @@ def _go(view: str) -> None:
     st.rerun()
 
 
-def _back_button() -> None:
-    if st.button("← Back"):
-        _go("home")
+def _top_bar() -> None:
+    """Rendered at the top of every page: a Home icon (returns to the
+    icon grid from anywhere) and the app name at the same size
+    everywhere, not just on the home page."""
+    col_home, col_title = st.columns([1, 9])
+    with col_home:
+        st.write("")
+        if st.button("🏠", key="nav_home_button", help="Home"):
+            _go("home")
+    with col_title:
+        st.markdown(
+            "<h1 style='font-size:3.2rem; margin-bottom:0;'>🧬 GENOMEPIPE</h1>",
+            unsafe_allow_html=True,
+        )
 
 
 def _render_results(output_root: Path, dirs: tuple[str, ...]) -> None:
@@ -268,10 +279,7 @@ def _icon_button(icon: str, label: str, key: str) -> bool:
 
 
 def render_home() -> None:
-    st.markdown(
-        "<h1 style='font-size:3.2rem; margin-bottom:0;'>🧬 GENOMEPIPE</h1>",
-        unsafe_allow_html=True,
-    )
+    _top_bar()
     st.caption(APP_DESCRIPTION)
     st.write("")
 
@@ -295,9 +303,12 @@ def render_home() -> None:
 
 
 def render_phase_page(phase_number: int, project_name: str, project_root: Path) -> None:
-    _back_button()
-    icon = PHASE_ICONS[phase_number]
-    st.header(f"{icon} {PHASE_LABELS[phase_number]}")
+    _top_bar()
+    st.markdown(
+        f"<div style='font-size:3.4rem; line-height:1.2;'>{PHASE_ICONS[phase_number]}</div>",
+        unsafe_allow_html=True,
+    )
+    st.header(PHASE_LABELS[phase_number])
 
     statuses = phase_statuses(project_root)
     status = statuses[phase_number]
@@ -327,7 +338,7 @@ def render_phase_page(phase_number: int, project_name: str, project_root: Path) 
 
 
 def render_working(project_root: Path) -> None:
-    _back_button()
+    _top_bar()
     st.header("⏳ Working")
 
     if st.button("🔄 Refresh"):
@@ -362,7 +373,7 @@ def render_working(project_root: Path) -> None:
 
 
 def render_settings(project_root: Path, full_ids: tuple[str, ...], complete_ids: tuple[str, ...]) -> None:
-    _back_button()
+    _top_bar()
     st.header("⚙️ Settings")
 
     st.subheader("Input data (computed from disk)")
@@ -390,7 +401,7 @@ def render_settings(project_root: Path, full_ids: tuple[str, ...], complete_ids:
 
 
 def render_help() -> None:
-    _back_button()
+    _top_bar()
     st.header("📖 Help")
     readme_path = ROOT / "README.md"
     if readme_path.is_file():
