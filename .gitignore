@@ -54,6 +54,10 @@ papers/
 # Logs
 *.log
 
+# Genomepipe web dashboard's local login password (single-user, local-only;
+# regenerated automatically on first run if missing)
+webapp/password.txt
+
 # IDE / OS
 .vscode/
 .idea/
