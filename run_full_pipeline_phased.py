@@ -1,12 +1,14 @@
-"""Phase-by-phase full pipeline run over a real, already-populated
+"""Stage-by-stage full pipeline run over a real, already-populated
 project under projects/<name>/ -- names no project itself; it asks which
 one to use.
 
-Unlike run.py (one blocking call), this runs one phase per
-run_existing_project call, prints that phase's real result, and asks
-before starting the next phase -- so you can watch each phase's output
-before committing more compute to the next, and stop/resume across
-sessions without losing anything already computed.
+Unlike run.py (one blocking call), this runs one real pipeline stage per
+run_existing_project call -- 13 stages, one per real analysis module, in
+the same order as the pipeline's own roadmap (see PHASE_LABELS) -- and
+prints that stage's real result before asking to continue. You can
+watch each stage's output before committing more compute to the next,
+and stop/resume across sessions without losing anything already
+computed.
 
 Run from the repository root, inside tmux/screen (this can span many
 sessions over hours-to-days -- an interactive y/N prompt will not
@@ -44,24 +46,24 @@ you want to see exactly which genome_ids are in each set):
 2. Complete-Genome subset: of the deduplicated set, genomes at a real,
    fully-closed `Complete Genome` assembly level (modules.qc.
    assembly_classification, the same real header-based classifier the
-   interactive wizard uses) are further isolated. Phases 4 (phylogeny,
-   IQ-TREE) and 5 (pangenomics, Panaroo) are scoped to just this subset:
+   interactive wizard uses) are further isolated. Phylogenomics
+   (IQ-TREE) and Pangenomics (Panaroo) are scoped to just this subset:
    a core-genome alignment / pangenome is a single joint computation
    over however many genomes/taxa it is given -- unlike the per-genome
-   phases, batching or more CPU threads do not help there. This is also
+   stages, batching or more CPU threads do not help there. This is also
    not a pure compute-saving compromise: fragmented draft assemblies
    genuinely degrade core-alignment/gene-family-clustering accuracy on
    their own, independent of runtime.
 
-Phases 1, 2, 3 (per-genome parts), 6, and 7 run over the full
-deduplicated genome set -- nothing about those is restricted.
+Every other stage runs over the full deduplicated genome set -- nothing
+about those is restricted.
 
-Phase 5 (Panaroo) in particular has never been run against a real
+Pangenomics (Panaroo) in particular has never been run against a real
 collection this size on this machine; even at the Complete-Genome
 subset's size on 30GB RAM this is a genuine open question, not a
 guaranteed-to-finish case -- the prompt before it says so again.
 
-Phases NOT included here (documented, not silently dropped): Phase 16
+Stages NOT included here (documented, not silently dropped): Phase 16
 (comparative/comparison_groups) and the epidemiology stage both need
 several other stages' in-memory matrices/tree in the SAME
 run_existing_project call as a real comparison_groups/epi_metadata
@@ -241,17 +243,29 @@ def _print_result(label: str, result) -> None:
 
 
 # -------------------------------------------------
-# Phases
+# Stages -- one per real pipeline analysis module, in the same order as
+# the pipeline's own roadmap. Split from the earlier 7 batched "phases"
+# per explicit request: each stage is its own separately-launchable,
+# separately-tracked unit, not grouped for engineering convenience.
+#
+# Every stage except Plasmid & HGT needs at most reuse_existing_annotation
+# (already real, disk-based, no re-running Bakta) to run independently.
+# Plasmid & HGT genuinely needs Mobile Elements' real hits in the SAME
+# call (runner.py has no disk-based reuse for that yet) -- rather than
+# building a fourth reuse mechanism right now, it re-runs the real,
+# fast Mobile Elements screen internally too. That is real, correct,
+# duplicate compute (seconds-to-low-minutes per genome, unlike Bakta),
+# not a shortcut that skips or fakes anything.
 # -------------------------------------------------
 
-def phase_1_annotation(config: Path, full_ids: tuple[str, ...]) -> None:
-    print(f"--- Phase 1/7: Annotation (Bakta) -- {len(full_ids)} real deduplicated genomes ---")
+def stage_annotation(config: Path, full_ids: tuple[str, ...]) -> None:
+    print(f"--- Annotation (Bakta) -- {len(full_ids)} real deduplicated genomes ---")
     result = run_existing_project(
         config,
         genome_ids=full_ids,
         cpus=CPUS,
         execute_annotation=True,
-        # This phase alone can genuinely take weeks over a large
+        # This stage alone can genuinely take weeks over a large
         # collection -- if the run is interrupted (machine restart,
         # closed terminal) and this script is simply re-run, only
         # genomes that don't already have valid real output get
@@ -261,14 +275,11 @@ def phase_1_annotation(config: Path, full_ids: tuple[str, ...]) -> None:
         annotation_conda_env=GENOMEPIPE_TOOLS_ENV,
         annotation_database=BAKTA_DB_PATH,
     )
-    _print_result("Phase 1 (annotation)", result)
+    _print_result("Annotation", result)
 
 
-def phase_2_fast_screens(config: Path, full_ids: tuple[str, ...]) -> None:
-    print(
-        f"--- Phase 2/7: AMR + virulence + toxin-antitoxin + defense + mobile-elements "
-        f"+ typing + plasmid/HGT -- {len(full_ids)} genomes ---"
-    )
+def stage_amr(config: Path, full_ids: tuple[str, ...]) -> None:
+    print(f"--- AMR Genomics -- {len(full_ids)} genomes ---")
     result = run_existing_project(
         config,
         genome_ids=full_ids,
@@ -278,30 +289,87 @@ def phase_2_fast_screens(config: Path, full_ids: tuple[str, ...]) -> None:
         execute_amr=True,
         amr_conda_env=GENOMEPIPE_TOOLS_ENV,
         amr_extra_abricate_databases=("card",),
+    )
+    _print_result("AMR", result)
+
+
+def stage_virulence(config: Path, full_ids: tuple[str, ...]) -> None:
+    print(f"--- Virulence & Pathogenicity -- {len(full_ids)} genomes ---")
+    result = run_existing_project(
+        config,
+        genome_ids=full_ids,
+        cpus=CPUS,
+        reuse_existing_annotation=True,
+        annotation_tool="bakta",
         execute_virulence=True,
         virulence_conda_env=GENOMEPIPE_TOOLS_ENV,
         islandpath_conda_env="islandpath_env",
+    )
+    _print_result("Virulence", result)
+
+
+def stage_toxin_antitoxin(config: Path, full_ids: tuple[str, ...]) -> None:
+    print(f"--- Toxin-Antitoxin Systems -- {len(full_ids)} genomes ---")
+    result = run_existing_project(
+        config,
+        genome_ids=full_ids,
+        cpus=CPUS,
+        reuse_existing_annotation=True,
+        annotation_tool="bakta",
         execute_toxin_antitoxin=True,
         ta_conda_env=GENOMEPIPE_TOOLS_ENV,
         ta_pfam_db=TA_PFAM_DB_PATH,
+    )
+    _print_result("Toxin-Antitoxin", result)
+
+
+def stage_defense(config: Path, full_ids: tuple[str, ...]) -> None:
+    print(f"--- CRISPR-Cas, Restriction-Modification & Defense Systems -- {len(full_ids)} genomes ---")
+    result = run_existing_project(
+        config,
+        genome_ids=full_ids,
+        cpus=CPUS,
+        reuse_existing_annotation=True,
+        annotation_tool="bakta",
         execute_defense=True,
         defense_conda_env=GENOMEPIPE_TOOLS_ENV,
         defense_pfam_db=TA_PFAM_DB_PATH,
+    )
+    _print_result("Defense (CRISPR-Cas/R-M)", result)
+
+
+def stage_mobile_elements(config: Path, full_ids: tuple[str, ...]) -> None:
+    print(f"--- Mobile Genetic Elements -- {len(full_ids)} genomes ---")
+    result = run_existing_project(
+        config,
+        genome_ids=full_ids,
+        cpus=CPUS,
+        reuse_existing_annotation=True,
+        annotation_tool="bakta",
         execute_mobile_elements=True,
         mge_conda_env=GENOMEPIPE_TOOLS_ENV,
         mge_pfam_db=TA_PFAM_DB_PATH,
+    )
+    _print_result("Mobile Elements", result)
+
+
+def stage_typing(config: Path, full_ids: tuple[str, ...]) -> None:
+    print(f"--- MLST Genotyping -- {len(full_ids)} genomes ---")
+    result = run_existing_project(
+        config,
+        genome_ids=full_ids,
+        cpus=CPUS,
         execute_typing=True,
         mlst_conda_env="mlst_env",
-        execute_plasmid_hgt=True,
     )
-    _print_result("Phase 2 (fast per-genome screens + plasmid/HGT)", result)
+    _print_result("Typing (MLST)", result)
 
 
-def phase_3_variants(
+def stage_variants(
     config: Path, full_ids: tuple[str, ...], complete_ids: tuple[str, ...], reference_genome_id: str
 ) -> None:
     print(
-        f"--- Phase 3/7: SNP / indel / core-genome variant calling (Snippy) -- "
+        f"--- SNP / Indel / Core-genome Variant Calling (Snippy) -- "
         f"per-genome calls over {len(full_ids)} genomes, core-genome merge scoped "
         f"to the {len(complete_ids)}-genome Complete-Genome subset (reference: {reference_genome_id}) ---"
     )
@@ -315,12 +383,12 @@ def phase_3_variants(
         reference_genome_id=reference_genome_id,
         variants_core_genome_ids=complete_ids,
     )
-    _print_result("Phase 3 (variants)", result)
+    _print_result("Variants", result)
 
 
-def phase_4_phylogeny(config: Path, complete_ids: tuple[str, ...]) -> None:
+def stage_phylogeny(config: Path, complete_ids: tuple[str, ...]) -> None:
     print(
-        f"--- Phase 4/7: Phylogenomics (IQ-TREE) on the {len(complete_ids)}-genome "
+        f"--- Phylogenomics & Lineage Analysis (IQ-TREE) on the {len(complete_ids)}-genome "
         "Complete-Genome subset, via a SNP-only alignment (snp-sites). Still real, "
         "heavy work -- never run at this scale on this machine before. ---"
     )
@@ -335,12 +403,31 @@ def phase_4_phylogeny(config: Path, complete_ids: tuple[str, ...]) -> None:
         # No lineage_distance_threshold / cluster_distance_threshold default
         # exists across bacteria (see README) -- set explicitly if wanted.
     )
-    _print_result("Phase 4 (phylogeny)", result)
+    _print_result("Phylogenomics", result)
 
 
-def phase_5_pangenomics(config: Path, complete_ids: tuple[str, ...]) -> None:
+def stage_plasmid_hgt(config: Path, full_ids: tuple[str, ...]) -> None:
     print(
-        f"--- Phase 5/7: Pangenomics (Panaroo) on the {len(complete_ids)}-genome "
+        f"--- Plasmid & Horizontal Gene Transfer Analysis -- {len(full_ids)} genomes "
+        "(re-screens Mobile Elements internally -- see module docstring above) ---"
+    )
+    result = run_existing_project(
+        config,
+        genome_ids=full_ids,
+        cpus=CPUS,
+        reuse_existing_annotation=True,
+        annotation_tool="bakta",
+        execute_mobile_elements=True,
+        mge_conda_env=GENOMEPIPE_TOOLS_ENV,
+        mge_pfam_db=TA_PFAM_DB_PATH,
+        execute_plasmid_hgt=True,
+    )
+    _print_result("Plasmid & HGT", result)
+
+
+def stage_pangenomics(config: Path, complete_ids: tuple[str, ...]) -> None:
+    print(
+        f"--- Pangenomics (Panaroo) on the {len(complete_ids)}-genome "
         "Complete-Genome subset -- UNVERIFIED AT THIS SCALE on this machine's 30GB "
         "RAM. Consider a smaller genome_ids subset instead before answering yes. ---"
     )
@@ -353,41 +440,55 @@ def phase_5_pangenomics(config: Path, complete_ids: tuple[str, ...]) -> None:
         pangenomics_conda_env="panaroo_env",
         cpus=CPUS,
     )
-    _print_result("Phase 5 (pangenomics)", result)
+    _print_result("Pangenomics", result)
 
 
-def phase_6_pfge(config: Path, full_ids: tuple[str, ...]) -> None:
-    print(f"--- Phase 6/7: In silico PFGE simulation -- {len(full_ids)} genomes ---")
+def stage_pfge(config: Path, full_ids: tuple[str, ...]) -> None:
+    print(f"--- In Silico PFGE Simulation -- {len(full_ids)} genomes ---")
     result = run_existing_project(
         config,
         genome_ids=full_ids,
         execute_pfge=True,
         pfge_enzymes=("NotI", "XbaI"),
     )
-    _print_result("Phase 6 (PFGE)", result)
+    _print_result("PFGE", result)
 
 
-def phase_7_integration(config: Path, full_ids: tuple[str, ...]) -> None:
+def stage_integration(config: Path, full_ids: tuple[str, ...]) -> None:
     print(
-        "--- Phase 7/7: Integrated multi-layer analysis -- a real, decoupled join "
-        "over every earlier phase's own output files already on disk. ---"
+        "--- Integrated Multi-layer Analysis -- a real, decoupled join "
+        "over every earlier stage's own output files already on disk. ---"
     )
     result = run_existing_project(
         config,
         genome_ids=full_ids,
         execute_integration=True,
     )
-    _print_result("Phase 7 (integration)", result)
+    _print_result("Integration", result)
 
 
+# Order matches the pipeline's own real roadmap order. Epidemiology and
+# Comparative Association are deliberately not included -- both need a
+# real comparison_groups/epi_metadata argument computed from this
+# project's own metadata in the SAME call as several other stages'
+# in-memory matrices (see manuscripts/case_study/run_case_study.py for
+# how that's done for a curated subset); doing that honestly for the
+# full collection needs its own decision about what grouping/metadata
+# to use, left as a documented follow-up rather than folded in silently.
 PHASE_LABELS = {
-    1: "Phase 1: Annotation (Bakta)",
-    2: "Phase 2: AMR/virulence/TA/defense/mobile-elements/typing/plasmid-HGT",
-    3: "Phase 3: Variant calling (Snippy)",
-    4: "Phase 4: Phylogenomics (IQ-TREE)",
-    5: "Phase 5: Pangenomics (Panaroo)",
-    6: "Phase 6: PFGE simulation",
-    7: "Phase 7: Integrated multi-layer analysis",
+    1: "Annotation (Bakta)",
+    2: "AMR Genomics",
+    3: "Virulence & Pathogenicity",
+    4: "Toxin-Antitoxin Systems",
+    5: "CRISPR-Cas & Defense Systems",
+    6: "Mobile Genetic Elements",
+    7: "MLST Genotyping",
+    8: "Variant Calling (Snippy)",
+    9: "Phylogenomics (IQ-TREE)",
+    10: "Plasmid & HGT Analysis",
+    11: "Pangenomics (Panaroo)",
+    12: "PFGE Simulation",
+    13: "Integrated Multi-layer Analysis",
 }
 
 
@@ -395,13 +496,19 @@ def _build_phase_functions(
     config: Path, full_ids: tuple[str, ...], complete_ids: tuple[str, ...], reference_genome_id: str | None
 ) -> dict[int, "callable[[], None]"]:
     return {
-        1: lambda: phase_1_annotation(config, full_ids),
-        2: lambda: phase_2_fast_screens(config, full_ids),
-        3: lambda: phase_3_variants(config, full_ids, complete_ids, reference_genome_id),
-        4: lambda: phase_4_phylogeny(config, complete_ids),
-        5: lambda: phase_5_pangenomics(config, complete_ids),
-        6: lambda: phase_6_pfge(config, full_ids),
-        7: lambda: phase_7_integration(config, full_ids),
+        1: lambda: stage_annotation(config, full_ids),
+        2: lambda: stage_amr(config, full_ids),
+        3: lambda: stage_virulence(config, full_ids),
+        4: lambda: stage_toxin_antitoxin(config, full_ids),
+        5: lambda: stage_defense(config, full_ids),
+        6: lambda: stage_mobile_elements(config, full_ids),
+        7: lambda: stage_typing(config, full_ids),
+        8: lambda: stage_variants(config, full_ids, complete_ids, reference_genome_id),
+        9: lambda: stage_phylogeny(config, complete_ids),
+        10: lambda: stage_plasmid_hgt(config, full_ids),
+        11: lambda: stage_pangenomics(config, complete_ids),
+        12: lambda: stage_pfge(config, full_ids),
+        13: lambda: stage_integration(config, full_ids),
     }
 
 
@@ -441,8 +548,8 @@ def run_single_phase_noninteractive(
     if not config.is_file():
         raise SystemExit(f"No config found at: {config}")
 
-    if phase == 3 and not reference_genome_id:
-        raise SystemExit("Phase 3 (variants) requires a reference genome_id.")
+    if phase == 8 and not reference_genome_id:
+        raise SystemExit("Variant Calling requires a reference genome_id.")
 
     existing_pid = find_running_pipeline_pid()
     if existing_pid is not None:
@@ -460,7 +567,7 @@ def run_single_phase_noninteractive(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--project", help="Project name under projects/ -- runs non-interactively with --phase")
-    parser.add_argument("--reference", help="Reference genome_id -- only required for --phase 3")
+    parser.add_argument("--reference", help="Reference genome_id -- only required for --phase 8 (Variant Calling)")
     parser.add_argument(
         "--phase", type=int, choices=sorted(PHASE_LABELS), help="Run exactly this phase, non-interactively, then exit"
     )
@@ -486,7 +593,7 @@ def main() -> None:
     print(f"  Non-redundant genomes:  {len(full_ids)}")
     print(f"  Complete-Genome subset: {len(complete_ids)}")
     print(f"  Reference genome:       {reference_genome_id}")
-    if not _confirm("\nStart Phase 1 with these settings?"):
+    if not _confirm("\nStart with these settings?"):
         print("Stopped before starting.")
         return
 
@@ -500,7 +607,7 @@ def main() -> None:
                 return
         phase_functions[index]()
 
-    print("All 7 phases complete.")
+    print(f"All {len(phase_functions)} stages complete.")
 
 
 if __name__ == "__main__":

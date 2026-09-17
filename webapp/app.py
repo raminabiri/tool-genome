@@ -58,74 +58,105 @@ APP_DESCRIPTION = (
 )
 
 # A real log line this pipeline's own runner.py writes for every
-# per-genome loop, across every stage (Annotation, AMR, Virulence,
-# Toxin-Antitoxin, Defense, Mobile elements, Typing, Variant calling,
-# PFGE) -- "<timestamp> | INFO | <Stage name> <done>/<total>: ...". One
-# generic pattern covers all of them; no per-stage special-casing.
+# per-genome loop, across every stage -- "<timestamp> | INFO | <Stage
+# name> <done>/<total>: ...". One generic pattern covers all of them;
+# no per-stage special-casing.
 PROGRESS_LINE = re.compile(r"^\S+ [\d:,]+ \| INFO \| (.+?) (\d+)/(\d+):")
 
-# Which of the 7 phases each real per-genome log stage belongs to --
-# phases 4/5/7 (phylogeny, pangenomics, integration) are single-shot,
-# not per-genome loops, so they never appear here (handled separately).
+# Which of the 13 real pipeline stages each real per-genome log stage
+# name belongs to -- Phylogenomics, Pangenomics, and Integration are
+# single-shot (one tool call / one pure-Python pass), not per-genome
+# loops, so they never appear in a "N/M:" log line (handled separately
+# via their own output marker in phase_statuses). "Mobile elements" is
+# ambiguous on its own: both the standalone Mobile Elements stage (6)
+# and Plasmid & HGT (10, which re-screens mobile elements internally --
+# see run_full_pipeline_phased.py) emit identically-named log lines;
+# phase_statuses() disambiguates using stage 6's own done/pending state.
 STAGE_TO_PHASE = {
     "Annotation": 1,
     "AMR": 2,
-    "Virulence": 2,
-    "Toxin-Antitoxin": 2,
-    "Defense systems": 2,
-    "Mobile elements": 2,
-    "Typing": 2,
-    "Variant calling": 3,
-    "PFGE": 6,
+    "Virulence": 3,
+    "Toxin-Antitoxin": 4,
+    "Defense systems": 5,
+    "Mobile elements": 6,
+    "Typing": 7,
+    "Variant calling": 8,
+    "PFGE": 12,
 }
 
-# One real output file per phase whose existence means that phase's
+# One real output file per stage whose existence means that stage's
 # run_existing_project call actually completed -- checked directly on
 # disk, not inferred from log text.
 PHASE_OUTPUT_MARKERS = {
     1: "annotation/annotation_summary.tsv",
     2: "amr/amr_report.tsv",
-    3: "variants/variant_summary.tsv",
-    4: "phylogeny/lineage_assignments.tsv",
-    5: "pangenomics/pangenome_stats.tsv",
-    6: "pfge/pfge_fragments.tsv",
-    7: "integration/integrated_genome_data.tsv",
+    3: "virulence/virulence_report.tsv",
+    4: "toxin_antitoxin/ta_report.tsv",
+    5: "defense/defense_report.tsv",
+    6: "mobile_elements/mobile_element_report.tsv",
+    7: "typing/mlst_calls.tsv",
+    8: "variants/variant_summary.tsv",
+    9: "phylogeny/lineage_assignments.tsv",
+    10: "plasmid_hgt/plasmid_classification.tsv",
+    11: "pangenomics/pangenome_stats.tsv",
+    12: "pfge/pfge_fragments.tsv",
+    13: "integration/integrated_genome_data.tsv",
 }
 
-# Every real output subfolder a phase can write to (phase 2 bundles
-# several stages), used to scope the Results section on each phase page.
+# Real output subfolder each stage's own Results section reads from.
+# Plasmid & HGT re-screens mobile elements internally but its Results
+# page shows only its own real plasmid_hgt/ output -- mobile_elements/
+# already has its own dedicated stage page.
 PHASE_OUTPUT_DIRS = {
     1: ("annotation",),
-    2: ("amr", "virulence", "toxin_antitoxin", "defense", "mobile_elements", "typing", "plasmid_hgt"),
-    3: ("variants",),
-    4: ("phylogeny",),
-    5: ("pangenomics",),
-    6: ("pfge",),
-    7: ("integration",),
+    2: ("amr",),
+    3: ("virulence",),
+    4: ("toxin_antitoxin",),
+    5: ("defense",),
+    6: ("mobile_elements",),
+    7: ("typing",),
+    8: ("variants",),
+    9: ("phylogeny",),
+    10: ("plasmid_hgt",),
+    11: ("pangenomics",),
+    12: ("pfge",),
+    13: ("integration",),
 }
 
 # Short display names for the home page's icon grid -- PHASE_LABELS
 # (imported from run_full_pipeline_phased) are full descriptions meant
-# for a phase's own detail page header, too long for a narrow icon tile.
+# for a stage's own detail page header, too long for a narrow icon tile.
 PHASE_SHORT_LABELS = {
     1: "Annotation",
-    2: "AMR & Screening",
-    3: "Variant Calling",
-    4: "Phylogenomics",
-    5: "Pangenomics",
-    6: "PFGE",
-    7: "Integration",
+    2: "AMR",
+    3: "Virulence",
+    4: "Toxin-Antitoxin",
+    5: "CRISPR-Cas & Defense",
+    6: "Mobile Elements",
+    7: "MLST",
+    8: "Variant Calling",
+    9: "Phylogenomics",
+    10: "Plasmid & HGT",
+    11: "Pangenomics",
+    12: "PFGE",
+    13: "Integration",
 }
 
-# One icon per phase, picked to match what the phase actually does.
+# One icon per stage, picked to match what it actually does.
 PHASE_ICONS = {
     1: "🧬",  # Annotation -- the genome itself
-    2: "🛡️",  # AMR / virulence / defense systems -- resistance & defense
-    3: "🧪",  # Variant calling -- experimental/lab comparison
-    4: "🌳",  # Phylogenomics -- a tree, literally
-    5: "🧩",  # Pangenomics -- gene-family composition, pieces fitting together
-    6: "⚡",  # PFGE -- Pulsed-Field Gel Electrophoresis, literally electric pulses
-    7: "🔗",  # Integration -- linking every layer together
+    2: "🛡️",  # AMR -- resistance
+    3: "☣️",  # Virulence -- pathogenicity factors
+    4: "⚔️",  # Toxin-Antitoxin -- opposing gene pair
+    5: "✂️",  # CRISPR-Cas & Defense -- CRISPR's own cutting/editing imagery
+    6: "🔀",  # Mobile Elements -- transposition/movement within the genome
+    7: "🏷️",  # MLST -- typing/classification tag
+    8: "🧪",  # Variant Calling -- experimental/lab comparison
+    9: "🌳",  # Phylogenomics -- a tree, literally
+    10: "🔌",  # Plasmid & HGT -- transfer/connection between genomes
+    11: "🧩",  # Pangenomics -- gene-family composition, pieces fitting together
+    12: "⚡",  # PFGE -- Pulsed-Field Gel Electrophoresis, literally electric pulses
+    13: "🔗",  # Integration -- linking every layer together
 }
 
 PHASE_STATUS_ICON = {"done": "✅", "running": "🟡", "pending": "⬜"}
@@ -163,13 +194,18 @@ def _latest_progress(log_lines: list[str]) -> tuple[str, int, int] | None:
 
 
 def phase_statuses(project_root: Path) -> dict[int, str]:
-    """One of "done" / "running" / "pending" per phase (1-7), determined
+    """One of "done" / "running" / "pending" per stage (1-13), determined
     from real state on disk -- an output marker file's existence for
     "done", and (only when a genomepipe process is actually alive) the
     log's own current-stage line for "running". Never guesses "running"
-    for a phase from timing alone."""
+    for a stage from timing alone."""
     output_root = project_root / "output"
     log_path = output_root / "logs" / "pipeline.log"
+
+    done: dict[int, bool] = {
+        phase_number: (output_root / marker).is_file()
+        for phase_number, marker in PHASE_OUTPUT_MARKERS.items()
+    }
 
     current_phase = None
     if find_running_pipeline_pid() is not None and log_path.is_file():
@@ -177,10 +213,16 @@ def phase_statuses(project_root: Path) -> dict[int, str]:
         progress = _latest_progress(lines)
         if progress:
             current_phase = STAGE_TO_PHASE.get(progress[0])
+            # "Mobile elements" log lines are ambiguous between stage 6
+            # (standalone) and stage 10 (Plasmid & HGT, which re-screens
+            # mobile elements internally) -- if 6 is already done, this
+            # run must be 10's internal re-screen, not a second run of 6.
+            if progress[0] == "Mobile elements" and done.get(6):
+                current_phase = 10
 
     statuses: dict[int, str] = {}
-    for phase_number, marker in PHASE_OUTPUT_MARKERS.items():
-        if (output_root / marker).is_file():
+    for phase_number in PHASE_OUTPUT_MARKERS:
+        if done[phase_number]:
             statuses[phase_number] = "done"
         elif phase_number == current_phase:
             statuses[phase_number] = "running"
@@ -275,24 +317,33 @@ def _render_results(output_root: Path, dirs: tuple[str, ...]) -> None:
     )
 
 
+_ICONS_PER_ROW = 7
+
+
+def _render_icon_grid(items: list[tuple[str, str, str]]) -> None:
+    """items: list of (icon, label, view) -- wraps into rows of
+    _ICONS_PER_ROW narrow columns."""
+    for row_start in range(0, len(items), _ICONS_PER_ROW):
+        row_items = items[row_start:row_start + _ICONS_PER_ROW]
+        cols = st.columns(_ICONS_PER_ROW)
+        for col, (icon, label, view) in zip(cols, row_items):
+            with col:
+                _icon_link(icon, label, view)
+
+
 def render_home() -> None:
     _top_bar()
     st.caption(APP_DESCRIPTION)
     st.write("")
 
-    cols = st.columns(7)
-    for index, (phase_number, label) in enumerate(PHASE_SHORT_LABELS.items()):
-        with cols[index]:
-            _icon_link(PHASE_ICONS[phase_number], label, f"phase_{phase_number}")
+    phase_items = [
+        (PHASE_ICONS[phase_number], label, f"phase_{phase_number}")
+        for phase_number, label in PHASE_SHORT_LABELS.items()
+    ]
+    _render_icon_grid(phase_items)
 
     st.divider()
-    util_cols = st.columns(7)
-    with util_cols[0]:
-        _icon_link("⏳", "Working", "working")
-    with util_cols[1]:
-        _icon_link("⚙️", "Settings", "settings")
-    with util_cols[2]:
-        _icon_link("📖", "Help", "help")
+    _render_icon_grid([("⏳", "Working", "working"), ("⚙️", "Settings", "settings"), ("📖", "Help", "help")])
 
 
 def render_phase_page(phase_number: int, project_name: str, project_root: Path) -> None:
@@ -309,7 +360,7 @@ def render_phase_page(phase_number: int, project_name: str, project_root: Path) 
 
     running_pid = find_running_pipeline_pid()
     saved_reference = _load_saved_reference(project_root)
-    needs_reference = phase_number == 3
+    needs_reference = phase_number == 8  # Variant Calling
 
     if running_pid is not None and status != "running":
         st.warning(f"Another phase is currently running (PID {running_pid}). Please wait.")
@@ -338,11 +389,14 @@ def render_working(project_root: Path) -> None:
         st.rerun()
 
     statuses = phase_statuses(project_root)
-    status_cols = st.columns(7)
-    for index, (phase_number, label) in enumerate(PHASE_LABELS.items()):
-        with status_cols[index]:
-            st.markdown(f"{PHASE_ICONS[phase_number]}\n\n{PHASE_STATUS_ICON[statuses[phase_number]]}")
-            st.caption(label.split(":")[0])
+    phase_items = list(PHASE_LABELS.items())
+    for row_start in range(0, len(phase_items), _ICONS_PER_ROW):
+        row_items = phase_items[row_start:row_start + _ICONS_PER_ROW]
+        status_cols = st.columns(_ICONS_PER_ROW)
+        for col, (phase_number, label) in zip(status_cols, row_items):
+            with col:
+                st.markdown(f"{PHASE_ICONS[phase_number]}\n\n{PHASE_STATUS_ICON[statuses[phase_number]]}")
+                st.caption(PHASE_SHORT_LABELS[phase_number])
 
     st.divider()
 
@@ -377,7 +431,7 @@ def render_settings(project_root: Path, full_ids: tuple[str, ...], complete_ids:
     st.divider()
     saved_reference = _load_saved_reference(project_root)
 
-    st.subheader("Reference genome (required for Phase 3: Variant Calling)")
+    st.subheader("Reference genome (required for Variant Calling)")
     suggestions = _suggest_reference_candidates(project_root, complete_ids)
     default_index = suggestions.index(saved_reference) if saved_reference in suggestions else 0
     chosen = st.selectbox("Suggestions (NCBI-designated reference preferred)", suggestions, index=default_index)
@@ -390,7 +444,7 @@ def render_settings(project_root: Path, full_ids: tuple[str, ...], complete_ids:
     if saved_reference:
         st.caption(f"Currently saved reference: {saved_reference}")
     else:
-        st.caption("No reference saved yet -- required for Phase 3.")
+        st.caption("No reference saved yet -- required for Variant Calling.")
 
 
 def render_help() -> None:
