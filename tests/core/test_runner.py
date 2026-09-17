@@ -13,6 +13,7 @@ from modules.core.runner import run_existing_project
 from modules.defense.crispr_screen import MincedResult
 from modules.genome_comparison.snippy_core import SnippyCoreResult
 from modules.genome_comparison.snippy_screen import SnippyResult
+from modules.genome_comparison.snp_sites import SnpSitesResult
 from modules.pangenomics.panaroo_screen import PanarooResult
 from modules.phylogenomics.iqtree_screen import IQTreeResult
 from modules.typing.mlst_screen import MLSTResult
@@ -1050,6 +1051,63 @@ def test_runner_variant_calling_respects_explicit_reference_genome_id(
     assert result.variants_screened == 1
 
 
+def test_runner_scopes_core_genome_merge_via_variants_core_genome_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Per-genome snippy runs for every accepted genome (real, embarrassingly
+    parallel), but snippy-core's merge -- a real joint operation whose real
+    cost grows with genome count -- can be scoped to a smaller, caller-chosen
+    subset via variants_core_genome_ids, without dropping the other genomes'
+    real per-genome variant calls."""
+    project = tmp_path / "demo"
+    config = project / "config" / "project.yaml"
+    genomes = project / "input" / "genomes"
+    genomes.mkdir(parents=True)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "project:\n  name: demo\n  organism: Helicobacter pylori\n"
+        "data_mode: existing\npaths:\n  input: input\n  output: output\n",
+        encoding="utf-8",
+    )
+    for name in ("ref.fasta", "g1.fasta", "g2.fasta"):
+        (genomes / name).write_text(f">{name}\nATGCGCATGCGCATGCGC\n", encoding="utf-8")
+
+    def fake_execute_snippy(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "snps.txt").write_text(
+            "Reference\t/fake/ref.fna\nVariant-SNP\t1\nVariantTotal\t1\n", encoding="utf-8"
+        )
+        return SnippyResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    seen_core_genome_dirs = []
+
+    def fake_execute_snippy_core(plan, timeout=None):
+        seen_core_genome_dirs.extend(plan.genome_dirs)
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.txt").write_text(
+            "ID\tLENGTH\tALIGNED\tUNALIGNED\tVARIANT\tHET\tMASKED\tLOWCOV\n"
+            "g1\t18\t18\t0\t1\t0\t0\t0\n",
+            encoding="utf-8",
+        )
+        return SnippyCoreResult(executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_snippy", fake_execute_snippy)
+    monkeypatch.setattr(runner_module, "execute_snippy_core", fake_execute_snippy_core)
+
+    result = run_existing_project(
+        config,
+        execute_variants=True,
+        reference_genome_id="ref",
+        variants_core_genome_ids=("g1",),
+    )
+
+    # both g1 and g2 still get a real per-genome snippy call
+    assert result.variants_screened == 2
+    # but only g1's directory feeds the snippy-core merge
+    assert len(seen_core_genome_dirs) == 1
+    assert seen_core_genome_dirs[0].name == "g1"
+
+
 def test_runner_builds_phylogeny_from_core_alignment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     project = tmp_path / "demo"
     config = _write_two_genome_project(project)
@@ -1187,6 +1245,68 @@ def test_runner_reuse_existing_variants_without_prior_run_skips_phylogeny(tmp_pa
     result = run_existing_project(config, reuse_existing_variants=True, execute_phylogeny=True)
 
     assert result.phylogeny_built is False
+
+
+def test_runner_phylogeny_use_snp_sites_reduces_alignment_and_sets_fconst(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """phylogeny_use_snp_sites must hand IQ-TREE the real SNP-only
+    alignment snp-sites produced (not the full core.aln) and pass its
+    real invariant-site counts through -fconst, not a guessed value."""
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    def fake_execute_snippy(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "snps.txt").write_text(
+            "Reference\t/fake/ref.fna\nVariant-SNP\t1\nVariantTotal\t1\n", encoding="utf-8"
+        )
+        return SnippyResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_execute_snippy_core(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.txt").write_text(
+            "ID\tLENGTH\tALIGNED\tUNALIGNED\tVARIANT\tHET\tMASKED\tLOWCOV\n"
+            "g2\t18\t18\t0\t1\t0\t0\t0\n",
+            encoding="utf-8",
+        )
+        (plan.output_dir / f"{plan.prefix}.aln").write_text(
+            ">g2\nATGCGCATGCGCATGCGC\n>Reference\nATGCGCATGCGCATGCGC\n", encoding="utf-8"
+        )
+        return SnippyCoreResult(executed=True, returncode=0, stderr="")
+
+    def fake_execute_snp_sites(plan, timeout=None):
+        plan.snp_alignment_file.parent.mkdir(parents=True, exist_ok=True)
+        plan.snp_alignment_file.write_text(">g2\nAT\n>Reference\nAT\n", encoding="utf-8")
+        plan.constant_sites_file.write_text("5,4,4,5\n", encoding="utf-8")
+        return SnpSitesResult(executed=True, snp_returncode=0, constant_sites_returncode=0, stderr="")
+
+    seen_iqtree_alignments = []
+
+    def fake_execute_iqtree(plan, timeout=None):
+        seen_iqtree_alignments.append(plan.alignment)
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.treefile").write_text(
+            "(g2:0.1,Reference:0.1);", encoding="utf-8"
+        )
+        (plan.output_dir / f"{plan.prefix}.iqtree").write_text(
+            "Best-fit model according to BIC: TVM+ASC\n", encoding="utf-8"
+        )
+        return IQTreeResult(executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_snippy", fake_execute_snippy)
+    monkeypatch.setattr(runner_module, "execute_snippy_core", fake_execute_snippy_core)
+    monkeypatch.setattr(runner_module, "execute_snp_sites", fake_execute_snp_sites)
+    monkeypatch.setattr(runner_module, "execute_iqtree", fake_execute_iqtree)
+
+    result = run_existing_project(
+        config, execute_variants=True, execute_phylogeny=True, phylogeny_use_snp_sites=True,
+    )
+
+    assert result.phylogeny_built is True
+    assert len(seen_iqtree_alignments) == 1
+    assert seen_iqtree_alignments[0].name == "core.snp_sites.aln"
+    assert (project / "output" / "variants" / "core" / "core.snp_sites.aln").is_file()
 
 
 def test_runner_runs_plasmid_hgt_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

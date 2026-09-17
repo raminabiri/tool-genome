@@ -43,6 +43,22 @@ def test_plan_iqtree_without_bootstrap(tmp_path: Path):
     assert "-B" not in plan.command
 
 
+def test_plan_iqtree_adds_fconst_for_snp_only_alignment(tmp_path: Path):
+    config = IQTreeConfig(output_root=tmp_path / "tree", constant_site_pattern="123,456,456,123")
+    plan = plan_iqtree(tmp_path / "core.snp_sites.aln", config)
+
+    assert "-fconst" in plan.command
+    index = plan.command.index("-fconst")
+    assert plan.command[index + 1] == "123,456,456,123"
+
+
+def test_plan_iqtree_omits_fconst_by_default(tmp_path: Path):
+    config = IQTreeConfig(output_root=tmp_path / "tree")
+    plan = plan_iqtree(tmp_path / "core.aln", config)
+
+    assert "-fconst" not in plan.command
+
+
 def test_plan_iqtree_wraps_conda_env(tmp_path: Path):
     config = IQTreeConfig(output_root=tmp_path / "tree", conda_env="iqtree_env")
     plan = plan_iqtree(tmp_path / "core.aln", config)

@@ -24,6 +24,12 @@ class IQTreeConfig:
     bootstrap_replicates: int | None = 1000
     threads: int = 2
     seed: int | None = None
+    # Real ascertainment-bias correction for a SNP-only alignment (e.g.
+    # snp-sites' output): the "A,C,G,T" invariant-site count line
+    # snp-sites -C reports, passed through verbatim to IQ-TREE's own
+    # -fconst flag. None (default) omits -fconst entirely, for a normal
+    # (non-SNP-only) alignment.
+    constant_site_pattern: str | None = None
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,8 @@ def plan_iqtree(alignment: Path, config: IQTreeConfig) -> IQTreePlan:
         command.extend(["-B", str(config.bootstrap_replicates)])
     if config.seed is not None:
         command.extend(["--seed", str(config.seed)])
+    if config.constant_site_pattern is not None:
+        command.extend(["-fconst", config.constant_site_pattern])
     if config.conda_env:
         command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *command]
     return IQTreePlan(

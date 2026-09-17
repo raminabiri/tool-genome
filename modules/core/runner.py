@@ -170,6 +170,12 @@ from modules.genome_comparison.snippy_core import (
     write_core_genome_stats,
 )
 from modules.genome_comparison.variant_qc import VariantQCCriteria, assess_variant_quality
+from modules.genome_comparison.snp_sites import (
+    SnpSitesConfig,
+    execute_snp_sites,
+    parse_constant_sites,
+    plan_snp_sites,
+)
 from modules.phylogenomics.iqtree_screen import (
     IQTreeConfig,
     execute_iqtree,
@@ -395,6 +401,18 @@ def run_existing_project(
     # caller's own accepted input genomes, never a hardcoded species
     # reference -- defaults to the first accepted genome if not given.
     reference_genome_id: str | None = None,
+    # Real per-genome variant calling (each accepted genome vs the
+    # reference) is embarrassingly parallel and scales fine to a large
+    # collection. snippy-core's merge into ONE core-genome alignment does
+    # not -- it is a single joint operation over however many genome
+    # directories it is given, same class of cost as pangenome/phylogeny
+    # construction. When set, only genomes in this set feed that merge
+    # (still must have a successful per-genome snippy run), letting the
+    # per-genome step run over everything while the alignment (and
+    # anything built from it, like phylogeny) stays scoped to a smaller,
+    # deliberately chosen subset. None (default) keeps prior behavior:
+    # every successful genome feeds the merge.
+    variants_core_genome_ids: tuple[str, ...] | None = None,
     variants_mincov: int = 10,
     variants_minfrac: float = 0.0,
     variants_minqual: float = 100.0,
@@ -407,6 +425,15 @@ def run_existing_project(
     # phylogeny, instead of re-running snippy over every genome again.
     reuse_existing_variants: bool = False,
     execute_phylogeny: bool = False,
+    # Real snippy-core alignments include every core position, invariant
+    # sites included -- for a large genome collection this alignment
+    # (and IQ-TREE's memory/time to process it) grows accordingly. When
+    # True, the alignment is first reduced to its real variable columns
+    # via snp-sites (bundled with snippy, no new install), and IQ-TREE
+    # is given the exact real invariant-site counts via -fconst so the
+    # resulting tree accounts for them without loading them. False
+    # (default) uses the full alignment, unchanged from prior behavior.
+    phylogeny_use_snp_sites: bool = False,
     phylogeny_conda_env: str | None = None,
     phylogeny_bootstrap_replicates: int | None = 1000,
     phylogeny_threads: int = 2,
@@ -1639,7 +1666,7 @@ def run_existing_project(
         total_variants = len(query_results)
         per_genome_results = []
         summaries = []
-        successful_dirs = []
+        successful_dirs: list[tuple[str, Path]] = []
 
         for index, result in enumerate(query_results, 1):
             logger.info(
@@ -1653,7 +1680,7 @@ def run_existing_project(
 
             summary = None
             if snippy_result.returncode == 0:
-                successful_dirs.append(snippy_plan.output_dir)
+                successful_dirs.append((result.genome_id, snippy_plan.output_dir))
                 summary = parse_snps_txt(result.genome_id, snippy_plan.output_dir / "snps.txt")
                 if summary is not None:
                     summaries.append(summary)
@@ -1669,10 +1696,24 @@ def run_existing_project(
 
         write_variant_summary(tuple(summaries), variants_root / "variant_summary.tsv")
 
+        core_input_dirs = successful_dirs
+        if variants_core_genome_ids is not None:
+            allowed_core_ids = set(variants_core_genome_ids)
+            core_input_dirs = [
+                (genome_id, directory) for genome_id, directory in successful_dirs
+                if genome_id in allowed_core_ids
+            ]
+            logger.info(
+                "Core-genome merge scoped to %d/%d successfully-called genome(s) via variants_core_genome_ids.",
+                len(core_input_dirs), len(successful_dirs),
+            )
+
         core_stats_by_id: dict[str, object] = {}
-        if successful_dirs:
+        if core_input_dirs:
             core_config = SnippyCoreConfig(output_root=variants_root / "core", conda_env=variants_conda_env)
-            core_plan = plan_snippy_core(reference_file, tuple(successful_dirs), core_config)
+            core_plan = plan_snippy_core(
+                reference_file, tuple(directory for _, directory in core_input_dirs), core_config
+            )
             core_result = execute_snippy_core(core_plan)
             if core_result.returncode == 0:
                 core_stats = parse_core_txt(core_plan.output_dir / "core.txt")
@@ -1703,6 +1744,26 @@ def run_existing_project(
                 "Variant calling reuse requested but no existing core-genome alignment found at %s "
                 "-- run with execute_variants=True first.",
                 reused_core_aln,
+            )
+
+    constant_site_pattern: str | None = None
+
+    if execute_phylogeny and phylogeny_use_snp_sites and core_alignment_path is not None:
+        snp_sites_config = SnpSitesConfig(output_root=core_alignment_path.parent, conda_env=variants_conda_env)
+        logger.info("Phylogeny: reducing core-genome alignment to variable sites with snp-sites...")
+        snp_sites_plan = plan_snp_sites(core_alignment_path, snp_sites_config)
+        snp_sites_result = execute_snp_sites(snp_sites_plan)
+        if snp_sites_result.snp_returncode == 0 and snp_sites_plan.snp_alignment_file.is_file():
+            core_alignment_path = snp_sites_plan.snp_alignment_file
+            constant_site_pattern = parse_constant_sites(snp_sites_plan.constant_sites_file)
+            logger.info(
+                "Phylogeny: using SNP-only alignment %s (constant sites: %s)",
+                core_alignment_path, constant_site_pattern,
+            )
+        else:
+            logger.warning(
+                "snp-sites failed (returncode=%s) -- falling back to the full core-genome alignment.",
+                snp_sites_result.snp_returncode,
             )
 
     # -------------------------------------------------
@@ -1742,6 +1803,7 @@ def run_existing_project(
         iqtree_config = IQTreeConfig(
             output_root=phylogeny_root, conda_env=phylogeny_conda_env,
             bootstrap_replicates=phylogeny_bootstrap_replicates, threads=phylogeny_threads,
+            constant_site_pattern=constant_site_pattern,
         )
         logger.info("Phylogeny: building core-genome tree with IQ-TREE...")
         iqtree_plan = plan_iqtree(core_alignment_path, iqtree_config)
