@@ -1,12 +1,15 @@
 # Genomepipe web dashboard theme -- a professional dark scientific-software
-# look (Galaxy/Seqera-style) instead of Streamlit's generic default, with an
-# emerald accent commonly associated with genomics/biotech branding.
+# look (Galaxy/Seqera-style) instead of Streamlit's generic default. The
+# background itself is a multi-shade blue gradient (see webapp/app.py's
+# _inject_background_css, layered on top of backgroundColor below since
+# Streamlit's theme system has no gradient option) with a matching blue
+# accent color, per explicit request.
 
 [theme]
 base = "dark"
-primaryColor = "#10B981"
-backgroundColor = "#0E1117"
-secondaryBackgroundColor = "#1A1F29"
+primaryColor = "#3B82F6"
+backgroundColor = "#0B1B33"
+secondaryBackgroundColor = "#163C66"
 textColor = "#FAFAFA"
 font = "sans serif"
 

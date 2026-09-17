@@ -1,10 +1,10 @@
 """Genomepipe local web dashboard (Stage 1 of 3 -- see webapp/README.md).
 
-A single-user, local-only Streamlit app: a persistent sidebar showing all
-7 phases' real status (done / running / pending, from real output files
-on disk plus the live log), a tab to pick and launch any phase, a data/
-reference-genome settings panel, and a browser for the real TSV outputs
-each phase has already written.
+A single-user, local-only Streamlit app. The home page is a clean icon
+grid -- one icon per phase, plus Working / Settings / Help -- and shows
+no run status by itself; live progress only appears after clicking
+Working. Each phase icon opens that phase's own page: its real status,
+a Run button, and its real output files.
 
 Launching a phase spawns run_full_pipeline_phased.py --phase N as a
 detached subprocess -- guarded by find_running_pipeline_pid(), which
@@ -49,6 +49,14 @@ PIPELINE_SCRIPT = ROOT / "run_full_pipeline_phased.py"
 # untouched below, so re-enabling is exactly this one flag.
 REQUIRE_LOGIN = False
 
+APP_DESCRIPTION = (
+    "Genomepipe is a modular, organism-agnostic pipeline for bacterial genomic analysis. "
+    "It covers quality control, functional annotation, AMR and virulence screening, "
+    "toxin-antitoxin and defense systems, mobile elements, variant calling, phylogenomics, "
+    "pangenomics, in silico PFGE, and an integrated cross-layer report. "
+    "Every analysis is driven by caller-supplied configuration, never hardcoded to one organism."
+)
+
 # A real log line this pipeline's own runner.py writes for every
 # per-genome loop, across every stage (Annotation, AMR, Virulence,
 # Toxin-Antitoxin, Defense, Mobile elements, Typing, Variant calling,
@@ -73,8 +81,7 @@ STAGE_TO_PHASE = {
 
 # One real output file per phase whose existence means that phase's
 # run_existing_project call actually completed -- checked directly on
-# disk, not inferred from log text (which phase's own subprocess may not
-# have flushed yet, or may be silent for single-shot phases).
+# disk, not inferred from log text.
 PHASE_OUTPUT_MARKERS = {
     1: "annotation/annotation_summary.tsv",
     2: "amr/amr_report.tsv",
@@ -84,6 +91,75 @@ PHASE_OUTPUT_MARKERS = {
     6: "pfge/pfge_fragments.tsv",
     7: "integration/integrated_genome_data.tsv",
 }
+
+# Every real output subfolder a phase can write to (phase 2 bundles
+# several stages), used to scope the Results section on each phase page.
+PHASE_OUTPUT_DIRS = {
+    1: ("annotation",),
+    2: ("amr", "virulence", "toxin_antitoxin", "defense", "mobile_elements", "typing", "plasmid_hgt"),
+    3: ("variants",),
+    4: ("phylogeny",),
+    5: ("pangenomics",),
+    6: ("pfge",),
+    7: ("integration",),
+}
+
+# Short display names for the home page's icon grid -- PHASE_LABELS
+# (imported from run_full_pipeline_phased) are full descriptions meant
+# for a phase's own detail page header, too long for a narrow icon tile.
+PHASE_SHORT_LABELS = {
+    1: "Annotation",
+    2: "AMR & Screening",
+    3: "Variant Calling",
+    4: "Phylogenomics",
+    5: "Pangenomics",
+    6: "PFGE",
+    7: "Integration",
+}
+
+# One icon per phase, picked to match what the phase actually does.
+PHASE_ICONS = {
+    1: "🧬",  # Annotation -- the genome itself
+    2: "🛡️",  # AMR / virulence / defense systems -- resistance & defense
+    3: "🧪",  # Variant calling -- experimental/lab comparison
+    4: "🌳",  # Phylogenomics -- a tree, literally
+    5: "🧩",  # Pangenomics -- gene-family composition, pieces fitting together
+    6: "⚡",  # PFGE -- Pulsed-Field Gel Electrophoresis, literally electric pulses
+    7: "🔗",  # Integration -- linking every layer together
+}
+
+PHASE_STATUS_ICON = {"done": "✅", "running": "🟡", "pending": "⬜"}
+
+
+def _get_or_create_password() -> str:
+    if not PASSWORD_FILE.is_file():
+        PASSWORD_FILE.write_text(secrets.token_hex(4), encoding="utf-8")
+    return PASSWORD_FILE.read_text(encoding="utf-8").strip()
+
+
+def _login_gate() -> bool:
+    if st.session_state.get("authenticated"):
+        return True
+
+    st.title("🧬 Genomepipe")
+    password = _get_or_create_password()
+    entered = st.text_input("Password", type="password")
+    if st.button("Log in"):
+        if entered == password:
+            st.session_state["authenticated"] = True
+            st.rerun()
+        else:
+            st.error("Wrong password.")
+    st.caption(f"Current password is stored in and changeable at:\n{PASSWORD_FILE}")
+    return False
+
+
+def _latest_progress(log_lines: list[str]) -> tuple[str, int, int] | None:
+    for line in reversed(log_lines):
+        match = PROGRESS_LINE.match(line)
+        if match:
+            return match.group(1), int(match.group(2)), int(match.group(3))
+    return None
 
 
 def phase_statuses(project_root: Path) -> dict[int, str]:
@@ -113,71 +189,6 @@ def phase_statuses(project_root: Path) -> dict[int, str]:
     return statuses
 
 
-PHASE_STATUS_ICON = {"done": "✅", "running": "🟡", "pending": "⬜"}
-
-
-def _render_phase_stepper(project_root: Path) -> None:
-    statuses = phase_statuses(project_root)
-    for phase_number, label in PHASE_LABELS.items():
-        icon = PHASE_STATUS_ICON[statuses[phase_number]]
-        st.sidebar.markdown(f"{icon} {label}")
-
-
-def _get_or_create_password() -> str:
-    if not PASSWORD_FILE.is_file():
-        PASSWORD_FILE.write_text(secrets.token_hex(4), encoding="utf-8")
-    return PASSWORD_FILE.read_text(encoding="utf-8").strip()
-
-
-def _login_gate() -> bool:
-    if st.session_state.get("authenticated"):
-        return True
-
-    st.title("🧬 Genomepipe")
-    password = _get_or_create_password()
-    entered = st.text_input("رمز عبور", type="password")
-    if st.button("ورود"):
-        if entered == password:
-            st.session_state["authenticated"] = True
-            st.rerun()
-        else:
-            st.error("رمز اشتباه است.")
-    st.caption(f"رمز فعلی در فایل زیر ذخیره شده و قابل‌تغییره:\n{PASSWORD_FILE}")
-    return False
-
-
-def _latest_progress(log_lines: list[str]) -> tuple[str, int, int] | None:
-    for line in reversed(log_lines):
-        match = PROGRESS_LINE.match(line)
-        if match:
-            return match.group(1), int(match.group(2)), int(match.group(3))
-    return None
-
-
-def _render_status_tab(project_root: Path) -> None:
-    log_path = project_root / "output" / "logs" / "pipeline.log"
-
-    if st.button("🔄 تازه‌سازی"):
-        st.rerun()
-
-    if not log_path.is_file():
-        st.warning("هنوز فایل لاگی برای این پروژه ساخته نشده -- اجرا هنوز شروع نشده.")
-        return
-
-    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    progress = _latest_progress(lines)
-
-    if progress:
-        stage, current, total = progress
-        st.subheader(f"مرحلهٔ فعلی: {stage}")
-        st.progress(current / total, text=f"{current} از {total}  ({current / total * 100:.1f}٪)")
-    else:
-        st.info("هنوز مرحله‌ای با پیشرفت قابل‌شمارش دیده نشده.")
-
-    st.subheader("۳۰ خط آخر لاگ")
-    st.code("\n".join(lines[-30:]) or "(خالی)", language=None)
-
-
 def _reference_file(project_root: Path) -> Path:
     return project_root / "selected_reference_genome_id.txt"
 
@@ -187,144 +198,257 @@ def _load_saved_reference(project_root: Path) -> str | None:
     return path.read_text(encoding="utf-8").strip() if path.is_file() else None
 
 
-def _render_data_tab(project_root: Path, full_ids: tuple[str, ...], complete_ids: tuple[str, ...]) -> None:
-    st.subheader("داده‌های ورودی (فقط نمایش -- محاسبه‌شده از دیسک)")
-    col1, col2 = st.columns(2)
-    col1.metric("ژنوم‌های واقعی و یکتا (پس از حذف تکراری GCA/GCF)", len(full_ids))
-    col2.metric("زیرمجموعهٔ Complete Genome (برای phylogeny/pangenomics)", len(complete_ids))
-
-    st.divider()
-    st.subheader("انتخاب reference genome (برای فاز ۳: variant calling)")
-    suggestions = _suggest_reference_candidates(project_root, complete_ids)
-    saved = _load_saved_reference(project_root)
-    default_index = suggestions.index(saved) if saved in suggestions else 0
-    chosen = st.selectbox("پیشنهادها (اولویت با reference رسمی NCBI)", suggestions, index=default_index)
-
-    if st.button("💾 ذخیره به‌عنوان reference این پروژه"):
-        _reference_file(project_root).write_text(chosen, encoding="utf-8")
-        st.success(f"ذخیره شد: {chosen}")
-        st.rerun()
-
-    if saved:
-        st.caption(f"reference فعلاً ذخیره‌شده: {saved}")
-    else:
-        st.caption("هنوز هیچ reference ذخیره نشده -- برای فاز ۳ لازمه.")
+def _run_phase(project_name: str, phase_number: int, reference_genome_id: str | None) -> None:
+    command = [
+        sys.executable, str(PIPELINE_SCRIPT),
+        "--project", project_name,
+        "--phase", str(phase_number),
+    ]
+    if reference_genome_id:
+        command.extend(["--reference", reference_genome_id])
+    subprocess.Popen(
+        command,
+        cwd=str(ROOT),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
-def _render_run_tab(project_name: str, project_root: Path) -> None:
-    running_pid = find_running_pipeline_pid()
-
-    if running_pid is not None:
-        st.warning(
-            f"یک اجرای دیگه از run_full_pipeline_phased.py همین الان در حال اجراست "
-            f"(PID {running_pid}) -- تا وقتی تموم نشه، اجرای فاز جدید مسدوده تا "
-            f"دو فاز هم‌زمان روی خروجی‌های هم ننویسن."
-        )
-        st.info("پیشرفتش رو توی تب «وضعیت زنده» ببینید.")
-        return
-
-    saved_reference = _load_saved_reference(project_root)
-    statuses = phase_statuses(project_root)
-    st.success("هیچ اجرای دیگه‌ای در حال حاضر فعال نیست -- می‌تونید هر فازی رو شروع کنید.")
-
-    for phase_number, label in PHASE_LABELS.items():
-        needs_reference = phase_number == 3
-        already_done = statuses[phase_number] == "done"
-        disabled = (needs_reference and not saved_reference) or already_done
-        icon = PHASE_STATUS_ICON[statuses[phase_number]]
-        button_label = f"{icon} ▶️ {label}"
-        if already_done:
-            button_label += "  (قبلاً تمام شده)"
-        elif needs_reference and not saved_reference:
-            button_label += "  (اول باید reference رو توی تب «داده» ذخیره کنید)"
-        if st.button(button_label, key=f"run_phase_{phase_number}", disabled=disabled):
-            command = [
-                sys.executable, str(PIPELINE_SCRIPT),
-                "--project", project_name,
-                "--phase", str(phase_number),
-            ]
-            if saved_reference:
-                command.extend(["--reference", saved_reference])
-            subprocess.Popen(
-                command,
-                cwd=str(ROOT),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            st.success(f"{label} شروع شد -- برای دیدن پیشرفت به تب «وضعیت زنده» برید.")
-            st.rerun()
+def _go(view: str) -> None:
+    st.session_state["view"] = view
+    st.rerun()
 
 
-def _render_results_tab(project_root: Path) -> None:
-    output_root = project_root / "output"
-    if not output_root.is_dir():
-        st.info("هنوز پوشهٔ output ساخته نشده.")
-        return
+def _back_button() -> None:
+    if st.button("← Back"):
+        _go("home")
 
-    tsv_files = sorted(output_root.rglob("*.tsv"))
+
+def _render_results(output_root: Path, dirs: tuple[str, ...]) -> None:
+    st.subheader("Results")
+    tsv_files: list[Path] = []
+    for d in dirs:
+        folder = output_root / d
+        if folder.is_dir():
+            tsv_files.extend(sorted(folder.rglob("*.tsv")))
+
     if not tsv_files:
-        st.info("هنوز هیچ فایل نتیجهٔ TSV تولید نشده.")
+        st.info("No result files yet.")
         return
 
     labels = [str(f.relative_to(output_root)) for f in tsv_files]
-    chosen_label = st.selectbox("فایل خروجی", labels)
+    chosen_label = st.selectbox("Output file", labels)
     chosen_path = output_root / chosen_label
 
     try:
         df = pd.read_csv(chosen_path, sep="\t")
     except Exception as exc:  # noqa: BLE001 -- surfaced directly to the user, not swallowed
-        st.error(f"خطا در خواندن فایل: {exc}")
+        st.error(f"Error reading file: {exc}")
         return
 
     st.dataframe(df, use_container_width=True)
     st.download_button(
-        "⬇️ دانلود CSV",
+        "⬇️ Download CSV",
         df.to_csv(index=False).encode("utf-8"),
         file_name=Path(chosen_label).name.replace(".tsv", ".csv"),
     )
 
 
+def _icon_button(icon: str, label: str, key: str) -> bool:
+    """A big icon (custom CSS font-size, ~3x a normal button's text)
+    stacked above a normal-sized clickable label -- st.button() alone
+    renders its whole label at one uniform size, so the icon and the
+    label are two separate elements sharing one narrow column."""
+    st.markdown(
+        f"<div style='text-align:center; font-size:3.4rem; line-height:1.2;'>{icon}</div>",
+        unsafe_allow_html=True,
+    )
+    return st.button(label, key=key, use_container_width=True)
+
+
+def render_home() -> None:
+    st.markdown(
+        "<h1 style='font-size:3.2rem; margin-bottom:0;'>🧬 GENOMEPIPE</h1>",
+        unsafe_allow_html=True,
+    )
+    st.caption(APP_DESCRIPTION)
+    st.write("")
+
+    cols = st.columns(7)
+    for index, (phase_number, label) in enumerate(PHASE_SHORT_LABELS.items()):
+        with cols[index]:
+            if _icon_button(PHASE_ICONS[phase_number], label, key=f"nav_phase_{phase_number}"):
+                _go(f"phase_{phase_number}")
+
+    st.divider()
+    util_cols = st.columns(7)
+    with util_cols[0]:
+        if _icon_button("⏳", "Working", key="nav_working"):
+            _go("working")
+    with util_cols[1]:
+        if _icon_button("⚙️", "Settings", key="nav_settings"):
+            _go("settings")
+    with util_cols[2]:
+        if _icon_button("📖", "Help", key="nav_help"):
+            _go("help")
+
+
+def render_phase_page(phase_number: int, project_name: str, project_root: Path) -> None:
+    _back_button()
+    icon = PHASE_ICONS[phase_number]
+    st.header(f"{icon} {PHASE_LABELS[phase_number]}")
+
+    statuses = phase_statuses(project_root)
+    status = statuses[phase_number]
+    st.write(f"Status: {PHASE_STATUS_ICON[status]} **{status.capitalize()}**")
+
+    running_pid = find_running_pipeline_pid()
+    saved_reference = _load_saved_reference(project_root)
+    needs_reference = phase_number == 3
+
+    if running_pid is not None and status != "running":
+        st.warning(f"Another phase is currently running (PID {running_pid}). Please wait.")
+    elif needs_reference and not saved_reference:
+        st.warning("Set a reference genome in Settings first -- required for this phase.")
+    elif status == "running":
+        st.info("This phase is currently running. See Working for live progress.")
+    else:
+        button_label = "▶ Run again" if status == "done" else f"▶ Run {PHASE_LABELS[phase_number]}"
+        if status == "done":
+            st.success("This phase has already completed.")
+        if st.button(button_label):
+            _run_phase(project_name, phase_number, saved_reference)
+            st.success("Started -- see Working for live progress.")
+            st.rerun()
+
+    st.divider()
+    _render_results(project_root / "output", PHASE_OUTPUT_DIRS[phase_number])
+
+
+def render_working(project_root: Path) -> None:
+    _back_button()
+    st.header("⏳ Working")
+
+    if st.button("🔄 Refresh"):
+        st.rerun()
+
+    statuses = phase_statuses(project_root)
+    status_cols = st.columns(7)
+    for index, (phase_number, label) in enumerate(PHASE_LABELS.items()):
+        with status_cols[index]:
+            st.markdown(f"{PHASE_ICONS[phase_number]}\n\n{PHASE_STATUS_ICON[statuses[phase_number]]}")
+            st.caption(label.split(":")[0])
+
+    st.divider()
+
+    log_path = project_root / "output" / "logs" / "pipeline.log"
+    if not log_path.is_file():
+        st.info("No log file yet -- nothing has started.")
+        return
+
+    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    progress = _latest_progress(lines)
+
+    if progress:
+        stage, current, total = progress
+        st.subheader(f"Current stage: {stage}")
+        st.progress(current / total, text=f"{current} of {total}  ({current / total * 100:.1f}%)")
+    else:
+        st.info("No stage with countable progress seen yet.")
+
+    st.subheader("Last 30 log lines")
+    st.code("\n".join(lines[-30:]) or "(empty)", language=None)
+
+
+def render_settings(project_root: Path, full_ids: tuple[str, ...], complete_ids: tuple[str, ...]) -> None:
+    _back_button()
+    st.header("⚙️ Settings")
+
+    st.subheader("Input data (computed from disk)")
+    col1, col2 = st.columns(2)
+    col1.metric("Unique genomes (after GCA/GCF dedup)", len(full_ids))
+    col2.metric("Complete Genome subset (phylogeny/pangenomics)", len(complete_ids))
+
+    st.divider()
+    saved_reference = _load_saved_reference(project_root)
+
+    st.subheader("Reference genome (required for Phase 3: Variant Calling)")
+    suggestions = _suggest_reference_candidates(project_root, complete_ids)
+    default_index = suggestions.index(saved_reference) if saved_reference in suggestions else 0
+    chosen = st.selectbox("Suggestions (NCBI-designated reference preferred)", suggestions, index=default_index)
+
+    if st.button("💾 Save as this project's reference"):
+        _reference_file(project_root).write_text(chosen, encoding="utf-8")
+        st.success(f"Saved: {chosen}")
+        st.rerun()
+
+    if saved_reference:
+        st.caption(f"Currently saved reference: {saved_reference}")
+    else:
+        st.caption("No reference saved yet -- required for Phase 3.")
+
+
+def render_help() -> None:
+    _back_button()
+    st.header("📖 Help")
+    readme_path = ROOT / "README.md"
+    if readme_path.is_file():
+        st.markdown(readme_path.read_text(encoding="utf-8"))
+    else:
+        st.warning("README.md not found.")
+
+
+def _inject_background_css() -> None:
+    # config.toml sets a flat backgroundColor (Streamlit's theme system
+    # has no gradient option) -- this layers a multi-shade blue gradient
+    # on top of it, requested explicitly, without touching text/widget
+    # colors that the theme already controls.
+    st.markdown(
+        """
+        <style>
+        .stApp {
+            background: linear-gradient(160deg, #060B18 0%, #0B1B33 35%, #123258 70%, #163C66 100%);
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def main() -> None:
     st.set_page_config(page_title="Genomepipe", page_icon="🧬", layout="wide")
+    _inject_background_css()
 
     if REQUIRE_LOGIN and not _login_gate():
         st.stop()
 
     candidates = [c for c in _discover_project_candidates() if c[2] > 0]
     if not candidates:
-        st.error(f"هیچ پروژهٔ واقعی‌ای زیر {ROOT / 'projects'} پیدا نشد.")
+        st.error(f"No real project found under {ROOT / 'projects'}.")
         st.stop()
 
-    st.sidebar.title("🧬 Genomepipe")
-    project_name = st.sidebar.selectbox("پروژه", [c[0] for c in candidates])
+    if len(candidates) == 1:
+        project_name = candidates[0][0]
+    else:
+        project_name = st.selectbox("Project", [c[0] for c in candidates])
     project_root = next(c[1] for c in candidates if c[0] == project_name)
-    genome_count = next(c[2] for c in candidates if c[0] == project_name)
-    st.sidebar.caption(f"{genome_count} فایل ژنوم واقعی")
-
-    if REQUIRE_LOGIN and st.sidebar.button("خروج"):
-        st.session_state["authenticated"] = False
-        st.rerun()
-
-    st.sidebar.divider()
-    st.sidebar.subheader("وضعیت فازها")
-    _render_phase_stepper(project_root)
-    if st.sidebar.button("🔄 تازه‌سازی وضعیت"):
-        st.rerun()
 
     full_ids, complete_ids = compute_or_load_genome_selection(project_root)
 
-    tab_status, tab_run, tab_data, tab_results = st.tabs(
-        ["📊 وضعیت زنده", "▶️ اجرای فازها", "📥 داده و تنظیمات", "📁 نتایج"]
-    )
-    with tab_status:
-        _render_status_tab(project_root)
-    with tab_run:
-        _render_run_tab(project_name, project_root)
-    with tab_data:
-        _render_data_tab(project_root, full_ids, complete_ids)
-    with tab_results:
-        _render_results_tab(project_root)
+    view = st.session_state.get("view", "home")
+    if view == "home":
+        render_home()
+    elif view.startswith("phase_"):
+        render_phase_page(int(view.split("_", 1)[1]), project_name, project_root)
+    elif view == "working":
+        render_working(project_root)
+    elif view == "settings":
+        render_settings(project_root, full_ids, complete_ids)
+    elif view == "help":
+        render_help()
+    else:
+        render_home()
 
 
 if __name__ == "__main__":
