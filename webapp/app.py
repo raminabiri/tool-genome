@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import subprocess
 import sys
 from pathlib import Path
 
@@ -28,9 +29,16 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from run_full_pipeline_phased import _discover_project_candidates  # noqa: E402
+from run_full_pipeline_phased import (  # noqa: E402
+    PHASE_LABELS,
+    _discover_project_candidates,
+    _suggest_reference_candidates,
+    compute_or_load_genome_selection,
+    find_running_pipeline_pid,
+)
 
 PASSWORD_FILE = Path(__file__).resolve().parent / "password.txt"
+PIPELINE_SCRIPT = ROOT / "run_full_pipeline_phased.py"
 
 # A real log line this pipeline's own runner.py writes for every
 # per-genome loop, across every stage (Annotation, AMR, Virulence,
@@ -95,6 +103,79 @@ def _render_status_tab(project_root: Path) -> None:
     st.code("\n".join(lines[-30:]) or "(خالی)", language=None)
 
 
+def _reference_file(project_root: Path) -> Path:
+    return project_root / "selected_reference_genome_id.txt"
+
+
+def _load_saved_reference(project_root: Path) -> str | None:
+    path = _reference_file(project_root)
+    return path.read_text(encoding="utf-8").strip() if path.is_file() else None
+
+
+def _render_data_tab(project_root: Path, full_ids: tuple[str, ...], complete_ids: tuple[str, ...]) -> None:
+    st.subheader("داده‌های ورودی (فقط نمایش -- محاسبه‌شده از دیسک)")
+    col1, col2 = st.columns(2)
+    col1.metric("ژنوم‌های واقعی و یکتا (پس از حذف تکراری GCA/GCF)", len(full_ids))
+    col2.metric("زیرمجموعهٔ Complete Genome (برای phylogeny/pangenomics)", len(complete_ids))
+
+    st.divider()
+    st.subheader("انتخاب reference genome (برای فاز ۳: variant calling)")
+    suggestions = _suggest_reference_candidates(project_root, complete_ids)
+    saved = _load_saved_reference(project_root)
+    default_index = suggestions.index(saved) if saved in suggestions else 0
+    chosen = st.selectbox("پیشنهادها (اولویت با reference رسمی NCBI)", suggestions, index=default_index)
+
+    if st.button("💾 ذخیره به‌عنوان reference این پروژه"):
+        _reference_file(project_root).write_text(chosen, encoding="utf-8")
+        st.success(f"ذخیره شد: {chosen}")
+        st.rerun()
+
+    if saved:
+        st.caption(f"reference فعلاً ذخیره‌شده: {saved}")
+    else:
+        st.caption("هنوز هیچ reference ذخیره نشده -- برای فاز ۳ لازمه.")
+
+
+def _render_run_tab(project_name: str, project_root: Path) -> None:
+    running_pid = find_running_pipeline_pid()
+
+    if running_pid is not None:
+        st.warning(
+            f"یک اجرای دیگه از run_full_pipeline_phased.py همین الان در حال اجراست "
+            f"(PID {running_pid}) -- تا وقتی تموم نشه، اجرای فاز جدید مسدوده تا "
+            f"دو فاز هم‌زمان روی خروجی‌های هم ننویسن."
+        )
+        st.info("پیشرفتش رو توی تب «وضعیت زنده» ببینید.")
+        return
+
+    saved_reference = _load_saved_reference(project_root)
+    st.success("هیچ اجرای دیگه‌ای در حال حاضر فعال نیست -- می‌تونید هر فازی رو شروع کنید.")
+
+    for phase_number, label in PHASE_LABELS.items():
+        needs_reference = phase_number == 3
+        disabled = needs_reference and not saved_reference
+        button_label = f"▶️ {label}"
+        if disabled:
+            button_label += "  (اول باید reference رو توی تب «داده» ذخیره کنید)"
+        if st.button(button_label, key=f"run_phase_{phase_number}", disabled=disabled):
+            command = [
+                sys.executable, str(PIPELINE_SCRIPT),
+                "--project", project_name,
+                "--phase", str(phase_number),
+            ]
+            if saved_reference:
+                command.extend(["--reference", saved_reference])
+            subprocess.Popen(
+                command,
+                cwd=str(ROOT),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            st.success(f"{label} شروع شد -- برای دیدن پیشرفت به تب «وضعیت زنده» برید.")
+            st.rerun()
+
+
 def _render_results_tab(project_root: Path) -> None:
     output_root = project_root / "output"
     if not output_root.is_dir():
@@ -145,9 +226,17 @@ def main() -> None:
         st.session_state["authenticated"] = False
         st.rerun()
 
-    tab_status, tab_results = st.tabs(["📊 وضعیت زنده", "📁 نتایج"])
+    full_ids, complete_ids = compute_or_load_genome_selection(project_root)
+
+    tab_status, tab_run, tab_data, tab_results = st.tabs(
+        ["📊 وضعیت زنده", "▶️ اجرای فازها", "📥 داده و تنظیمات", "📁 نتایج"]
+    )
     with tab_status:
         _render_status_tab(project_root)
+    with tab_run:
+        _render_run_tab(project_name, project_root)
+    with tab_data:
+        _render_data_tab(project_root, full_ids, complete_ids)
     with tab_results:
         _render_results_tab(project_root)
 

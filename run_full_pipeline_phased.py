@@ -74,8 +74,11 @@ as a follow-up, not folded in here silently.
 
 from __future__ import annotations
 
+import argparse
 import ast
 import csv
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -377,7 +380,100 @@ def phase_7_integration(config: Path, full_ids: tuple[str, ...]) -> None:
     _print_result("Phase 7 (integration)", result)
 
 
+PHASE_LABELS = {
+    1: "Phase 1: Annotation (Bakta)",
+    2: "Phase 2: AMR/virulence/TA/defense/mobile-elements/typing/plasmid-HGT",
+    3: "Phase 3: Variant calling (Snippy)",
+    4: "Phase 4: Phylogenomics (IQ-TREE)",
+    5: "Phase 5: Pangenomics (Panaroo)",
+    6: "Phase 6: PFGE simulation",
+    7: "Phase 7: Integrated multi-layer analysis",
+}
+
+
+def _build_phase_functions(
+    config: Path, full_ids: tuple[str, ...], complete_ids: tuple[str, ...], reference_genome_id: str | None
+) -> dict[int, "callable[[], None]"]:
+    return {
+        1: lambda: phase_1_annotation(config, full_ids),
+        2: lambda: phase_2_fast_screens(config, full_ids),
+        3: lambda: phase_3_variants(config, full_ids, complete_ids, reference_genome_id),
+        4: lambda: phase_4_phylogeny(config, complete_ids),
+        5: lambda: phase_5_pangenomics(config, complete_ids),
+        6: lambda: phase_6_pfge(config, full_ids),
+        7: lambda: phase_7_integration(config, full_ids),
+    }
+
+
+def find_running_pipeline_pid() -> int | None:
+    """A real, currently-running run_full_pipeline_phased.py process --
+    scanned directly from the live process table (not a lock file),
+    since the very first such process (started from a terminal before
+    any lock-file mechanism existed) never wrote one. Used both by this
+    script's own non-interactive --phase mode and by webapp/app.py
+    before offering to launch a phase, so a run started either way is
+    always visible to the other."""
+    try:
+        output = subprocess.run(
+            ["pgrep", "-f", "run_full_pipeline_phased.py"],
+            capture_output=True, text=True, timeout=5,
+        ).stdout
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return None
+    current_pid = os.getpid()
+    other_pids = [int(p) for p in output.split() if p.strip().isdigit() and int(p) != current_pid]
+    return other_pids[0] if other_pids else None
+
+
+def run_single_phase_noninteractive(
+    project_name: str, phase: int, reference_genome_id: str | None
+) -> None:
+    """Entry point for --project/--phase: runs exactly one phase with no
+    prompts, for webapp/app.py (or any other caller) to launch as a
+    detached subprocess. Refuses to start if another instance of this
+    script is already running anywhere -- two phases writing into the
+    same project's output/ at once is real data corruption risk, not a
+    hypothetical one."""
+    project_root = PROJECTS_ROOT / project_name
+    if not project_root.is_dir():
+        raise SystemExit(f"No such project directory: {project_root}")
+    config = project_root / "config" / "project.yaml"
+    if not config.is_file():
+        raise SystemExit(f"No config found at: {config}")
+
+    if phase == 3 and not reference_genome_id:
+        raise SystemExit("Phase 3 (variants) requires a reference genome_id.")
+
+    existing_pid = find_running_pipeline_pid()
+    if existing_pid is not None:
+        raise SystemExit(
+            f"Another run_full_pipeline_phased.py process is already running "
+            f"(PID {existing_pid}) -- refusing to start a second one."
+        )
+
+    full_ids, complete_ids = compute_or_load_genome_selection(project_root)
+    phase_functions = _build_phase_functions(config, full_ids, complete_ids, reference_genome_id)
+    print(f"Project: {project_root.name} | {PHASE_LABELS[phase]}")
+    phase_functions[phase]()
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--project", help="Project name under projects/ -- runs non-interactively with --phase")
+    parser.add_argument("--reference", help="Reference genome_id -- only required for --phase 3")
+    parser.add_argument(
+        "--phase", type=int, choices=sorted(PHASE_LABELS), help="Run exactly this phase, non-interactively, then exit"
+    )
+    args = parser.parse_args()
+
+    if args.phase is not None:
+        if not args.project:
+            parser.error("--phase requires --project")
+        run_single_phase_noninteractive(args.project, args.phase, args.reference)
+        return
+
+    # Interactive flow (default): asks project, reference, and confirms
+    # before each phase in order.
     project_root = select_project()
     config = project_root / "config" / "project.yaml"
     print(f"\nProject: {project_root.name}  (config: {config})\n")
@@ -394,30 +490,15 @@ def main() -> None:
         print("Stopped before starting.")
         return
 
-    phases = (
-        ("Phase 1: Annotation (Bakta)", lambda: phase_1_annotation(config, full_ids)),
-        (
-            "Phase 2: AMR/virulence/TA/defense/mobile-elements/typing/plasmid-HGT",
-            lambda: phase_2_fast_screens(config, full_ids),
-        ),
-        (
-            "Phase 3: Variant calling (Snippy)",
-            lambda: phase_3_variants(config, full_ids, complete_ids, reference_genome_id),
-        ),
-        ("Phase 4: Phylogenomics (IQ-TREE)", lambda: phase_4_phylogeny(config, complete_ids)),
-        ("Phase 5: Pangenomics (Panaroo)", lambda: phase_5_pangenomics(config, complete_ids)),
-        ("Phase 6: PFGE simulation", lambda: phase_6_pfge(config, full_ids)),
-        ("Phase 7: Integrated multi-layer analysis", lambda: phase_7_integration(config, full_ids)),
-    )
+    phase_functions = _build_phase_functions(config, full_ids, complete_ids, reference_genome_id)
+    print(f"\n{len(phase_functions)} phases total. You will be asked before each one starts.\n")
 
-    print(f"\n{len(phases)} phases total. You will be asked before each one starts.\n")
-
-    for index, (label, phase_fn) in enumerate(phases, 1):
+    for index in sorted(phase_functions):
         if index > 1:
-            if not _confirm(f"ادامه بده {label}؟ / Continue to {label}?"):
+            if not _confirm(f"ادامه بده {PHASE_LABELS[index]}؟ / Continue to {PHASE_LABELS[index]}?"):
                 print("Stopped by user. Re-run this script later to pick up from here.")
                 return
-        phase_fn()
+        phase_functions[index]()
 
     print("All 7 phases complete.")
 
