@@ -18,7 +18,7 @@ from modules.annotation.engine import (
     AnnotationEngine,
     AnnotationEngineConfig,
 )
-from modules.annotation.executor import execute_plan
+from modules.annotation.executor import AnnotationRunResult, execute_plan
 from modules.annotation.manifest import (
     create_annotation_manifest,
     save_annotation_manifest,
@@ -27,6 +27,7 @@ from modules.annotation.output_summary import (
     build_summary_row,
     write_annotation_summary,
 )
+from modules.annotation.output_validator import validate_annotation_output
 from modules.annotation.annotation_qc import (
     AnnotationQCCriteria,
     assess_annotation_quality,
@@ -330,6 +331,15 @@ def run_existing_project(
     annotation_conda_env: str | None = None,
     annotation_database: Path | None = None,
     execute_annotation: bool = False,
+    # For a phase-by-phase, multi-call run over the same project (annotate
+    # in one call, pause, then screen AMR/virulence/etc. in later calls
+    # without re-annotating): set this True on those later calls instead
+    # of execute_annotation, so annotation-derived layers below (AMR
+    # mechanism screening, virulence's IslandPath, the TA/defense/mobile-
+    # element Pfam layers, pangenomics, the variants-stage GenBank
+    # reference) still get real, already-computed data rather than
+    # silently running empty. Ignored if execute_annotation is also True.
+    reuse_existing_annotation: bool = False,
     annotation_qc_criteria: AnnotationQCCriteria | None = None,
     gene_catalog_feature_types: tuple[str, ...] = ("CDS",),
     execute_amr: bool = False,
@@ -391,6 +401,11 @@ def run_existing_project(
     variants_mapqual: int = 60,
     variants_basequal: int = 13,
     variant_qc_criteria: VariantQCCriteria | None = None,
+    # Same phase-by-phase pattern as reuse_existing_annotation: a prior
+    # call already ran variant calling for real and wrote snippy-core's
+    # core.aln to disk -- set this True on a later call that only wants
+    # phylogeny, instead of re-running snippy over every genome again.
+    reuse_existing_variants: bool = False,
     execute_phylogeny: bool = False,
     phylogeny_conda_env: str | None = None,
     phylogeny_bootstrap_replicates: int | None = 1000,
@@ -796,10 +811,18 @@ def run_existing_project(
         )
 
     # -------------------------------------------------
-    # 13. Annotation execution (opt-in)
+    # 13. Annotation execution (opt-in), or reuse of a prior real run
     #
-    # Actually invokes the annotation tool for each plan and records
-    # a manifest + validation result next to its own output files.
+    # execute_annotation actually invokes the annotation tool for each
+    # plan and records a manifest + validation result next to its own
+    # output files. reuse_existing_annotation is the alternative for a
+    # phase-by-phase, multi-call run over the same project (see
+    # run_existing_project's docstring): it rebuilds the same in-memory
+    # summary this call would have produced, from real output a prior
+    # call already wrote to disk, instead of either re-invoking the tool
+    # (which errors -- Bakta/Prokka own their --outdir and refuse to
+    # overwrite it) or silently leaving every annotation-derived layer
+    # below empty just because this particular call didn't annotate.
     # -------------------------------------------------
 
     annotation_success = 0
@@ -876,6 +899,48 @@ def run_existing_project(
                 plan.output_dir / "manifest.json",
             )
 
+    elif reuse_existing_annotation:
+        qc_criteria = annotation_qc_criteria or AnnotationQCCriteria()
+        total_annotation = len(annotation_plans)
+
+        for index, plan in enumerate(annotation_plans, 1):
+            validation = validate_annotation_output(
+                plan.genome_id, plan.output_dir, plan.tool.core_outputs
+            )
+            run_result = AnnotationRunResult(
+                genome_id=plan.genome_id,
+                executed=False,
+                returncode=0 if validation.valid else None,
+                stderr="",
+                validation=validation,
+            )
+            summary_row = build_summary_row(plan, run_result)
+            summary_rows.append(summary_row)
+
+            if validation.valid:
+                annotation_success += 1
+            else:
+                annotation_failed += 1
+                logger.warning(
+                    "Annotation reuse %d/%d: %s has no valid existing output (missing: %s) "
+                    "-- run with execute_annotation=True first.",
+                    index, total_annotation, plan.genome_id,
+                    ", ".join(validation.missing_files),
+                )
+
+            qc_result = assess_annotation_quality(summary_row, qc_criteria)
+
+            if qc_result.passed:
+                annotation_qc_pass += 1
+            else:
+                annotation_qc_fail += 1
+
+        logger.info(
+            "Annotation reuse: %d/%d genome(s) had valid existing output",
+            annotation_success, total_annotation,
+        )
+
+    if summary_rows:
         write_annotation_summary(
             tuple(summary_rows),
             annotation_root / "annotation_summary.tsv",
@@ -1628,6 +1693,18 @@ def run_existing_project(
             else:
                 variant_qc_fail += 1
 
+    if core_alignment_path is None and reuse_existing_variants:
+        reused_core_aln = output_root / "variants" / "core" / "core.aln"
+        if reused_core_aln.is_file():
+            core_alignment_path = reused_core_aln
+            logger.info("Variant calling reuse: found existing core-genome alignment at %s", reused_core_aln)
+        else:
+            logger.warning(
+                "Variant calling reuse requested but no existing core-genome alignment found at %s "
+                "-- run with execute_variants=True first.",
+                reused_core_aln,
+            )
+
     # -------------------------------------------------
     # 21. Phylogenomics & Lineage Analysis (opt-in)
     #
@@ -1657,7 +1734,8 @@ def run_existing_project(
     if execute_phylogeny and core_alignment_path is None:
         logger.info(
             "Phylogeny skipped: no core-genome alignment available "
-            "(requires execute_variants=True with a successful snippy-core run)."
+            "(requires execute_variants=True with a successful snippy-core run, "
+            "or reuse_existing_variants=True against a prior such run)."
         )
     elif execute_phylogeny:
         phylogeny_root = output_root / "phylogeny"

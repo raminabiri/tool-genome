@@ -220,6 +220,91 @@ def test_runner_applies_strict_annotation_qc_criteria(tmp_path: Path, monkeypatc
     assert result.annotation_qc_fail == 1
 
 
+def _fake_execute_plan_writes_full_bakta_output(plan, timeout=None):
+    plan.output_dir.mkdir(parents=True, exist_ok=True)
+    (plan.output_dir / "genome.gff3").write_text(
+        "##gff-version 3\n"
+        "contig1\tbakta\tCDS\t1\t99\t.\t+\t0\tID=g1;locus_tag=g1;gene=nusB;product=NusB protein\n"
+        "##FASTA\n>contig1\nACGT\n",
+        encoding="utf-8",
+    )
+    (plan.output_dir / "genome.gbff").write_text("LOCUS       placeholder\n//\n", encoding="utf-8")
+    (plan.output_dir / "genome.faa").write_text(">g1\nMKT\n", encoding="utf-8")
+    (plan.output_dir / "genome.fna").write_text(">contig1\nACGT\n", encoding="utf-8")
+    return AnnotationRunResult(
+        genome_id=plan.genome_id,
+        executed=True,
+        returncode=0,
+        stderr="",
+        validation=AnnotationValidationResult(plan.genome_id, valid=True, missing_files=()),
+    )
+
+
+def test_runner_reuses_existing_annotation_across_separate_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Phase-by-phase runs annotate in one call, then screen AMR/virulence/
+    etc. in later calls without re-annotating (Bakta/Prokka would error on
+    an --outdir they already own). reuse_existing_annotation must rebuild
+    the same real gene catalog/functional annotation from the real output
+    the first call already wrote to disk, without invoking the tool again."""
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    monkeypatch.setattr(runner_module, "execute_plan", _fake_execute_plan_writes_full_bakta_output)
+
+    first = run_existing_project(config, annotation_tool="bakta", execute_annotation=True)
+    assert first.annotation_success == 1
+    assert first.gene_catalog_entries == 1
+
+    def _fail_if_called(plan, timeout=None):
+        raise AssertionError("execute_plan must not be called when reusing existing annotation")
+
+    monkeypatch.setattr(runner_module, "execute_plan", _fail_if_called)
+
+    second = run_existing_project(
+        config,
+        annotation_tool="bakta",
+        execute_annotation=False,
+        reuse_existing_annotation=True,
+    )
+
+    assert second.annotation_success == 1
+    assert second.annotation_failed == 0
+    assert second.gene_catalog_entries == 1
+    assert second.functional_annotation_entries == 1
+
+    catalog = project / "output" / "annotation" / "gene_catalog.tsv"
+    catalog_lines = catalog.read_text(encoding="utf-8").splitlines()
+    assert "nusB" in catalog_lines[1]
+
+
+def test_runner_reuse_existing_annotation_reports_missing_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """If nothing was ever annotated for real, reuse must not fabricate a
+    result -- it should report the genome as failed/missing, the same way
+    a first, un-annotated call would."""
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def _fail_if_called(plan, timeout=None):
+        raise AssertionError("execute_plan must not be called when reusing existing annotation")
+
+    monkeypatch.setattr(runner_module, "execute_plan", _fail_if_called)
+
+    result = run_existing_project(
+        config,
+        annotation_tool="bakta",
+        execute_annotation=False,
+        reuse_existing_annotation=True,
+    )
+
+    assert result.annotation_success == 0
+    assert result.annotation_failed == 1
+    assert result.gene_catalog_entries == 0
+
+
 def test_runner_executes_amr_screen_and_writes_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     project = tmp_path / "demo"
     config = _write_minimal_project(project)
@@ -1027,6 +1112,81 @@ def test_runner_phylogeny_skipped_without_core_alignment(tmp_path: Path):
 
     assert result.phylogeny_built is False
     assert not (project / "output" / "phylogeny").exists()
+
+
+def test_runner_reuses_existing_variants_for_phylogeny_across_separate_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Same phase-by-phase pattern as annotation reuse: variant calling
+    (snippy) runs for real in one call and writes core.aln to disk; a
+    later, separate call can build phylogeny from it via
+    reuse_existing_variants without re-running snippy over every genome."""
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    def fake_execute_snippy(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / "snps.txt").write_text(
+            "Reference\t/fake/ref.fna\nVariant-SNP\t1\nVariantTotal\t1\n", encoding="utf-8"
+        )
+        return SnippyResult(genome_id=plan.genome_id, executed=True, returncode=0, stderr="")
+
+    def fake_execute_snippy_core(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.txt").write_text(
+            "ID\tLENGTH\tALIGNED\tUNALIGNED\tVARIANT\tHET\tMASKED\tLOWCOV\n"
+            "g2\t18\t18\t0\t1\t0\t0\t0\n",
+            encoding="utf-8",
+        )
+        (plan.output_dir / f"{plan.prefix}.aln").write_text(
+            ">g2\nATGCGCATGCGCATGCGC\n>Reference\nATGCGCATGCGCATGCGC\n", encoding="utf-8"
+        )
+        return SnippyCoreResult(executed=True, returncode=0, stderr="")
+
+    def fake_execute_iqtree(plan, timeout=None):
+        plan.output_dir.mkdir(parents=True, exist_ok=True)
+        (plan.output_dir / f"{plan.prefix}.treefile").write_text(
+            "(g2:0.1,Reference:0.1);", encoding="utf-8"
+        )
+        (plan.output_dir / f"{plan.prefix}.iqtree").write_text(
+            "Best-fit model according to BIC: TVM+ASC\n", encoding="utf-8"
+        )
+        return IQTreeResult(executed=True, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_snippy", fake_execute_snippy)
+    monkeypatch.setattr(runner_module, "execute_snippy_core", fake_execute_snippy_core)
+
+    first = run_existing_project(config, execute_variants=True)
+    assert first.core_genome_genomes == 1
+    assert (project / "output" / "variants" / "core" / "core.aln").is_file()
+
+    def _fail_if_snippy_called(plan, timeout=None):
+        raise AssertionError("snippy must not be re-run when reusing existing variants")
+
+    monkeypatch.setattr(runner_module, "execute_snippy", _fail_if_snippy_called)
+    monkeypatch.setattr(runner_module, "execute_snippy_core", _fail_if_snippy_called)
+    monkeypatch.setattr(runner_module, "execute_iqtree", fake_execute_iqtree)
+
+    second = run_existing_project(
+        config,
+        reuse_existing_variants=True,
+        execute_phylogeny=True,
+        lineage_distance_threshold=10.0,
+        cluster_distance_threshold=0.1,
+    )
+
+    assert second.phylogeny_built is True
+    assert second.phylogeny_taxa == 2
+    assert second.lineages_assigned == 2
+
+
+def test_runner_reuse_existing_variants_without_prior_run_skips_phylogeny(tmp_path: Path):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    result = run_existing_project(config, reuse_existing_variants=True, execute_phylogeny=True)
+
+    assert result.phylogeny_built is False
 
 
 def test_runner_runs_plasmid_hgt_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

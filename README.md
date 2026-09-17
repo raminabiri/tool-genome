@@ -60,6 +60,8 @@ If the PFGE stage is selected, the wizard also asks which real restriction enzym
 
 To drive the pipeline directly from Python instead of the wizard, call `modules.core.runner.run_existing_project` — every keyword argument the wizard can set is a parameter there; see `modules/core/pipeline_stages.py` for the exact stage → parameter mapping.
 
+For a large real collection, a single call running every stage end-to-end may not be practical to wait on (or resume if interrupted). `run_existing_project` can instead be called once per phase, checking in between: `execute_annotation=True` in one call (by far the slowest stage per genome), then later calls with `execute_annotation=False, reuse_existing_annotation=True` for AMR/virulence/toxin-antitoxin/defense/mobile-elements/pangenomics — this rebuilds the same real gene catalog/functional annotation those stages need from the annotation output already on disk, rather than either re-invoking Bakta/Prokka (which refuse to overwrite an `--outdir` they already own) or silently running those stages against no data. `reuse_existing_variants=True` does the same for phylogeny against an already-computed `snippy-core` alignment. Stages with no same-call dependency on another stage's in-memory result (typing, PFGE, and Phase 17's integration, which is itself a decoupled join over every earlier phase's output files) need neither flag.
+
 ## Design principles
 
 These principles are enforced by convention and code review rather than by automated tooling, and are therefore stated explicitly below:
