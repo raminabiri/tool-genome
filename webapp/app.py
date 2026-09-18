@@ -39,6 +39,7 @@ from run_full_pipeline_phased import (  # noqa: E402
     _suggest_reference_candidates,
     compute_or_load_genome_selection,
     find_running_pipeline_pid,
+    stop_running_pipeline,
 )
 from modules.core.cli import EXECUTABLE_DOWNLOAD_SOURCES, slugify_project_name  # noqa: E402
 from modules.qc.input_manager import GenomeInputManager  # noqa: E402
@@ -319,15 +320,21 @@ def _icon_link(icon: str, label: str, view: str, warning: str | None = None) -> 
     the label -- used to flag a stage whose hard prerequisite (see
     PHASE_HARD_PREREQUISITES) has not completed yet, still clickable
     (running it anyway is allowed, just not useful), not disabled."""
+    # Built as ONE unindented line deliberately: Streamlit's markdown
+    # renderer treats a 4+-space-indented line as a Markdown code block
+    # (standard Markdown rule) before it ever gets to the raw-HTML pass
+    # -- a multi-line, indented f-string here made the closing </a> (and
+    # anything past the first line) render as literal visible text
+    # instead of real HTML, breaking every icon link in the app.
     warning_html = f'<div class="gp-icon-warning">{warning}</div>' if warning else ""
-    st.markdown(
-        f"""<a href="?view={view}" target="_self" class="gp-icon-link">
-                <div class="gp-icon-glyph">{icon}</div>
-                <div class="gp-icon-label">{label}</div>
-                {warning_html}
-            </a>""",
-        unsafe_allow_html=True,
+    html = (
+        f'<a href="?view={view}" target="_self" class="gp-icon-link">'
+        f'<div class="gp-icon-glyph">{icon}</div>'
+        f'<div class="gp-icon-label">{label}</div>'
+        f'{warning_html}'
+        f'</a>'
     )
+    st.markdown(html, unsafe_allow_html=True)
 
 
 def _top_bar() -> None:
@@ -482,7 +489,7 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
     name_col, status_col = st.columns([1, 3])
 
     with name_col:
-        st.text_input("Project", value=project_name, disabled=True, label_visibility="collapsed")
+        st.markdown(f'<div class="gp-status-box">{project_name}</div>', unsafe_allow_html=True)
 
     progress = phase_progress(project_root)
     live_stage = next((n for n, info in progress.items() if info["live"]), None)
@@ -493,16 +500,17 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
     with status_col:
         if live_stage is not None:
             info = progress[live_stage]
-            st.info(f"🟡 {PHASE_LABELS[live_stage]} -- {info['current']}/{info['total']} (running now)")
+            status_text = f"🟡 {PHASE_LABELS[live_stage]} — {info['current']}/{info['total']} (running now)"
         elif interrupted_stage is not None:
             info = progress[interrupted_stage]
-            st.warning(
-                f"⏸ {PHASE_LABELS[interrupted_stage]} -- {info['current']}/{info['total']} "
-                f"(interrupted -- ready to continue)"
+            status_text = (
+                f"⏸ {PHASE_LABELS[interrupted_stage]} — {info['current']}/{info['total']} "
+                f"(interrupted — ready to continue)"
             )
         else:
             done_count = sum(1 for info in progress.values() if info["status"] == "done")
-            st.write(f"{done_count}/{len(progress)} stages complete. Nothing currently in progress.")
+            status_text = f"{done_count}/{len(progress)} stages complete. Nothing currently in progress."
+        st.markdown(f'<div class="gp-status-box">{status_text}</div>', unsafe_allow_html=True)
 
     if interrupted_stage is not None:
         saved_reference = _load_saved_reference(project_root) if interrupted_stage == 8 else None
@@ -510,6 +518,29 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
             _run_phase(project_name, interrupted_stage, saved_reference)
             st.success("Resumed -- see Working for live progress.")
             st.rerun()
+
+    if live_stage is not None:
+        if st.session_state.get("confirm_stop"):
+            st.warning(
+                "This stops the currently-running stage right where it is. Already-completed "
+                "genomes are safe (skip_existing_annotation-style resume) -- only the genome in "
+                "progress right now is lost, and it will simply be redone on the next run."
+            )
+            confirm_col, cancel_col = st.columns(2)
+            with confirm_col:
+                if st.button("⏹ Confirm Stop", type="primary"):
+                    stopped, message = stop_running_pipeline()
+                    st.session_state["confirm_stop"] = False
+                    (st.success if stopped else st.error)(message)
+                    st.rerun()
+            with cancel_col:
+                if st.button("Cancel"):
+                    st.session_state["confirm_stop"] = False
+                    st.rerun()
+        else:
+            if st.button("⏹ Stop"):
+                st.session_state["confirm_stop"] = True
+                st.rerun()
 
 
 def render_home(project_name: str, project_root: Path) -> None:
@@ -702,6 +733,18 @@ def _inject_page_css() -> None:
             font-size: 0.72rem;
             color: #F59E0B;
             margin-top: 3px;
+        }
+        .gp-status-box {
+            background: rgba(59, 130, 246, 0.12);
+            border-left: 4px solid #3B82F6;
+            border-radius: 6px;
+            padding: 0.9rem 1rem;
+            color: #3B82F6;
+            font-size: 0.95rem;
+            display: flex;
+            align-items: center;
+            min-height: 3.4rem;
+            box-sizing: border-box;
         }
         </style>
         """,

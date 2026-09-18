@@ -80,6 +80,7 @@ import argparse
 import ast
 import csv
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -539,6 +540,49 @@ def find_running_pipeline_pid() -> int | None:
     current_pid = os.getpid()
     other_pids = [int(p) for p in output.split() if p.strip().isdigit() and int(p) != current_pid]
     return other_pids[0] if other_pids else None
+
+
+def stop_running_pipeline() -> tuple[bool, str]:
+    """Stops the real, currently-running run_full_pipeline_phased.py
+    process AND its real child process (e.g. Bakta) -- execute_plan()
+    runs the external tool via a blocking subprocess.run(), so killing
+    only the Python parent would orphan an expensive real tool run,
+    leaving it going invisibly in the background rather than actually
+    stopping.
+
+    Uses a real process-group kill only when the target genuinely is its
+    own group leader (true for a run the web UI itself launched, via
+    start_new_session=True) -- for a run started directly in a user's
+    own terminal (part of that shell's process group), a group kill
+    would risk taking down the shell too, so it instead finds and kills
+    the target's real child processes individually, then the target
+    itself."""
+    pid = find_running_pipeline_pid()
+    if pid is None:
+        return False, "Nothing is currently running."
+
+    try:
+        is_own_group_leader = os.getpgid(pid) == pid
+    except ProcessLookupError:
+        return False, "That process is already gone."
+
+    try:
+        if is_own_group_leader:
+            os.killpg(pid, signal.SIGTERM)
+        else:
+            child_output = subprocess.run(
+                ["pgrep", "-P", str(pid)], capture_output=True, text=True, timeout=5,
+            ).stdout
+            for child_pid in (int(p) for p in child_output.split() if p.strip().isdigit()):
+                try:
+                    os.kill(child_pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return False, "That process is already gone."
+
+    return True, f"Sent a stop signal to PID {pid} (and its real child process, if any)."
 
 
 def run_single_phase_noninteractive(
