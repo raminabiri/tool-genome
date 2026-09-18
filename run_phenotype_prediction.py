@@ -13,11 +13,17 @@ honest, documented gap, not a hidden one.
 
 Usage:
     .venv/bin/python3 run_phenotype_prediction.py --project NAME \
-        --labels /path/to/labels.tsv [--model random_forest|logistic_regression]
+        --target "AMR resistance" --labels /path/to/labels.tsv \
+        [--model random_forest|logistic_regression]
 
 labels.tsv: two columns, tab-separated, header "genome_id\tlabel" --
 genome_id must match this project's own real genome_ids (as they
-appear in integration/integrated_genome_data.tsv).
+appear in integration/integrated_genome_data.tsv). --target is just a
+name for record-keeping (e.g. "AMR resistance", "virulence potential")
+-- it does not change what's computed; the same generic classifier runs
+regardless, real labels always come from --labels. Results for
+different targets are kept side by side under
+output/ml_prediction/<slugified target>/, never overwriting each other.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+from modules.core.cli import slugify_project_name  # noqa: E402
 from modules.core.config import build_context  # noqa: E402
 from modules.ml_prediction.classifier import MODEL_BUILDERS, train_and_evaluate  # noqa: E402
 from modules.ml_prediction.feature_matrix import build_feature_matrix, load_integrated_rows  # noqa: E402
@@ -59,6 +66,7 @@ def load_labels(path: Path) -> dict[str, str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--project", required=True, help="Project name under projects/")
+    parser.add_argument("--target", default="prediction", help='Name for this target, e.g. "AMR resistance"')
     parser.add_argument("--labels", required=True, type=Path, help="Real phenotype labels TSV (genome_id, label)")
     parser.add_argument("--model", default="random_forest", choices=sorted(MODEL_BUILDERS))
     args = parser.parse_args()
@@ -88,10 +96,12 @@ def main() -> None:
     print(f"Balanced accuracy (cross-validated): {result.balanced_accuracy:.3f}")
     print("Top features:", ", ".join(name for name, _ in result.feature_importances[:5]))
 
-    output_dir = context.output_root / "ml_prediction"
+    # slugify_project_name is a plain, project-agnostic slugifier despite
+    # its name (modules.core.cli) -- reused here for the target name too.
+    output_dir = context.output_root / "ml_prediction" / slugify_project_name(args.target)
     write_predictions(result, output_dir / "predictions.tsv")
     write_feature_importances(result, output_dir / "feature_importances.tsv")
-    write_summary(result, output_dir / "summary.txt")
+    write_summary(result, output_dir / "summary.txt", target=args.target)
     print(f"Written to {output_dir}/")
 
 

@@ -31,14 +31,17 @@ def write_feature_importances(result: PredictionResult, output: Path) -> None:
     output.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def write_summary(result: PredictionResult, output: Path) -> None:
+def write_summary(result: PredictionResult, output: Path, target: str | None = None) -> None:
     """Short templated plain-text summary -- explicitly not a generated
     narrative, same honest pattern as
     modules.integration.interpretation_report."""
     output.parent.mkdir(parents=True, exist_ok=True)
     n = len(result.genome_ids)
     top_features = ", ".join(name for name, _ in result.feature_importances[:5])
-    lines = [
+    lines = []
+    if target:
+        lines.append(f"Target: {target}")
+    lines += [
         f"Model: {result.model_type}",
         f"Cross-validation: {result.cv_strategy}",
         f"Genomes with a real label used: {n}",

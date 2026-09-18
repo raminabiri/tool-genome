@@ -20,6 +20,8 @@ Then open the URL it prints (usually http://localhost:8501).
 
 from __future__ import annotations
 
+import csv
+import io
 import re
 import secrets
 import subprocess
@@ -43,8 +45,23 @@ from run_full_pipeline_phased import (  # noqa: E402
     stop_running_pipeline,
 )
 from modules.core.cli import EXECUTABLE_DOWNLOAD_SOURCES, slugify_project_name  # noqa: E402
+from modules.core.pipeline_phases import (  # noqa: E402
+    PHASE_HARD_PREREQUISITES,
+    PHASE_ICONS,
+    PHASE_OUTPUT_DIRS,
+    PHASE_OUTPUT_MARKERS,
+    PHASE_SHORT_LABELS,
+    PHASE_STATUS_ICON,
+)
 from modules.download.biosample_metadata import load_biosample_metadata_as_epi_raw  # noqa: E402
 from modules.download.manifest import load_manifest, summarize_by_source  # noqa: E402
+from modules.ml_prediction.classifier import MODEL_BUILDERS, train_and_evaluate  # noqa: E402
+from modules.ml_prediction.feature_matrix import build_feature_matrix, load_integrated_rows  # noqa: E402
+from modules.ml_prediction.ml_report import (  # noqa: E402
+    write_feature_importances,
+    write_predictions,
+    write_summary,
+)
 from modules.qc.input_manager import GenomeInputManager  # noqa: E402
 from get_genomes import find_running_download_pid  # noqa: E402
 
@@ -108,95 +125,13 @@ STAGE_TO_PHASE = {
     "PFGE": 12,
 }
 
-# One real output file per stage whose existence means that stage's
-# run_existing_project call actually completed -- checked directly on
-# disk, not inferred from log text.
-PHASE_OUTPUT_MARKERS = {
-    1: "annotation/annotation_summary.tsv",
-    2: "amr/amr_report.tsv",
-    3: "virulence/virulence_report.tsv",
-    4: "toxin_antitoxin/ta_report.tsv",
-    5: "defense/defense_report.tsv",
-    6: "mobile_elements/mobile_element_report.tsv",
-    7: "typing/mlst_calls.tsv",
-    8: "variants/variant_summary.tsv",
-    9: "phylogeny/lineage_assignments.tsv",
-    10: "plasmid_hgt/plasmid_classification.tsv",
-    11: "pangenomics/pangenome_stats.tsv",
-    12: "pfge/pfge_fragments.tsv",
-    13: "integration/integrated_genome_data.tsv",
-}
-
-# Real output subfolder each stage's own Results section reads from.
-# Plasmid & HGT re-screens mobile elements internally but its Results
-# page shows only its own real plasmid_hgt/ output -- mobile_elements/
-# already has its own dedicated stage page.
-PHASE_OUTPUT_DIRS = {
-    1: ("annotation",),
-    2: ("amr",),
-    3: ("virulence",),
-    4: ("toxin_antitoxin",),
-    5: ("defense",),
-    6: ("mobile_elements",),
-    7: ("typing",),
-    8: ("variants",),
-    9: ("phylogeny",),
-    10: ("plasmid_hgt",),
-    11: ("pangenomics",),
-    12: ("pfge",),
-    13: ("integration",),
-}
-
-# Short display names for the home page's icon grid -- PHASE_LABELS
-# (imported from run_full_pipeline_phased) are full descriptions meant
-# for a stage's own detail page header, too long for a narrow icon tile.
-PHASE_SHORT_LABELS = {
-    1: "Annotation",
-    2: "AMR",
-    3: "Virulence",
-    4: "Toxin-Antitoxin",
-    5: "CRISPR-Cas & Defense",
-    6: "Mobile Elements",
-    7: "MLST",
-    8: "Variant Calling",
-    9: "Phylogenomics",
-    10: "Plasmid & HGT",
-    11: "Pangenomics",
-    12: "PFGE",
-    13: "Integration",
-}
-
-# One icon per stage, picked to match what it actually does.
-PHASE_ICONS = {
-    1: "🧬",  # Annotation -- the genome itself
-    2: "🛡️",  # AMR -- resistance
-    3: "☣️",  # Virulence -- pathogenicity factors
-    4: "⚔️",  # Toxin-Antitoxin -- opposing gene pair
-    5: "✂️",  # CRISPR-Cas & Defense -- CRISPR's own cutting/editing imagery
-    6: "🔀",  # Mobile Elements -- transposition/movement within the genome
-    7: "🏷️",  # MLST -- typing/classification tag
-    8: "🧪",  # Variant Calling -- experimental/lab comparison
-    9: "🌳",  # Phylogenomics -- a tree, literally
-    10: "🔌",  # Plasmid & HGT -- transfer/connection between genomes
-    11: "🧩",  # Pangenomics -- gene-family composition, pieces fitting together
-    12: "⚡",  # PFGE -- Pulsed-Field Gel Electrophoresis, literally electric pulses
-    13: "🔗",  # Integration -- linking every layer together
-}
-
-PHASE_STATUS_ICON = {"done": "✅", "running": "🟡", "pending": "⬜"}
-
-# Stages that produce an empty or skipped result -- not a crash, just
-# nothing real to show -- without a specific earlier stage's real output
-# already on disk. Most stages only *benefit* from Annotation having run
-# (e.g. AMR's core AMRFinderPlus/CARD screening works standalone; only
-# its extra mechanism-keyword layer needs the gene catalog) rather than
-# strictly requiring it, so only the two genuinely hard, all-or-nothing
-# dependencies are listed: Phylogenomics needs Variant Calling's real
-# core-genome alignment, and Pangenomics needs 2+ real annotated genomes.
-PHASE_HARD_PREREQUISITES = {
-    9: 8,   # Phylogenomics <- Variant Calling
-    11: 1,  # Pangenomics <- Annotation
-}
+# The rest of the 13-stage data (labels/icons/output-file locations)
+# lives in modules.core.pipeline_phases now -- shared with
+# modules.project_report, which needs the exact same "what output file
+# means this stage is done" facts to write its narrative report. Only
+# this webapp needs live progress parsing (STAGE_TO_PHASE above), since
+# a narrative report only ever asks "done or not," never "what's the
+# live %."
 
 
 def _get_or_create_password() -> str:
@@ -574,6 +509,7 @@ def render_home(project_name: str, project_root: Path) -> None:
             warning = f"⚠ needs {PHASE_SHORT_LABELS[prereq_number]}"
         phase_items.append((PHASE_ICONS[phase_number], label, f"phase_{phase_number}", warning))
     phase_items.append(("📄", "Report", "report"))
+    phase_items.append(("🧠", "ML Prediction", "ml_prediction"))
     _render_icon_grid(phase_items)
 
     st.divider()
@@ -772,6 +708,105 @@ def render_report(project_name: str, project_root: Path, full_ids: tuple[str, ..
                 st.markdown(f"- `{tsv_file.relative_to(project_root)}`{count_text}")
 
 
+def _parse_labels_upload(uploaded_file) -> dict[str, str]:
+    """uploaded_file is a Streamlit UploadedFile (file-like, bytes) --
+    same genome_id/label TSV contract as run_phenotype_prediction.py's
+    load_labels(), just reading from memory instead of a path."""
+    text = uploaded_file.getvalue().decode("utf-8")
+    reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+    if reader.fieldnames is None or "genome_id" not in reader.fieldnames or "label" not in reader.fieldnames:
+        raise ValueError('Labels file must have a header line: "genome_id<TAB>label"')
+    labels: dict[str, str] = {}
+    for row in reader:
+        genome_id = (row.get("genome_id") or "").strip()
+        label = (row.get("label") or "").strip()
+        if genome_id and label:
+            labels[genome_id] = label
+    return labels
+
+
+def _ml_prediction_dir(project_root: Path) -> Path:
+    return project_root / "output" / "ml_prediction"
+
+
+def _render_ml_result(target_dir: Path) -> None:
+    summary_file = target_dir / "summary.txt"
+    if summary_file.is_file():
+        st.text(summary_file.read_text(encoding="utf-8"))
+
+    predictions_file = target_dir / "predictions.tsv"
+    if predictions_file.is_file():
+        st.markdown("**Per-genome cross-validated predictions**")
+        st.dataframe(pd.read_csv(predictions_file, sep="\t"), use_container_width=True)
+
+    importances_file = target_dir / "feature_importances.tsv"
+    if importances_file.is_file():
+        st.markdown("**Feature importances**")
+        st.dataframe(pd.read_csv(importances_file, sep="\t"), use_container_width=True)
+
+
+def render_ml_prediction(project_name: str, project_root: Path) -> None:
+    """Genotype -> phenotype prediction (modules.ml_prediction), built on
+    Phase 17's real integrated data. Real phenotype labels ALWAYS come
+    from a file the user uploads here -- whatever "target" name is
+    picked (AMR resistance, virulence potential, or anything else) is
+    just a label for organizing results; this page cannot invent or
+    guess real labels for you, same contract as run_phenotype_prediction.py."""
+    _top_bar()
+    st.header("🧠 ML Prediction")
+    st.caption(
+        "Beyond the audited roadmap. Trains a genotype→phenotype classifier on this project's "
+        "real Phase 17 integrated data -- but only once you supply real phenotype labels below "
+        "(drug susceptibility, virulence potential, outbreak risk, or anything else you have real "
+        "records for). Nothing here fetches or invents labels."
+    )
+
+    integration_tsv = project_root / "output" / "integration" / "integrated_genome_data.tsv"
+    rows = load_integrated_rows(integration_tsv)
+    if not rows:
+        st.warning("No real Integration output yet -- run the Integration phase first.")
+        return
+    st.caption(f"{len(rows)} real genome(s) available from {integration_tsv.relative_to(project_root)}")
+    feature_matrix = build_feature_matrix(rows)
+
+    ml_dir = _ml_prediction_dir(project_root)
+    existing_targets = sorted(p.name for p in ml_dir.iterdir() if p.is_dir()) if ml_dir.is_dir() else []
+    if existing_targets:
+        st.subheader("Previous predictions")
+        for target_slug in existing_targets:
+            with st.expander(target_slug):
+                _render_ml_result(ml_dir / target_slug)
+
+    st.divider()
+    st.subheader("Run a new prediction")
+    target_name = st.text_input(
+        "Prediction target", placeholder='e.g. "AMR resistance", "Virulence potential", or anything else'
+    )
+    model_type = st.selectbox("Model", sorted(MODEL_BUILDERS))
+    labels_upload = st.file_uploader(
+        "Real labels (TSV, two columns: genome_id, label)", type=["tsv", "txt"]
+    )
+
+    if st.button("▶ Run", disabled=not (target_name and labels_upload)):
+        try:
+            labels = _parse_labels_upload(labels_upload)
+            if not labels:
+                raise ValueError("No real (genome_id, label) rows parsed from that file.")
+            result = train_and_evaluate(feature_matrix, labels, model_type=model_type)
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            target_dir = ml_dir / slugify_project_name(target_name)
+            write_predictions(result, target_dir / "predictions.tsv")
+            write_feature_importances(result, target_dir / "feature_importances.tsv")
+            write_summary(result, target_dir / "summary.txt", target=target_name)
+            st.success(
+                f"Done -- {len(result.genome_ids)} genome(s), "
+                f"balanced accuracy {result.balanced_accuracy:.3f} ({result.cv_strategy})"
+            )
+            st.rerun()
+
+
 def render_help() -> None:
     _top_bar()
     st.header("📖 Help")
@@ -905,6 +940,8 @@ def main() -> None:
         render_settings(project_root, full_ids, complete_ids)
     elif view == "report":
         render_report(project_name, project_root, full_ids)
+    elif view == "ml_prediction":
+        render_ml_prediction(project_name, project_root)
     elif view == "help":
         render_help()
     else:

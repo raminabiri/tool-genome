@@ -44,3 +44,12 @@ def test_write_summary_includes_key_numbers(tmp_path: Path):
     assert "leave-one-out" in text
     assert "0.750" in text
     assert "amr_gene_count" in text
+    assert "Target:" not in text  # no target given -> no Target line at all
+
+
+def test_write_summary_includes_target_when_given(tmp_path: Path):
+    output = tmp_path / "summary.txt"
+    write_summary(_result(), output, target="AMR resistance")
+
+    text = output.read_text(encoding="utf-8")
+    assert text.startswith("Target: AMR resistance\n")
