@@ -3,3 +3,4 @@ pyyaml
 biopython
 requests
 tqdm
+scikit-learn

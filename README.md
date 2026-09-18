@@ -299,6 +299,8 @@ Genomepipe wraps real external bioinformatics tools rather than reimplementing t
 
 No new environment or install was needed for PFGE simulation (Phase 15): it uses Biopython's `Bio.Restriction` module, already installed for Phase 12's tree parsing, which bundles its own real REBASE-derived database of 1,088 real restriction enzymes with exact cut positions.
 
+The ML-based phenotype prediction addition (beyond the roadmap, see below) needed one new pure-Python dependency, added to `requirements.txt`: `scikit-learn` (pulls in `scipy`, not otherwise installed in this project's venv).
+
 Reference databases used: Bakta's bundled database (also reused for the Pfam-HMM toxin-antitoxin/defense/mobile-elements layers — no separate Pfam-A download needed), NCBI AMRFinderPlus database, abricate's CARD/VFDB/PlasmidFinder databases, TADB (toxin-antitoxin BLAST reference, built once per project from a real download), `mlst`'s bundled PubMLST scheme set (~144 schemes, auto-detected per genome). Variant calling (Phase 11) and phylogenomics (Phase 12) need no separate reference database — the "reference" is always one of the project's own input genomes, and the tree is built directly from Phase 11's own alignment output. Pangenomics (Phase 10) needs no separate reference database either — it clusters gene families directly from the project's own annotated GFF3 output. PFGE simulation (Phase 15) needs none either — enzymes and their real cut sites come from Biopython's bundled database, applied directly to the project's own genome sequences.
 
 None of these paths or environment names are hardcoded into pipeline logic — they're all caller-supplied configuration (see `modules/core/cli.py`'s constants for this machine's actual paths, which is exactly the kind of thing that should move to a config file if this ever runs on a second machine).
@@ -332,7 +334,10 @@ modules/
                             Mantel-Haenszel stratified test, Bonferroni/BH-FDR correction
   integration/              cross-phase integrated data model, cross-layer association,
                             templated interpretation report
-  download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters
+  download/                 NCBI/ENA/GTDB/BV-BRC/SRA/UniProt/DDBJ/IMG adapters, per-source download
+                            manifest, real NCBI BioSample collection-date/geo-location auto-fetch
+  ml_prediction/            organism-agnostic genotype->phenotype classifier built on Phase 17's
+                            integrated data (beyond the audited roadmap -- see below)
   provenance/               checksums, run metadata
   validation/               curated benchmark manifest loader, provenance-checksum validation,
                             stdlib-only stage timing, real SQLite run-history store (Phase 18)
@@ -347,6 +352,24 @@ tests/fixtures/
 .github/workflows/          CI: runs the full pytest suite on every push/PR (Phase 18.10)
 projects/                   per-organism project directories (config + input + output), not version-controlled
 ```
+
+## Web dashboard
+
+A local, single-user Streamlit app (`webapp/app.py`, `.venv/bin/streamlit run webapp/app.py`) mirrors every phase as an icon tile, shows live per-genome progress while a phase runs, and browses each phase's real output TSVs. Right after Integration sits a **Report** tile: project name; real per-database genome counts (from the download manifest below); real GCA/GCF duplicate vs. remaining genome counts (reusing the existing `select_non_redundant_genome_ids` dedup, not a new mechanism); real collection-date/geo-location coverage; and a per-phase expandable section listing each phase's real output files with row counts. All numbers are read directly from real files already on disk — nothing is estimated. Verified against this project's own real ~13,200-genome collection: 13,207 discovered, 3,726 real duplicates, 9,481 remaining, matching the already-documented real numbers exactly.
+
+Two small, honest pieces of new tracking support the Report page:
+- **`modules/download/manifest.py`** — an append-only per-source download record (`input/download_manifest.jsonl`), written by `download_genomes()` right after each source's own real download call reports its count. Projects whose genomes were acquired before this existed (or added via a local folder) simply have no manifest — the Report page says so rather than guessing.
+- **`modules/download/biosample_metadata.py`** + `NCBI.fetch_biosample_metadata()` — for NCBI/GTDB-sourced genomes (GTDB resolves to real NCBI accessions internally), one combined `datasets summary genome accession ...` call per download fetches each accession's real BioSample `collection_date`/`geo_loc_name` and persists it to `input/metadata/biosample_metadata.tsv`. This generalizes what `manuscripts/case_study/run_case_study.py` previously did by hand for one curated subset. **Real, honest limitation**: only NCBI/GTDB are wired — ENA/BV-BRC/SRA/UniProt genomes get no row yet (same "not wired" pattern as DDBJ/IMG), and real public BioSample records frequently lack these fields entirely regardless of source (see Phase 14's limitations entry above).
+
+## Beyond the roadmap: ML-based phenotype prediction
+
+`modules/ml_prediction/` — a user-requested addition, **not** part of the audited roadmap Excel's 20 phases. It turns Phase 17's `IntegratedGenomeRow` (already-real per-genome AMR/virulence/TA/defense/mobile-element/MLST/lineage/plasmid/pangenome data) into a numeric feature matrix and wraps scikit-learn (`RandomForestClassifier` / `LogisticRegression`) for genotype→phenotype classification, all organism-agnostic: which fields are numeric vs. categorical is discovered from `IntegratedGenomeRow`'s own dataclass field types, never a hand-written gene/organism list.
+
+- `feature_matrix.py` — numeric fields pass through as-is; categorical fields (including multi-value ones like `plasmid_replicons`) are one-hot encoded per real distinct value seen in the data, never a fixed vocabulary.
+- `classifier.py` — real phenotype labels (drug susceptibility, outbreak risk, virulence potential — whatever a caller has real lab/surveillance records for) are **always caller-supplied**, same "never fetched or invented" contract as `epi_metadata`. Evaluation is cross-validation only (leave-one-out below 10 samples or with a rare class, stratified k-fold otherwise) — chosen from how much real labeled data is actually present, never a fixed k. No held-out "final" model is returned; every genome gets a genuine held-out prediction.
+- `run_phenotype_prediction.py` (repository root, same standalone-script pattern as `get_genomes.py`) — `--project NAME --labels labels.tsv [--model random_forest|logistic_regression]`, writes `output/ml_prediction/{predictions,feature_importances}.tsv` + `summary.txt`.
+
+**Real, honest limitation, stated explicitly**: this module is architecturally complete and unit-tested (feature extraction was also verified against this project's own real, if partial, integration data), but **no real phenotype-labeled dataset exists anywhere in this project** — the same gap already noted for AMR genotype-phenotype association. It has therefore been verified against real genomic *features*, not against a real labeled *outcome*; that is a materially lower claim than "verified against real data," kept distinct on purpose rather than blurred with a fabricated demonstration.
 
 ## Testing philosophy
 
