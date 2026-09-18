@@ -320,20 +320,25 @@ def _icon_link(icon: str, label: str, view: str, warning: str | None = None) -> 
     the label -- used to flag a stage whose hard prerequisite (see
     PHASE_HARD_PREREQUISITES) has not completed yet, still clickable
     (running it anyway is allowed, just not useful), not disabled."""
-    # Built as ONE unindented line deliberately: Streamlit's markdown
-    # renderer treats a 4+-space-indented line as a Markdown code block
-    # (standard Markdown rule) before it ever gets to the raw-HTML pass
-    # -- a multi-line, indented f-string here made the closing </a> (and
-    # anything past the first line) render as literal visible text
-    # instead of real HTML, breaking every icon link in the app.
-    warning_html = f'<div class="gp-icon-warning">{warning}</div>' if warning else ""
-    html = (
-        f'<a href="?view={view}" target="_self" class="gp-icon-link">'
-        f'<div class="gp-icon-glyph">{icon}</div>'
-        f'<div class="gp-icon-label">{label}</div>'
-        f'{warning_html}'
-        f'</a>'
-    )
+    # Two real rendering gotchas fixed here, both found from real
+    # screenshots:
+    # 1. Built as ONE unindented line: Streamlit's markdown renderer
+    #    treats a 4+-space-indented line as a Markdown code block
+    #    before its raw-HTML pass ever sees it -- a multi-line, indented
+    #    f-string made the closing </a> render as literal visible text.
+    # 2. Uses <span>/<br> only, never <div>, inside the <a>: Streamlit's
+    #    HTML sanitizer does not keep block-level elements (<div>, flow
+    #    content) nested inside an inline element like <a> -- it lifted
+    #    them out as separate sibling boxes instead (visible as the
+    #    icon, its label, and an empty leftover box all rendering as
+    #    three separate stacked elements rather than one real card).
+    #    <span> and <br> are inline/phrasing content, which sanitizers
+    #    reliably allow nested inside <a>.
+    parts = [f'<span class="gp-icon-glyph">{icon}</span>', "<br>", f'<span class="gp-icon-label">{label}</span>']
+    if warning:
+        parts.append("<br>")
+        parts.append(f'<span class="gp-icon-warning">{warning}</span>')
+    html = f'<a href="?view={view}" target="_self" class="gp-icon-link">' + "".join(parts) + "</a>"
     st.markdown(html, unsafe_allow_html=True)
 
 
@@ -545,9 +550,8 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
 
 def render_home(project_name: str, project_root: Path) -> None:
     _top_bar()
-    st.caption(APP_DESCRIPTION)
+    st.markdown(f'<div class="gp-app-description">{APP_DESCRIPTION}</div>', unsafe_allow_html=True)
     _render_running_project_panel(project_name, project_root)
-    st.write("")
 
     statuses = phase_statuses(project_root)
     phase_items = [("📥", "Get Genomes", "get_genomes")]
@@ -712,7 +716,7 @@ def _inject_page_css() -> None:
             text-align: center;
             border: 1px solid rgba(59, 130, 246, 0.4);
             border-radius: 10px;
-            padding: 14px 6px;
+            padding: 8px 4px;
             background: rgba(255, 255, 255, 0.03);
             transition: background 0.15s ease;
         }
@@ -721,18 +725,22 @@ def _inject_page_css() -> None:
             border-color: #3B82F6;
         }
         .gp-icon-glyph {
-            font-size: 3.4rem;
+            font-size: 2.1rem;
             line-height: 1.2;
         }
         .gp-icon-label {
-            font-size: 0.95rem;
+            font-size: 0.85rem;
             color: #FAFAFA;
-            margin-top: 6px;
         }
         .gp-icon-warning {
-            font-size: 0.72rem;
+            font-size: 0.68rem;
             color: #F59E0B;
-            margin-top: 3px;
+        }
+        .gp-app-description {
+            font-size: 1.05rem;
+            color: #C7D2E3;
+            line-height: 1.5;
+            margin-bottom: 0.5rem;
         }
         .gp-status-box {
             background: rgba(59, 130, 246, 0.12);
