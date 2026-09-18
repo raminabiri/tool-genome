@@ -53,6 +53,7 @@ from modules.core.pipeline_phases import (  # noqa: E402
     PHASE_SHORT_LABELS,
     PHASE_STATUS_ICON,
 )
+from modules.docx_report import write_docx_report  # noqa: E402
 from modules.download.biosample_metadata import load_biosample_metadata_as_epi_raw  # noqa: E402
 from modules.download.manifest import load_manifest, summarize_by_source  # noqa: E402
 from modules.ml_prediction.classifier import MODEL_BUILDERS, train_and_evaluate  # noqa: E402
@@ -62,6 +63,7 @@ from modules.ml_prediction.ml_report import (  # noqa: E402
     write_predictions,
     write_summary,
 )
+from modules.project_report import collect_report_data, write_narrative_report  # noqa: E402
 from modules.qc.input_manager import GenomeInputManager  # noqa: E402
 from get_genomes import find_running_download_pid  # noqa: E402
 
@@ -647,6 +649,38 @@ def render_report(project_name: str, project_root: Path, full_ids: tuple[str, ..
     _top_bar()
     st.header("📄 Report")
 
+    report_dir = project_root / "output" / "report"
+    report_txt = report_dir / f"{project_root.name}_report.txt"
+    report_docx = report_dir / f"{project_root.name}_report.docx"
+
+    narrative_col, button_col = st.columns([4, 1])
+    with narrative_col:
+        st.subheader("Narrative report (bilingual Word doc)")
+    with button_col:
+        regen_label = "🔄 Regenerate" if report_txt.is_file() else "▶ Generate"
+        if st.button(regen_label):
+            with st.spinner("Rebuilding the report from real files on disk..."):
+                data = collect_report_data(project_root)
+                write_narrative_report(data, report_txt)
+                write_docx_report(data, report_docx)
+            st.rerun()
+
+    if report_txt.is_file():
+        st.caption(
+            "Auto-rebuilt after every phase finishes, so this always reflects everything done so "
+            "far -- the same file grows, nothing is lost. Hit Regenerate to refresh it manually."
+        )
+        st.code(report_txt.read_text(encoding="utf-8"), language=None)
+        if report_docx.is_file():
+            st.download_button(
+                "⬇️ Download bilingual Word report (English + فارسی)",
+                report_docx.read_bytes(),
+                file_name=report_docx.name,
+            )
+    else:
+        st.info("No report generated yet -- click 'Generate' above.")
+
+    st.divider()
     st.subheader("Project")
     st.markdown(f'<div class="gp-status-box">{project_name}</div>', unsafe_allow_html=True)
 

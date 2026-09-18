@@ -90,6 +90,8 @@ sys.path.insert(0, str(ROOT))
 
 from modules.core.config import ConfigError, build_context  # noqa: E402
 from modules.core.runner import run_existing_project  # noqa: E402
+from modules.docx_report import write_docx_report  # noqa: E402
+from modules.project_report import collect_report_data, write_narrative_report  # noqa: E402
 from modules.qc.assembly_classification import (  # noqa: E402
     LEVEL_COMPLETE,
     classify_genomes,
@@ -522,6 +524,24 @@ def _build_phase_functions(
     }
 
 
+def regenerate_project_report(project_root: Path) -> None:
+    """Rebuilds this project's narrative txt + bilingual docx report from
+    whatever real output actually exists on disk right now -- called
+    right after each real phase completes (both the non-interactive
+    --phase path the webapp uses, and the interactive multi-phase loop
+    below), so the SAME report file grows to cover more phases as they
+    finish rather than a new file being created per run. Best-effort:
+    a report-writing problem must never take down a real phase run that
+    already succeeded."""
+    try:
+        data = collect_report_data(project_root)
+        report_dir = project_root / "output" / "report"
+        write_narrative_report(data, report_dir / f"{project_root.name}_report.txt")
+        write_docx_report(data, report_dir / f"{project_root.name}_report.docx")
+    except Exception as exc:  # noqa: BLE001 -- best-effort, never fails an already-successful phase
+        print(f"(could not regenerate the project report: {exc})")
+
+
 def find_running_pipeline_pid() -> int | None:
     """A real, currently-running run_full_pipeline_phased.py process --
     scanned directly from the live process table (not a lock file),
@@ -615,6 +635,7 @@ def run_single_phase_noninteractive(
     phase_functions = _build_phase_functions(config, full_ids, complete_ids, reference_genome_id)
     print(f"Project: {project_root.name} | {PHASE_LABELS[phase]}")
     phase_functions[phase]()
+    regenerate_project_report(project_root)
 
 
 def main() -> None:
@@ -659,6 +680,7 @@ def main() -> None:
                 print("Stopped by user. Re-run this script later to pick up from here.")
                 return
         phase_functions[index]()
+        regenerate_project_report(project_root)
 
     print(f"All {len(phase_functions)} stages complete.")
 

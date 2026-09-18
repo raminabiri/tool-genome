@@ -309,8 +309,16 @@ None of these paths or environment names are hardcoded into pipeline logic — t
 
 ```
 genomepipe.py              wizard entry point
+run_biosample_backfill.py  resumable real BioSample metadata backfill for a project's already-
+                            downloaded genomes (no re-download; see Web dashboard below)
+run_phenotype_prediction.py standalone CLI for modules.ml_prediction (see below)
 modules/
-  core/                     config, runner (the pipeline itself), cli (wizard), pipeline_stages (registry)
+  core/                     config, runner (the pipeline itself), cli (wizard), pipeline_stages
+                            (registry), pipeline_phases (the 13-stage data the webapp AND the
+                            report generator both read from)
+  project_report.py         collect_report_data() + narrative .txt writer -- real project-wide
+                            summary from files already on disk (beyond the audited roadmap)
+  docx_report.py            bilingual (English + Persian) Word version of the same report data
   qc/                       validation, dedup, stats, filtering, real-header-based assembly-level
                             classification (wizard genome selection)
   standardization/          FASTA/header normalization, genome ID assignment
@@ -359,7 +367,11 @@ A local, single-user Streamlit app (`webapp/app.py`, `.venv/bin/streamlit run we
 
 Two small, honest pieces of new tracking support the Report page:
 - **`modules/download/manifest.py`** — an append-only per-source download record (`input/download_manifest.jsonl`), written by `download_genomes()` right after each source's own real download call reports its count. Projects whose genomes were acquired before this existed (or added via a local folder) simply have no manifest — the Report page says so rather than guessing.
-- **`modules/download/biosample_metadata.py`** + `NCBI.fetch_biosample_metadata()` — for NCBI/GTDB-sourced genomes (GTDB resolves to real NCBI accessions internally), one combined `datasets summary genome accession ...` call per download fetches each accession's real BioSample `collection_date`/`geo_loc_name` and persists it to `input/metadata/biosample_metadata.tsv`. This generalizes what `manuscripts/case_study/run_case_study.py` previously did by hand for one curated subset. **Real, honest limitation**: only NCBI/GTDB are wired — ENA/BV-BRC/SRA/UniProt genomes get no row yet (same "not wired" pattern as DDBJ/IMG), and real public BioSample records frequently lack these fields entirely regardless of source (see Phase 14's limitations entry above).
+- **`modules/download/biosample_metadata.py`** + `NCBI.fetch_biosample_metadata()` — for NCBI/GTDB-sourced genomes (GTDB resolves to real NCBI accessions internally), one combined `datasets summary genome accession ...` call per download fetches each accession's real BioSample `collection_date`/`geo_loc_name` and persists it to `input/metadata/biosample_metadata.tsv`. This generalizes what `manuscripts/case_study/run_case_study.py` previously did by hand for one curated subset. **Real, honest limitation**: only NCBI/GTDB are wired — ENA/BV-BRC/SRA/UniProt genomes get no row yet (same "not wired" pattern as DDBJ/IMG), and real public BioSample records frequently lack these fields entirely regardless of source (see Phase 14's limitations entry above). A project whose genomes predate this feature can be backfilled without re-downloading anything via `run_biosample_backfill.py --project NAME` (queries NCBI's metadata endpoint only, resumable, skips genome_ids that don't follow the NCBI/GTDB naming convention). Run for real on this project's own ~13,200-genome collection: 9,561/13,207 (72.4%) got a real collection date, 11,922/13,207 (90.3%) got a real geographic location, in ~6.5 minutes.
+
+**Narrative + bilingual Word report** (`modules/project_report.py` + `modules/docx_report.py`): the Report page's `collect_report_data()` (project name/organism, genome acquisition, dedup, BioSample coverage, and all 13 phases' real done/pending status + output files) also drives a plain-English narrative `.txt` and a bilingual (English + Persian, one file, English section then a page break then a Persian section — same convention as this README) Word `.docx`, both written to `output/report/<project>_report.{txt,docx}`. `run_full_pipeline_phased.py` regenerates both automatically right after every real phase completes (`regenerate_project_report()`, best-effort — a report-writing problem never takes down an already-successful phase run) — the SAME two files are rebuilt in place each time, so the report grows to cover more phases as they finish rather than a new file being created per run. The Report page also has a manual "🔄 Regenerate" button for the same rebuild-from-disk-now behavior, plus a download button for the `.docx`. This mirrors a sibling project's own report feature on this machine (regenerate-from-real-files-on-disk, not literal text-append) at the maintainer's explicit request.
+
+**ML Prediction tile** (webapp, right after Report): a form to pick/type a prediction target name (e.g. "AMR resistance", "Virulence potential", or anything else), upload a real labels TSV, choose a model, and run `modules.ml_prediction` in-process. Results for different targets are kept side by side under `output/ml_prediction/<slugified target>/`, browsable as expandable "Previous predictions". The target name is purely an organizational label — real phenotype labels always come from the uploaded file (see the ML section below for why the pipeline cannot generate these itself).
 
 ## Beyond the roadmap: ML-based phenotype prediction
 
