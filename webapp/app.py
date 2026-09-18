@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from streamlit_autorefresh import st_autorefresh
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -489,6 +490,14 @@ def _render_icon_grid(items: list[tuple[str, str, str] | tuple[str, str, str, st
                 _icon_link(icon, label, view, warning)
 
 
+def _autorefresh_while_live(active: bool, key: str, interval_ms: int = 4000) -> None:
+    """Soft-reruns the page every interval_ms while a stage is actively running,
+    so progress numbers (e.g. 156/9480) update on their own instead of needing
+    a manual browser refresh. Off while idle -- nothing to catch mid-change."""
+    if active:
+        st_autorefresh(interval=interval_ms, key=key)
+
+
 def _render_running_project_panel(project_name: str, project_root: Path) -> None:
     st.subheader("Running Project")
     name_col, status_col = st.columns([1, 3])
@@ -498,6 +507,7 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
 
     progress = phase_progress(project_root)
     live_stage = next((n for n, info in progress.items() if info["live"]), None)
+    _autorefresh_while_live(live_stage is not None, key="home_autorefresh")
     interrupted_stage = next(
         (n for n, info in progress.items() if info["status"] == "running" and not info["live"]), None
     )
@@ -576,6 +586,7 @@ def render_phase_page(phase_number: int, project_name: str, project_root: Path) 
     st.header(PHASE_LABELS[phase_number])
 
     info = phase_progress(project_root)[phase_number]
+    _autorefresh_while_live(info["live"], key=f"phase_{phase_number}_autorefresh")
     status = info["status"]
     status_text = f"Status: {PHASE_STATUS_ICON[status]} **{status.capitalize()}**"
     if info["current"] is not None:
@@ -624,6 +635,7 @@ def render_phase_page(phase_number: int, project_name: str, project_root: Path) 
 def render_working(project_root: Path) -> None:
     _top_bar()
     st.header("⏳ Working")
+    _autorefresh_while_live(find_running_pipeline_pid() is not None, key="working_autorefresh")
 
     if st.button("🔄 Refresh"):
         st.rerun()
