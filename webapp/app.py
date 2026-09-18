@@ -181,6 +181,19 @@ PHASE_ICONS = {
 
 PHASE_STATUS_ICON = {"done": "✅", "running": "🟡", "pending": "⬜"}
 
+# Stages that produce an empty or skipped result -- not a crash, just
+# nothing real to show -- without a specific earlier stage's real output
+# already on disk. Most stages only *benefit* from Annotation having run
+# (e.g. AMR's core AMRFinderPlus/CARD screening works standalone; only
+# its extra mechanism-keyword layer needs the gene catalog) rather than
+# strictly requiring it, so only the two genuinely hard, all-or-nothing
+# dependencies are listed: Phylogenomics needs Variant Calling's real
+# core-genome alignment, and Pangenomics needs 2+ real annotated genomes.
+PHASE_HARD_PREREQUISITES = {
+    9: 8,   # Phylogenomics <- Variant Calling
+    11: 1,  # Pangenomics <- Annotation
+}
+
 
 def _get_or_create_password() -> str:
     if not PASSWORD_FILE.is_file():
@@ -213,42 +226,61 @@ def _latest_progress(log_lines: list[str]) -> tuple[str, int, int] | None:
     return None
 
 
-def phase_statuses(project_root: Path) -> dict[int, str]:
-    """One of "done" / "running" / "pending" per stage (1-13), determined
-    from real state on disk -- an output marker file's existence for
-    "done", and (only when a genomepipe process is actually alive) the
-    log's own current-stage line for "running". Never guesses "running"
-    for a stage from timing alone."""
+def phase_progress(project_root: Path) -> dict[int, dict]:
+    """Per stage (1-13): {"status": "done"/"running"/"pending", "current":
+    int|None, "total": int|None, "live": bool}, determined from real
+    state on disk. "running" means the log's last progress line belongs
+    to this stage and its aggregate output marker isn't written yet --
+    true whether or not a process happens to be alive right now (a log
+    line survives a restart; this is what makes an interrupted stage
+    show as resumable instead of silently looking like "pending" again).
+    "live" is True only for the one stage (if any) a real, currently-
+    running process is actively working on -- a separate, real-time-only
+    question from "running", answered by find_running_pipeline_pid()."""
     output_root = project_root / "output"
     log_path = output_root / "logs" / "pipeline.log"
+    process_alive = find_running_pipeline_pid() is not None
 
     done: dict[int, bool] = {
         phase_number: (output_root / marker).is_file()
         for phase_number, marker in PHASE_OUTPUT_MARKERS.items()
     }
 
-    current_phase = None
-    if find_running_pipeline_pid() is not None and log_path.is_file():
+    log_phase = None
+    progress_counts: tuple[int, int] | None = None
+    if log_path.is_file():
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
         progress = _latest_progress(lines)
         if progress:
-            current_phase = STAGE_TO_PHASE.get(progress[0])
+            stage_name, current, total = progress
+            log_phase = STAGE_TO_PHASE.get(stage_name)
+            progress_counts = (current, total)
             # "Mobile elements" log lines are ambiguous between stage 6
             # (standalone) and stage 10 (Plasmid & HGT, which re-screens
             # mobile elements internally) -- if 6 is already done, this
             # run must be 10's internal re-screen, not a second run of 6.
-            if progress[0] == "Mobile elements" and done.get(6):
-                current_phase = 10
+            if stage_name == "Mobile elements" and done.get(6):
+                log_phase = 10
 
-    statuses: dict[int, str] = {}
+    result: dict[int, dict] = {}
     for phase_number in PHASE_OUTPUT_MARKERS:
         if done[phase_number]:
-            statuses[phase_number] = "done"
-        elif phase_number == current_phase:
-            statuses[phase_number] = "running"
+            result[phase_number] = {"status": "done", "current": None, "total": None, "live": False}
+        elif phase_number == log_phase and progress_counts is not None:
+            current, total = progress_counts
+            result[phase_number] = {
+                "status": "running", "current": current, "total": total,
+                "live": process_alive,
+            }
         else:
-            statuses[phase_number] = "pending"
-    return statuses
+            result[phase_number] = {"status": "pending", "current": None, "total": None, "live": False}
+    return result
+
+
+def phase_statuses(project_root: Path) -> dict[int, str]:
+    """Thin wrapper over phase_progress() for callers that only need the
+    plain status string."""
+    return {phase_number: info["status"] for phase_number, info in phase_progress(project_root).items()}
 
 
 def _reference_file(project_root: Path) -> Path:
@@ -277,17 +309,22 @@ def _run_phase(project_name: str, phase_number: int, reference_genome_id: str | 
     )
 
 
-def _icon_link(icon: str, label: str, view: str) -> None:
+def _icon_link(icon: str, label: str, view: str, warning: str | None = None) -> None:
     """A real <a href="?view=..."> styled to look like the old icon
     button -- unlike st.button() (a JS-triggered <button>, not a real
     link), this gives the browser's own right-click menu (Open link in
     new tab/window, copy link, etc.), and the URL is directly
     bookmarkable/shareable. Navigation is read back in main() via
-    st.query_params."""
+    st.query_params. `warning`, when given, shows a small caption under
+    the label -- used to flag a stage whose hard prerequisite (see
+    PHASE_HARD_PREREQUISITES) has not completed yet, still clickable
+    (running it anyway is allowed, just not useful), not disabled."""
+    warning_html = f'<div class="gp-icon-warning">{warning}</div>' if warning else ""
     st.markdown(
         f"""<a href="?view={view}" target="_self" class="gp-icon-link">
                 <div class="gp-icon-glyph">{icon}</div>
                 <div class="gp-icon-label">{label}</div>
+                {warning_html}
             </a>""",
         unsafe_allow_html=True,
     )
@@ -427,26 +464,68 @@ def render_get_genomes(project_name: str) -> None:
 _ICONS_PER_ROW = 7
 
 
-def _render_icon_grid(items: list[tuple[str, str, str]]) -> None:
-    """items: list of (icon, label, view) -- wraps into rows of
-    _ICONS_PER_ROW narrow columns."""
+def _render_icon_grid(items: list[tuple[str, str, str] | tuple[str, str, str, str]]) -> None:
+    """items: list of (icon, label, view) or (icon, label, view, warning)
+    -- wraps into rows of _ICONS_PER_ROW narrow columns."""
     for row_start in range(0, len(items), _ICONS_PER_ROW):
         row_items = items[row_start:row_start + _ICONS_PER_ROW]
         cols = st.columns(_ICONS_PER_ROW)
-        for col, (icon, label, view) in zip(cols, row_items):
+        for col, item in zip(cols, row_items):
+            icon, label, view = item[0], item[1], item[2]
+            warning = item[3] if len(item) > 3 else None
             with col:
-                _icon_link(icon, label, view)
+                _icon_link(icon, label, view, warning)
 
 
-def render_home() -> None:
+def _render_running_project_panel(project_name: str, project_root: Path) -> None:
+    st.subheader("Running Project")
+    name_col, status_col = st.columns([1, 3])
+
+    with name_col:
+        st.text_input("Project", value=project_name, disabled=True, label_visibility="collapsed")
+
+    progress = phase_progress(project_root)
+    live_stage = next((n for n, info in progress.items() if info["live"]), None)
+    interrupted_stage = next(
+        (n for n, info in progress.items() if info["status"] == "running" and not info["live"]), None
+    )
+
+    with status_col:
+        if live_stage is not None:
+            info = progress[live_stage]
+            st.info(f"🟡 {PHASE_LABELS[live_stage]} -- {info['current']}/{info['total']} (running now)")
+        elif interrupted_stage is not None:
+            info = progress[interrupted_stage]
+            st.warning(
+                f"⏸ {PHASE_LABELS[interrupted_stage]} -- {info['current']}/{info['total']} "
+                f"(interrupted -- ready to continue)"
+            )
+        else:
+            done_count = sum(1 for info in progress.values() if info["status"] == "done")
+            st.write(f"{done_count}/{len(progress)} stages complete. Nothing currently in progress.")
+
+    if interrupted_stage is not None:
+        saved_reference = _load_saved_reference(project_root) if interrupted_stage == 8 else None
+        if st.button("▶ Project Continue", type="primary"):
+            _run_phase(project_name, interrupted_stage, saved_reference)
+            st.success("Resumed -- see Working for live progress.")
+            st.rerun()
+
+
+def render_home(project_name: str, project_root: Path) -> None:
     _top_bar()
     st.caption(APP_DESCRIPTION)
+    _render_running_project_panel(project_name, project_root)
     st.write("")
 
-    phase_items = [("📥", "Get Genomes", "get_genomes")] + [
-        (PHASE_ICONS[phase_number], label, f"phase_{phase_number}")
-        for phase_number, label in PHASE_SHORT_LABELS.items()
-    ]
+    statuses = phase_statuses(project_root)
+    phase_items = [("📥", "Get Genomes", "get_genomes")]
+    for phase_number, label in PHASE_SHORT_LABELS.items():
+        prereq_number = PHASE_HARD_PREREQUISITES.get(phase_number)
+        warning = None
+        if prereq_number is not None and statuses.get(prereq_number) != "done":
+            warning = f"⚠ needs {PHASE_SHORT_LABELS[prereq_number]}"
+        phase_items.append((PHASE_ICONS[phase_number], label, f"phase_{phase_number}", warning))
     _render_icon_grid(phase_items)
 
     st.divider()
@@ -461,24 +540,43 @@ def render_phase_page(phase_number: int, project_name: str, project_root: Path) 
     )
     st.header(PHASE_LABELS[phase_number])
 
-    statuses = phase_statuses(project_root)
-    status = statuses[phase_number]
-    st.write(f"Status: {PHASE_STATUS_ICON[status]} **{status.capitalize()}**")
+    info = phase_progress(project_root)[phase_number]
+    status = info["status"]
+    status_text = f"Status: {PHASE_STATUS_ICON[status]} **{status.capitalize()}**"
+    if info["current"] is not None:
+        status_text += f"  ({info['current']}/{info['total']})"
+    st.write(status_text)
 
     running_pid = find_running_pipeline_pid()
     saved_reference = _load_saved_reference(project_root)
     needs_reference = phase_number == 8  # Variant Calling
+    prereq_number = PHASE_HARD_PREREQUISITES.get(phase_number)
+    prereq_met = prereq_number is None or phase_statuses(project_root).get(prereq_number) == "done"
 
-    if running_pid is not None and status != "running":
+    if info["live"]:
+        st.info("This phase is currently running live. See Working for progress.")
+    elif running_pid is not None:
         st.warning(f"Another phase is currently running (PID {running_pid}). Please wait.")
     elif needs_reference and not saved_reference:
         st.warning("Set a reference genome in Settings first -- required for this phase.")
-    elif status == "running":
-        st.info("This phase is currently running. See Working for live progress.")
+    elif not prereq_met:
+        st.warning(
+            f"⚠ Requires {PHASE_LABELS[prereq_number]} to complete first -- running now would "
+            f"produce an empty or skipped result, not a real error, but not useful output either."
+        )
+        if st.button(f"▶ Run anyway (not recommended)", key=f"force_run_{phase_number}"):
+            _run_phase(project_name, phase_number, saved_reference)
+            st.success("Started -- see Working for live progress.")
+            st.rerun()
     else:
-        button_label = "▶ Run again" if status == "done" else f"▶ Run {PHASE_LABELS[phase_number]}"
-        if status == "done":
+        if status == "running":
+            st.warning(f"This stage was interrupted at {info['current']}/{info['total']}. Resuming continues from there.")
+            button_label = "▶ Resume"
+        elif status == "done":
             st.success("This phase has already completed.")
+            button_label = "▶ Run again"
+        else:
+            button_label = f"▶ Run {PHASE_LABELS[phase_number]}"
         if st.button(button_label):
             _run_phase(project_name, phase_number, saved_reference)
             st.success("Started -- see Working for live progress.")
@@ -600,6 +698,11 @@ def _inject_page_css() -> None:
             color: #FAFAFA;
             margin-top: 6px;
         }
+        .gp-icon-warning {
+            font-size: 0.72rem;
+            color: #F59E0B;
+            margin-top: 3px;
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -652,7 +755,7 @@ def main() -> None:
     full_ids, complete_ids = compute_or_load_genome_selection(project_root)
 
     if view == "home":
-        render_home()
+        render_home(project_name, project_root)
     elif view.startswith("phase_"):
         render_phase_page(int(view.split("_", 1)[1]), project_name, project_root)
     elif view == "working":
@@ -662,7 +765,7 @@ def main() -> None:
     elif view == "help":
         render_help()
     else:
-        render_home()
+        render_home(project_name, project_root)
 
 
 if __name__ == "__main__":
