@@ -19,6 +19,8 @@ from modules.download.bvbrc import BVBRC
 from modules.download.config import DATABASES
 from modules.download.ena import ENA
 from modules.download.gtdb import GTDB
+from modules.download.biosample_metadata import write_biosample_metadata
+from modules.download.manifest import record_download
 from modules.download.ncbi import NCBI
 from modules.download.sra import SRA
 from modules.download.uniprot import UniProt
@@ -306,6 +308,13 @@ def download_genomes(organism: str, databases: tuple[str, ...], max_genomes: int
             ncbi = NCBI(organism, genome_dir, conda_env="genomepipe_tools")
             accessions = ncbi.download_limited(max_genomes, execute=True)
             print(f"Downloaded {len(accessions)} genome(s) from NCBI: {', '.join(accessions)}")
+            record_download(genome_dir, database, organism, len(accessions))
+            if accessions:
+                try:
+                    biosample = ncbi.fetch_biosample_metadata(accessions)
+                    write_biosample_metadata(genome_dir, biosample)
+                except (RuntimeError, OSError) as exc:  # noqa: BLE001 -- best-effort, never fails the download
+                    print(f"  (could not fetch real BioSample metadata: {exc})")
 
         elif database == "ena":
             print(f"\nSearching ENA for '{organism}' genomes...")
@@ -314,20 +323,31 @@ def download_genomes(organism: str, databases: tuple[str, ...], max_genomes: int
             ena.download(selected["accession"])
             # ENA writes into <input>/ena/genomes/; copy into the canonical
             # <input>/genomes/ folder GenomeInputManager actually scans.
+            copied = 0
             for fasta_file in ena.genome_output.glob("*.fasta"):
                 shutil.copy2(fasta_file, genome_dir / fasta_file.name)
+                copied += 1
+            record_download(genome_dir, database, organism, copied)
 
         elif database == "gtdb":
             print(f"\nSearching GTDB taxonomy for up to {max_genomes} '{organism}' genome(s)...")
             gtdb = GTDB(organism, genome_dir, ncbi_conda_env="genomepipe_tools")
             accessions = gtdb.download_limited(max_genomes, execute=True)
             print(f"Downloaded {len(accessions)} genome(s) via GTDB-selected NCBI accessions: {', '.join(accessions)}")
+            record_download(genome_dir, database, organism, len(accessions))
+            if accessions:
+                try:
+                    biosample = NCBI(organism, genome_dir, conda_env="genomepipe_tools").fetch_biosample_metadata(accessions)
+                    write_biosample_metadata(genome_dir, biosample)
+                except (RuntimeError, OSError) as exc:  # noqa: BLE001 -- best-effort, never fails the download
+                    print(f"  (could not fetch real BioSample metadata: {exc})")
 
         elif database == "bvbrc":
             print(f"\nSearching BV-BRC for up to {max_genomes} '{organism}' genome(s)...")
             bvbrc = BVBRC(organism, genome_dir)
             outputs = bvbrc.download(execute=True, max_genomes=max_genomes)
             print(f"Downloaded {len(outputs)} genome(s) from BV-BRC.")
+            record_download(genome_dir, database, organism, len(outputs))
 
         elif database == "sra":
             # Raw reads, not assembled genomes -- keep them out of

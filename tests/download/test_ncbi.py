@@ -111,3 +111,47 @@ def test_download_limited_executes_download_when_requested(
     result = ncbi.download_limited(1, execute=True)
     assert result == ["GCF_000001.1"]
     assert called == {"accessions": ["GCF_000001.1"], "execute": True}
+
+
+def test_fetch_biosample_metadata_parses_real_field_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Mirrors the real field path (assembly_info.biosample.{collection_date,
+    geo_loc_name}) confirmed against this project's own real
+    assembly_data_report.jsonl / manuscripts/case_study/run_case_study.py."""
+    ncbi = NCBI("Helicobacter pylori", tmp_path / "genomes")
+
+    jsonl = (
+        '{"accession": "GCF_000020245.1", "assembly_info": {"biosample": '
+        '{"collection_date": "missing", "geo_loc_name": "Peru: Shimaa (Amazonian region)"}}}\n'
+        '{"accession": "GCF_000008525.1", "assembly_info": {"biosample": {}}}\n'
+    )
+
+    def fake_run(cmd, capture_output, text, timeout):
+        assert cmd[:5] == ["datasets", "summary", "genome", "accession", "GCF_000020245.1,GCF_000008525.1"]
+        return subprocess.CompletedProcess(cmd, 0, stdout=jsonl, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    metadata = ncbi.fetch_biosample_metadata(["GCF_000020245.1", "GCF_000008525.1"])
+
+    assert metadata["GCF_000020245.1"] == {
+        "collection_date": "missing",
+        "geo_loc_name": "Peru: Shimaa (Amazonian region)",
+    }
+    assert metadata["GCF_000008525.1"] == {"collection_date": None, "geo_loc_name": None}
+
+
+def test_fetch_biosample_metadata_empty_accessions_short_circuits(tmp_path: Path):
+    ncbi = NCBI("Helicobacter pylori", tmp_path / "genomes")
+    assert ncbi.fetch_biosample_metadata([]) == {}
+
+
+def test_fetch_biosample_metadata_raises_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ncbi = NCBI("Helicobacter pylori", tmp_path / "genomes")
+
+    def fake_run(cmd, capture_output, text, timeout):
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        ncbi.fetch_biosample_metadata(["GCF_000020245.1"])

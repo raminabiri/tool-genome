@@ -173,6 +173,44 @@ class NCBI:
         self.download_accessions(accessions, execute=True)
         return accessions
 
+    def fetch_biosample_metadata(self, accessions):
+        """Real BioSample collection_date/geo_loc_name for exactly these
+        accessions, one combined `datasets summary genome accession ...`
+        call -- no extra network round-trip beyond what list_accessions
+        already made, since NCBI's own summary record already nests a
+        "biosample" object under "assembly_info" (confirmed against this
+        project's own real assembly_data_report.jsonl, same field path
+        manuscripts/case_study/run_case_study.py parses by hand).
+        Returns {accession: {"collection_date": str|None, "geo_loc_name":
+        str|None}} -- both are None when NCBI's own record genuinely
+        doesn't carry them, which is real and common (see
+        modules.epidemiology.metadata's docstring); never invented here.
+        """
+        if not accessions:
+            return {}
+        cmd = self._wrap_conda([
+            "datasets", "summary", "genome", "accession", ",".join(accessions),
+            "--as-json-lines",
+        ])
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if result.returncode != 0:
+            raise RuntimeError(f"NCBI biosample metadata fetch failed: {result.stderr.strip()}")
+        metadata = {}
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            record = json.loads(line)
+            accession = record.get("accession")
+            if not accession:
+                continue
+            biosample = (record.get("assembly_info") or {}).get("biosample", {}) or {}
+            metadata[accession] = {
+                "collection_date": biosample.get("collection_date"),
+                "geo_loc_name": biosample.get("geo_loc_name"),
+            }
+        return metadata
+
     @staticmethod
     def assembly_levels_from_choice(choice):
         if choice not in ASSEMBLY_CHOICES:

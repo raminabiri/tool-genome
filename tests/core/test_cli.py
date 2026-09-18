@@ -204,6 +204,10 @@ def test_download_genomes_ncbi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             calls["execute"] = execute
             return ["GCF_000001.1", "GCF_000002.1"]
 
+        def fetch_biosample_metadata(self, accessions):
+            calls["biosample_accessions"] = accessions
+            return {}
+
     monkeypatch.setattr(cli_module, "NCBI", FakeNCBI)
 
     genome_dir = tmp_path / "genomes"
@@ -214,6 +218,7 @@ def test_download_genomes_ncbi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "genome_dir": genome_dir,
         "max_genomes": 2,
         "execute": True,
+        "biosample_accessions": ["GCF_000001.1", "GCF_000002.1"],
     }
 
 
@@ -353,7 +358,16 @@ def test_download_genomes_gtdb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             calls["execute"] = execute
             return ["GCF_000307795.1"]
 
+    class FakeNCBI:
+        def __init__(self, organism, genome_dir, conda_env=None):
+            pass
+
+        def fetch_biosample_metadata(self, accessions):
+            calls["biosample_accessions"] = accessions
+            return {}
+
     monkeypatch.setattr(cli_module, "GTDB", FakeGTDB)
+    monkeypatch.setattr(cli_module, "NCBI", FakeNCBI)
 
     genome_dir = tmp_path / "genomes"
     download_genomes("Helicobacter pylori", ("gtdb",), 1, genome_dir)
@@ -363,7 +377,53 @@ def test_download_genomes_gtdb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "genome_dir": genome_dir,
         "max_genomes": 1,
         "execute": True,
+        "biosample_accessions": ["GCF_000307795.1"],
     }
+
+
+def test_download_genomes_ncbi_writes_real_biosample_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    class FakeNCBI:
+        def __init__(self, organism, genome_dir, conda_env=None):
+            pass
+
+        def download_limited(self, max_genomes, execute=False):
+            return ["GCF_000020245.1"]
+
+        def fetch_biosample_metadata(self, accessions):
+            return {"GCF_000020245.1": {"collection_date": "missing", "geo_loc_name": "Peru: Shimaa"}}
+
+    monkeypatch.setattr(cli_module, "NCBI", FakeNCBI)
+
+    genome_dir = tmp_path / "genomes"
+    download_genomes("Helicobacter pylori", ("ncbi",), 1, genome_dir)
+
+    metadata_file = genome_dir.parent / "metadata" / "biosample_metadata.tsv"
+    assert metadata_file.is_file()
+    assert "Peru: Shimaa" in metadata_file.read_text(encoding="utf-8")
+
+
+def test_download_genomes_ncbi_biosample_fetch_failure_is_best_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    """A real BioSample fetch failure (network/conda issue) must never take
+    down the actual genome download that already succeeded."""
+
+    class FakeNCBI:
+        def __init__(self, organism, genome_dir, conda_env=None):
+            pass
+
+        def download_limited(self, max_genomes, execute=False):
+            return ["GCF_000020245.1"]
+
+        def fetch_biosample_metadata(self, accessions):
+            raise RuntimeError("network unreachable")
+
+    monkeypatch.setattr(cli_module, "NCBI", FakeNCBI)
+
+    genome_dir = tmp_path / "genomes"
+    download_genomes("Helicobacter pylori", ("ncbi",), 1, genome_dir)  # must not raise
+
+    assert "could not fetch real BioSample metadata" in capsys.readouterr().out
 
 
 def test_download_genomes_bvbrc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

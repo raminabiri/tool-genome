@@ -43,6 +43,8 @@ from run_full_pipeline_phased import (  # noqa: E402
     stop_running_pipeline,
 )
 from modules.core.cli import EXECUTABLE_DOWNLOAD_SOURCES, slugify_project_name  # noqa: E402
+from modules.download.biosample_metadata import load_biosample_metadata_as_epi_raw  # noqa: E402
+from modules.download.manifest import load_manifest, summarize_by_source  # noqa: E402
 from modules.qc.input_manager import GenomeInputManager  # noqa: E402
 from get_genomes import find_running_download_pid  # noqa: E402
 
@@ -571,6 +573,7 @@ def render_home(project_name: str, project_root: Path) -> None:
         if prereq_number is not None and statuses.get(prereq_number) != "done":
             warning = f"⚠ needs {PHASE_SHORT_LABELS[prereq_number]}"
         phase_items.append((PHASE_ICONS[phase_number], label, f"phase_{phase_number}", warning))
+    phase_items.append(("📄", "Report", "report"))
     _render_icon_grid(phase_items)
 
     st.divider()
@@ -699,6 +702,76 @@ def render_settings(project_root: Path, full_ids: tuple[str, ...], complete_ids:
         st.caption("No reference saved yet -- required for Variant Calling.")
 
 
+def render_report(project_name: str, project_root: Path, full_ids: tuple[str, ...]) -> None:
+    """Consolidated project report: how many real genomes came from
+    where, how many were real GCA/GCF duplicates, and a per-phase
+    breakdown of what real output exists and where. All numbers are
+    read directly from real files already on disk (the same ones
+    Settings/the phase pages use) -- nothing here is estimated."""
+    _top_bar()
+    st.header("📄 Report")
+
+    st.subheader("Project")
+    st.markdown(f'<div class="gp-status-box">{project_name}</div>', unsafe_allow_html=True)
+
+    genome_dir = project_root / "input" / "genomes"
+    discovered = GenomeInputManager(genome_dir).discover()
+    duplicate_count = len(discovered) - len(full_ids)
+
+    st.subheader("Genome acquisition")
+    per_source = summarize_by_source(load_manifest(genome_dir))
+    if per_source:
+        st.table(pd.DataFrame(sorted(per_source.items()), columns=["Database", "Downloaded"]))
+    else:
+        st.caption(
+            "No structured per-database download record for this project -- either its genomes "
+            "were added via a local folder, or they were downloaded before this tracking existed."
+        )
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Total genome files discovered", len(discovered))
+    col2.metric("Real GCA/GCF duplicates removed", duplicate_count)
+    col3.metric("Remaining unique genomes", len(full_ids))
+
+    st.subheader("Real collection date / geographic origin coverage")
+    biosample_raw = load_biosample_metadata_as_epi_raw(genome_dir, discovered)
+    with_date = sum(1 for fields in biosample_raw.values() if fields["collection_date"])
+    with_geo = sum(1 for fields in biosample_raw.values() if fields["geo_location"])
+    geo_col, date_col = st.columns(2)
+    geo_col.metric("Genomes with a real geographic location", with_geo)
+    date_col.metric("Genomes with a real collection date", with_date)
+    if not biosample_raw:
+        st.caption(
+            "No BioSample metadata captured yet -- only genomes downloaded via NCBI/GTDB after "
+            "this feature was added carry it automatically; real public records also frequently "
+            "lack these fields entirely."
+        )
+
+    st.divider()
+    st.subheader("Per-phase detail")
+    statuses = phase_statuses(project_root)
+    output_root = project_root / "output"
+    for phase_number, label in PHASE_SHORT_LABELS.items():
+        status = statuses[phase_number]
+        header = f"{PHASE_ICONS[phase_number]} {label} — {PHASE_STATUS_ICON[status]} {status.capitalize()}"
+        with st.expander(header):
+            tsv_files: list[Path] = []
+            for output_dir in PHASE_OUTPUT_DIRS[phase_number]:
+                folder = output_root / output_dir
+                if folder.is_dir():
+                    tsv_files.extend(sorted(folder.rglob("*.tsv")))
+            if not tsv_files:
+                st.caption("No output files yet.")
+                continue
+            for tsv_file in tsv_files:
+                try:
+                    row_count = sum(1 for _ in tsv_file.open(encoding="utf-8", errors="replace")) - 1
+                except OSError:
+                    row_count = None
+                count_text = f" — {row_count} row(s)" if row_count is not None and row_count >= 0 else ""
+                st.markdown(f"- `{tsv_file.relative_to(project_root)}`{count_text}")
+
+
 def render_help() -> None:
     _top_bar()
     st.header("📖 Help")
@@ -723,7 +796,10 @@ def _inject_page_css() -> None:
             background: linear-gradient(160deg, #060B18 0%, #0B1B33 35%, #123258 70%, #163C66 100%);
         }
         .gp-icon-link {
-            display: block;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
             text-decoration: none;
             text-align: center;
             border: 1px solid rgba(59, 130, 246, 0.4);
@@ -731,6 +807,8 @@ def _inject_page_css() -> None:
             padding: 8px 4px;
             background: rgba(255, 255, 255, 0.03);
             transition: background 0.15s ease;
+            min-height: 6.4rem;
+            box-sizing: border-box;
         }
         .gp-icon-link:hover {
             background: rgba(59, 130, 246, 0.18);
@@ -759,7 +837,7 @@ def _inject_page_css() -> None:
             border-left: 4px solid #3B82F6;
             border-radius: 6px;
             padding: 0.9rem 1rem;
-            color: #3B82F6;
+            color: #FFFFFF;
             font-size: 0.95rem;
             display: flex;
             align-items: center;
@@ -825,6 +903,8 @@ def main() -> None:
         render_working(project_root)
     elif view == "settings":
         render_settings(project_root, full_ids, complete_ids)
+    elif view == "report":
+        render_report(project_name, project_root, full_ids)
     elif view == "help":
         render_help()
     else:
