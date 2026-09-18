@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Genomepipe
+Comment=Bacterial genomics pipeline dashboard
+Exec=/data/1/genomepipe/launch_webapp.sh
+Icon=/data/1/genomepipe/webapp/assets/icon.png
+Terminal=false
+Categories=Science;Biology;
+StartupNotify=true
