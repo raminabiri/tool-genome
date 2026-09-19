@@ -446,15 +446,40 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
 
     progress = phase_progress(project_root)
     live_stage = next((n for n, info in progress.items() if info["live"]), None)
-    _autorefresh_while_live(live_stage is not None, key="home_autorefresh")
     interrupted_stage = next(
         (n for n, info in progress.items() if info["status"] == "running" and not info["live"]), None
     )
+
+    # A real process can be alive and genuinely working for several real
+    # minutes on NO phase at all: every resume re-validates every discovered
+    # genome (QC, modules.core.qc_pipeline) before any of the 13 phases
+    # gets to run/resume. That step used to log nothing at all, so this
+    # multi-minute (for a real multi-thousand-genome project) window was
+    # indistinguishable from a hang -- confirmed as the real cause of a
+    # user reporting the run "keeps stopping with no progress" when a
+    # process was actually alive and working the whole time. Detected the
+    # same way live_stage is: a real process alive + the log's own latest
+    # progress line says so.
+    qc_progress: tuple[int, int] | None = None
+    if live_stage is None:
+        log_path = project_root / "output" / "logs" / "pipeline.log"
+        if log_path.is_file() and find_running_pipeline_pid() is not None:
+            latest = _latest_progress(log_path.read_text(encoding="utf-8", errors="replace").splitlines())
+            if latest is not None and latest[0] == "QC":
+                qc_progress = (latest[1], latest[2])
+
+    _autorefresh_while_live(live_stage is not None or qc_progress is not None, key="home_autorefresh")
 
     with status_col:
         if live_stage is not None:
             info = progress[live_stage]
             status_text = f"🟡 {PHASE_LABELS[live_stage]} — {info['current']}/{info['total']} (running now)"
+        elif qc_progress is not None:
+            current, total = qc_progress
+            status_text = (
+                f"🟡 Re-validating genomes before resuming (QC) — {current}/{total} (running now — "
+                f"this can take several real minutes for a large project; it is not stuck)"
+            )
         elif interrupted_stage is not None:
             info = progress[interrupted_stage]
             status_text = (
@@ -473,7 +498,7 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
             st.success("Resumed -- see Working for live progress.")
             st.rerun()
 
-    if live_stage is not None:
+    if live_stage is not None or qc_progress is not None:
         if st.session_state.get("confirm_stop"):
             st.warning(
                 "This stops the currently-running stage right where it is. Already-completed "

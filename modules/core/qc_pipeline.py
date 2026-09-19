@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 import csv
 
+from modules.core.logging import get_logger
 from modules.provenance.record import create_provenance_record, write_provenance
 from modules.qc.checksums import sha256_file
 from modules.qc.filtering import GenomeFilterCriteria, GenomeFilterResult, filter_genome
@@ -14,6 +15,8 @@ from modules.qc.qc_report import GenomeQCRecord, qc_genome
 from modules.qc.quality_assessment import QualityAssessment, assess_quality
 from modules.standardization.fasta_headers import normalize_fasta_headers
 from modules.standardization.normalizer import normalize_genome_id
+
+logger = get_logger("qc_pipeline")
 
 
 @dataclass(frozen=True)
@@ -80,7 +83,24 @@ class QCPipeline:
 
     def run(self, genomes: tuple[GenomeInput, ...] | None = None) -> tuple[QCPipelineResult, ...]:
         inputs = genomes if genomes is not None else self.discover()
-        return tuple(self.process_genome(genome) for genome in inputs)
+        total = len(inputs)
+        results = []
+        # Real gap this closes: every resume of a real multi-thousand-genome
+        # project re-validates every genome here before annotation (or any
+        # other phase) can resume -- for 9,000+ real genomes this alone is a
+        # real multi-minute step, and until this logging existed it produced
+        # NOTHING in the log during that whole window, making a live run
+        # genuinely indistinguishable from a hang (confirmed as the real
+        # cause of a user reporting "it keeps stopping with no progress" --
+        # it wasn't stopping, this step just had no visible progress at
+        # all). Same "STAGE N/M: id" line shape PROGRESS_LINE (webapp/
+        # app.py) already parses for every other stage -- no new parsing
+        # needed on the reading side, this just gives it something to read.
+        for index, genome in enumerate(inputs, 1):
+            result = self.process_genome(genome)
+            results.append(result)
+            logger.info("QC %d/%d: %s (%s)", index, total, genome.genome_id, result.status)
+        return tuple(results)
 
     @staticmethod
     def filter_results(
