@@ -522,31 +522,30 @@ def _autorefresh_while_live(active: bool, key: str, interval_ms: int = 4000) -> 
         st_autorefresh(interval=interval_ms, key=key)
 
 
-def _render_project_selector(candidates: list[tuple[str, Path, int]]) -> str:
-    """Always-visible "New Project | Existing Projects" row, shown at the
-    top of every page (replaces the old bare st.selectbox, which only
-    appeared once there were 2+ real projects and had no visual
-    treatment at all). New Project is a real link to Get Genomes (which
-    already IS this app's project-creation flow -- project name +
-    organism + data source); Existing Projects is a styled dropdown of
-    every real project that currently has real genomes (same filter the
-    rest of this app already uses), remembering the last one picked
-    across reruns via session_state."""
-    new_col, existing_col = st.columns([1, 3])
+def _render_project_and_status_row(candidates: list[tuple[str, Path, int]]) -> str:
+    """New Project | Existing Projects | Running Status, ONE row, shown
+    at the top of every page -- merges what used to be two separate
+    rows (the project switcher, and a Home-only "Running Project"
+    panel with its own redundant project-name box) into one, per
+    explicit user request matching a sibling project's own reference
+    layout on this machine. Continue/Stop live here too now, so
+    managing an in-progress run doesn't require being on Home
+    specifically. New Project links to Get Genomes (already this app's
+    real project-creation flow); Existing Projects is a dropdown of
+    every real project with real genomes, remembering the last one
+    picked across reruns via session_state."""
+    new_col, existing_col, status_col = st.columns(3)
+    _label = '<div style="color:#C7D2E3; font-size:1.05rem; margin-bottom:0.3rem;">{}</div>'
+
     with new_col:
+        st.markdown(_label.format("New Project"), unsafe_allow_html=True)
         st.markdown(
-            '<div style="color:#C7D2E3; font-size:0.85rem; margin-bottom:0.2rem;">&nbsp;</div>',
+            '<a href="?view=get_genomes" target="_self" class="gp-status-box-link">🆕 Create</a>',
             unsafe_allow_html=True,
         )
-        st.markdown(
-            '<a href="?view=get_genomes" target="_self" class="gp-status-box-link">🆕 New Project</a>',
-            unsafe_allow_html=True,
-        )
+
     with existing_col:
-        st.markdown(
-            '<div style="color:#C7D2E3; font-size:0.85rem; margin-bottom:0.2rem;">Existing Projects</div>',
-            unsafe_allow_html=True,
-        )
+        st.markdown(_label.format("Existing Projects"), unsafe_allow_html=True)
         names = [c[0] for c in candidates]
         remembered = st.session_state.get("selected_project")
         default_index = names.index(remembered) if remembered in names else 0
@@ -554,18 +553,8 @@ def _render_project_selector(candidates: list[tuple[str, Path, int]]) -> str:
             "Existing Projects", names, index=default_index, label_visibility="collapsed",
         )
         st.session_state["selected_project"] = project_name
-    return project_name
 
-
-def _render_running_project_panel(project_name: str, project_root: Path) -> None:
-    st.subheader("Running Project")
-    name_col, status_col = st.columns([1, 3])
-    _small_caption = '<div style="color:#C7D2E3; font-size:0.85rem; margin-bottom:0.2rem;">{}</div>'
-
-    with name_col:
-        st.markdown(_small_caption.format("Project"), unsafe_allow_html=True)
-        st.markdown(f'<div class="gp-status-box">{project_name}</div>', unsafe_allow_html=True)
-
+    project_root = next(c[1] for c in candidates if c[0] == project_name)
     progress = phase_progress(project_root)
     live_stage = next((n for n, info in progress.items() if info["live"]), None)
     interrupted_stage = next(
@@ -593,7 +582,7 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
     _autorefresh_while_live(live_stage is not None or qc_progress is not None, key="home_autorefresh")
 
     with status_col:
-        st.markdown(_small_caption.format("Status"), unsafe_allow_html=True)
+        st.markdown(_label.format("Running Status"), unsafe_allow_html=True)
         if live_stage is not None:
             info = progress[live_stage]
             status_text = f"🟡 {PHASE_LABELS[live_stage]} — {info['current']}/{info['total']} (running now)"
@@ -644,6 +633,8 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
                 st.session_state["confirm_stop"] = True
                 st.rerun()
 
+    return project_name
+
 
 def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
     """Same tiles as the plain icon grid (still real <a> links to each
@@ -671,7 +662,6 @@ def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
 def render_home(project_name: str, project_root: Path) -> None:
     _top_bar()
     st.markdown(f'<div class="gp-app-description">{APP_DESCRIPTION}</div>', unsafe_allow_html=True)
-    _render_running_project_panel(project_name, project_root)
 
     _render_icon_grid([("📥", "Get Genomes", "get_genomes"), ("🔎", "QC Validation", "qc_validation")])
 
@@ -1162,7 +1152,8 @@ def main() -> None:
         _icon_link("📥", "Get Genomes", "get_genomes")
         st.stop()
 
-    project_name = _render_project_selector(candidates)
+    project_name = _render_project_and_status_row(candidates)
+    st.divider()
     project_root = next(c[1] for c in candidates if c[0] == project_name)
 
     full_ids, complete_ids = compute_or_load_genome_selection(project_root)
