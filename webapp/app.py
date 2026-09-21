@@ -167,6 +167,24 @@ def _latest_progress(log_lines: list[str]) -> tuple[str, int, int] | None:
     return None
 
 
+def _latest_phase_progress(log_lines: list[str]) -> tuple[str, int, int] | None:
+    """Same as _latest_progress, but skips any line whose stage name
+    isn't one of the 13 real phases (i.e. skips "QC" lines). QC is a
+    mandatory re-validation pass re-run before EVERY phase, not a phase
+    itself -- real bug this fixes: a run that was interrupted during a
+    LATER QC re-validation pass (after already having made real,
+    unfinished progress on a phase) used to make the whole "Running
+    Project" panel fall through to "nothing in progress," with no
+    Continue button at all, because the log's absolute-latest line was
+    a QC line with no phase attribution -- even though a real phase was
+    genuinely still interrupted and resumable."""
+    for line in reversed(log_lines):
+        match = PROGRESS_LINE.match(line)
+        if match and match.group(1) in STAGE_TO_PHASE:
+            return match.group(1), int(match.group(2)), int(match.group(3))
+    return None
+
+
 def phase_progress(project_root: Path) -> dict[int, dict]:
     """Per stage (1-13): {"status": "done"/"running"/"pending", "current":
     int|None, "total": int|None, "live": bool}, determined from real
@@ -191,7 +209,7 @@ def phase_progress(project_root: Path) -> dict[int, dict]:
     progress_counts: tuple[int, int] | None = None
     if log_path.is_file():
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        progress = _latest_progress(lines)
+        progress = _latest_phase_progress(lines)
         if progress:
             stage_name, current, total = progress
             log_phase = STAGE_TO_PHASE.get(stage_name)
