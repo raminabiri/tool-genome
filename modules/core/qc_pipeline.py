@@ -7,6 +7,7 @@ from typing import Any
 import csv
 
 from modules.core.logging import get_logger
+from modules.core.qc_cache import QCCacheEntry
 from modules.provenance.record import create_provenance_record, write_provenance
 from modules.qc.checksums import sha256_file
 from modules.qc.filtering import GenomeFilterCriteria, GenomeFilterResult, filter_genome
@@ -79,6 +80,33 @@ class QCPipeline:
             qc_record=qc_record,
             quality_assessment=quality,
             checksum_sha256=checksum,
+        )
+
+    @staticmethod
+    def result_from_cache(original_genome_id: str, entry: QCCacheEntry) -> QCPipelineResult:
+        """Reconstructs the exact QCPipelineResult process_genome() would
+        have produced, from an already-computed modules.core.qc_cache
+        entry -- skips re-parsing/re-hashing a genome file that was
+        already validated in an earlier run. Caller (modules.core.runner)
+        is responsible for deciding a cache entry is still trustworthy
+        (verifying the genome's real standardized output file still
+        exists on disk for a cached PASS, mirroring the Annotation
+        stage's own "already has valid output on disk" resume check) --
+        this function does no such verification itself, it only rebuilds
+        the object shape."""
+        quality = assess_quality(entry.qc_record.genome_id)
+        return QCPipelineResult(
+            genome_id=entry.qc_record.genome_id,
+            status=entry.qc_record.status,
+            steps=("input_validation", "standardization", "qc_assessment(cached)", "checksum(cached)", "quality_assessment"),
+            metadata={
+                "input_path": str(entry.qc_record.path),
+                "original_genome_id": original_genome_id,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+            qc_record=entry.qc_record,
+            quality_assessment=quality,
+            checksum_sha256=entry.checksum_sha256,
         )
 
     def run(self, genomes: tuple[GenomeInput, ...] | None = None) -> tuple[QCPipelineResult, ...]:

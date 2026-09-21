@@ -2,8 +2,10 @@ import logging
 import re
 from pathlib import Path
 
+from modules.core.qc_cache import QCCacheEntry
 from modules.core.qc_pipeline import QCPipeline
 from modules.qc.input_manager import GenomeInput
+from modules.qc.qc_report import GenomeQCRecord
 
 # Same real regex the webapp (webapp/app.py's PROGRESS_LINE) uses to find
 # live progress in the log -- proves QCPipeline.run()'s new log lines are
@@ -65,6 +67,31 @@ def test_qc_pipeline_run_logs_parseable_progress(tmp_path: Path, caplog):
         stage_name, current, total = match.group(1), int(match.group(2)), int(match.group(3))
         assert stage_name == "QC"
         assert (current, total) == (i, 2)
+
+
+def test_result_from_cache_matches_a_real_fresh_result_for_the_same_genome(tmp_path: Path):
+    """The whole point of caching: a cached result must be indistinguishable
+    (for every downstream consumer -- reports, filtering) from what a real
+    fresh process_genome() call on the exact same input would produce."""
+    fasta = tmp_path / "genome.fasta"
+    fasta.write_text(">contig1\nACGTACGT\n>contig2\nGGCC\n", encoding="utf-8")
+
+    fresh = QCPipeline().process_genome(GenomeInput(fasta, "genome"))
+
+    entry = QCCacheEntry(
+        original_genome_id="genome",
+        qc_record=fresh.qc_record,
+        checksum_sha256=fresh.checksum_sha256,
+    )
+    cached = QCPipeline.result_from_cache("genome", entry)
+
+    assert cached.genome_id == fresh.genome_id
+    assert cached.status == fresh.status
+    assert cached.qc_record == fresh.qc_record
+    assert cached.checksum_sha256 == fresh.checksum_sha256
+    assert cached.quality_assessment == fresh.quality_assessment
+    assert cached.metadata["original_genome_id"] == fresh.metadata["original_genome_id"]
+    assert cached.metadata["input_path"] == fresh.metadata["input_path"]
 
 
 def test_qc_pipeline_discovers_local_genomes(tmp_path: Path):

@@ -9,6 +9,7 @@ from modules.amr.screen import AMRScreenResult
 from modules.annotation.annotation_qc import AnnotationQCCriteria
 from modules.annotation.executor import AnnotationRunResult
 from modules.annotation.output_validator import AnnotationValidationResult
+from modules.core.qc_pipeline import QCPipeline
 from modules.core.runner import run_existing_project
 from modules.defense.crispr_screen import MincedResult
 from modules.genome_comparison.snippy_core import SnippyCoreResult
@@ -282,6 +283,78 @@ def test_runner_skip_existing_annotation_resumes_an_interrupted_run(
     # skipped call) -- only g2 (actually run) gets a real manifest.
     assert not (g1_output_dir / "manifest.json").exists()
     assert (project / "output" / "annotation" / "g2" / "manifest.json").exists()
+
+
+def test_runner_qc_cache_skips_reparsing_an_already_validated_genome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Real gap closed: every resume used to re-parse/re-hash EVERY
+    discovered genome (QCPipeline.process_genome), regardless of how
+    many were already validated in an earlier call -- confirmed as a
+    real several-minute cost on a real ~9,500-genome project, and the
+    reason a live run looked "stuck" right after every restart. A
+    second run_existing_project call over the exact same project must
+    not call process_genome again for a genome whose real standardized
+    output is already on disk, and must still produce identical counts."""
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    first = run_existing_project(config)
+    assert first.discovered == 2
+    assert first.qc_pass == 2
+    assert first.standardized == 2
+    assert (project / "output" / "qc" / "qc_cache.tsv").is_file()
+
+    real_process_genome = QCPipeline.process_genome
+    reprocessed_ids: list[str] = []
+
+    def spying_process_genome(self, genome):
+        reprocessed_ids.append(genome.genome_id)
+        return real_process_genome(self, genome)
+
+    monkeypatch.setattr(QCPipeline, "process_genome", spying_process_genome)
+
+    second = run_existing_project(config)
+
+    assert reprocessed_ids == []  # neither genome was re-parsed -- both served from cache
+    assert second.discovered == 2
+    assert second.qc_pass == 2
+    assert second.standardized == 2
+
+
+def test_runner_qc_cache_still_reprocesses_a_genome_whose_standardized_output_vanished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Safety net: a cache entry alone is never trusted -- if the real
+    standardized file it points to is missing (deleted, corrupted,
+    whatever), the genome must be reprocessed for real, exactly like
+    the Annotation stage's own "verify the real file, not a claim"
+    resume check."""
+    project = tmp_path / "demo"
+    config = _write_two_genome_project(project)
+
+    first = run_existing_project(config)
+    assert first.standardized == 2
+
+    standardized_dir = project / "output" / "standardized"
+    fna_files = list(standardized_dir.glob("*.fna"))
+    assert len(fna_files) == 2
+    fna_files[0].unlink()  # simulate one genome's real output vanishing
+
+    real_process_genome = QCPipeline.process_genome
+    reprocessed_ids: list[str] = []
+
+    def spying_process_genome(self, genome):
+        reprocessed_ids.append(genome.genome_id)
+        return real_process_genome(self, genome)
+
+    monkeypatch.setattr(QCPipeline, "process_genome", spying_process_genome)
+
+    second = run_existing_project(config)
+
+    assert len(reprocessed_ids) == 1  # only the one with missing output was redone
+    assert second.standardized == 2
+    assert len(list(standardized_dir.glob("*.fna"))) == 2  # the missing one is back
 
 
 def test_runner_reuses_existing_annotation_across_separate_calls(

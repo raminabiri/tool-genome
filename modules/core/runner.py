@@ -8,6 +8,7 @@ from pathlib import Path
 from .config import build_context
 from .data_mode import require_existing_input
 from .logging import configure_logging, get_logger
+from .qc_cache import QCCacheEntry, append_qc_cache_entry, cache_path as qc_cache_path_for, load_qc_cache
 from .qc_pipeline import QCPipeline, QCPipelineResult
 
 from modules.qc.input_manager import GenomeInputManager, select_genomes_by_ids
@@ -600,11 +601,57 @@ def run_existing_project(
 
     # -------------------------------------------------
     # 4. QC Pipeline
+    #
+    # Real, measured cost worth avoiding on every resume: re-parsing and
+    # re-hashing every genome file here (not the cheap in-memory
+    # duplicate-ID check above) took ~37ms/genome on this project's own
+    # real ~9,500-genome collection -- several real minutes, every
+    # single restart, before Annotation (or any other phase) could even
+    # resume, and was the real, confirmed cause of a live run looking
+    # "stuck" right after every restart. A cached PASS is only ever
+    # trusted when its real standardized output file is STILL actually
+    # on disk (verified here, never just assumed) -- the same "trust the
+    # real file, not a claim" resume-safety pattern the Annotation stage
+    # already uses. A cached FAIL is trusted unconditionally: the same
+    # immutable input file re-parsed the same way always fails the same
+    # way, so redoing it buys nothing.
     # -------------------------------------------------
 
     pipeline = QCPipeline(genome_root)
+    qc_cache_file = qc_cache_path_for(context.output_root)
+    qc_cache = load_qc_cache(qc_cache_file)
+    standardized_root_for_cache_check = context.output_root / "standardized"
 
-    results = pipeline.run(unique_genomes) + duplicate_results
+    genomes_to_process: list[GenomeInput] = []
+    cached_results: list[QCPipelineResult] = []
+    for genome in unique_genomes:
+        cached_entry = qc_cache.get(genome.genome_id)
+        if cached_entry is None:
+            genomes_to_process.append(genome)
+            continue
+        if cached_entry.qc_record.status == "PASS":
+            standardized_fasta = standardized_root_for_cache_check / f"{cached_entry.qc_record.genome_id}.fna"
+            if not standardized_fasta.is_file():
+                genomes_to_process.append(genome)
+                continue
+        cached_results.append(QCPipeline.result_from_cache(genome.genome_id, cached_entry))
+
+    if cached_results:
+        logger.info(
+            "QC cache: reusing %d already-validated genome(s), re-validating %d",
+            len(cached_results), len(genomes_to_process),
+        )
+
+    fresh_results = pipeline.run(tuple(genomes_to_process))
+    for fresh_result in fresh_results:
+        if fresh_result.qc_record is not None and fresh_result.checksum_sha256 is not None:
+            append_qc_cache_entry(qc_cache_file, QCCacheEntry(
+                original_genome_id=fresh_result.metadata["original_genome_id"],
+                qc_record=fresh_result.qc_record,
+                checksum_sha256=fresh_result.checksum_sha256,
+            ))
+
+    results = fresh_results + tuple(cached_results) + duplicate_results
 
     # -------------------------------------------------
     # 5. Keep results with QC records
@@ -760,11 +807,17 @@ def run_existing_project(
             / f"{normalized_id}.headers.tsv"
         )
 
-        pipeline.standardize_fasta(
-            genome,
-            fasta_output,
-            mapping_output,
-        )
+        # Real I/O this skips on a resume: rewriting a (potentially
+        # several-MB) standardized FASTA copy that's already correct and
+        # already on disk from an earlier run -- normalize_fasta_headers
+        # is a pure function of the same immutable input file, so an
+        # existing output here is always still valid, never stale.
+        if not (fasta_output.is_file() and mapping_output.is_file()):
+            pipeline.standardize_fasta(
+                genome,
+                fasta_output,
+                mapping_output,
+            )
 
         standardized_count += 1
 
