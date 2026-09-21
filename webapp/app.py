@@ -462,7 +462,6 @@ def render_qc_validation(project_name: str, project_root: Path) -> None:
     not an independent Run button -- there's no standalone "QC only"
     mode; checking a phase above and hitting Run Selected exercises it
     for real regardless of which phase(s) are checked."""
-    _top_bar()
     st.header("🔎 QC Validation")
     st.caption(
         "Real genome validation + standardization -- always runs first, automatically, before any "
@@ -660,7 +659,6 @@ def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
 
 
 def render_home(project_name: str, project_root: Path) -> None:
-    _top_bar()
     st.markdown(f'<div class="gp-app-description">{APP_DESCRIPTION}</div>', unsafe_allow_html=True)
 
     _render_icon_grid([("📥", "Get Genomes", "get_genomes"), ("🔎", "QC Validation", "qc_validation")])
@@ -697,7 +695,6 @@ def render_home(project_name: str, project_root: Path) -> None:
 
 
 def render_phase_page(phase_number: int, project_name: str, project_root: Path) -> None:
-    _top_bar()
     st.markdown(
         f"<div style='font-size:3.4rem; line-height:1.2;'>{PHASE_ICONS[phase_number]}</div>",
         unsafe_allow_html=True,
@@ -752,7 +749,6 @@ def render_phase_page(phase_number: int, project_name: str, project_root: Path) 
 
 
 def render_working(project_root: Path) -> None:
-    _top_bar()
     st.header("⏳ Working")
     _autorefresh_while_live(find_running_pipeline_pid() is not None, key="working_autorefresh")
 
@@ -791,7 +787,6 @@ def render_working(project_root: Path) -> None:
 
 
 def render_settings(project_root: Path, full_ids: tuple[str, ...], complete_ids: tuple[str, ...]) -> None:
-    _top_bar()
     st.header("⚙️ Settings")
 
     st.subheader("Input data (computed from disk)")
@@ -824,7 +819,6 @@ def render_report(project_name: str, project_root: Path, full_ids: tuple[str, ..
     breakdown of what real output exists and where. All numbers are
     read directly from real files already on disk (the same ones
     Settings/the phase pages use) -- nothing here is estimated."""
-    _top_bar()
     st.header("📄 Report")
 
     report_dir = project_root / "output" / "report"
@@ -964,7 +958,6 @@ def render_ml_prediction(project_name: str, project_root: Path) -> None:
     picked (AMR resistance, virulence potential, or anything else) is
     just a label for organizing results; this page cannot invent or
     guess real labels for you, same contract as run_phenotype_prediction.py."""
-    _top_bar()
     st.header("🧠 ML Prediction")
     st.caption(
         "Beyond the audited roadmap. Trains a genotype→phenotype classifier on this project's "
@@ -1020,7 +1013,6 @@ def render_ml_prediction(project_name: str, project_root: Path) -> None:
 
 
 def render_help() -> None:
-    _top_bar()
     st.header("📖 Help")
     readme_path = ROOT / "README.md"
     if readme_path.is_file():
@@ -1152,6 +1144,7 @@ def main() -> None:
         _icon_link("📥", "Get Genomes", "get_genomes")
         st.stop()
 
+    _top_bar()
     project_name = _render_project_and_status_row(candidates)
     st.divider()
     project_root = next(c[1] for c in candidates if c[0] == project_name)
