@@ -534,7 +534,14 @@ def _render_project_selector(candidates: list[tuple[str, Path, int]]) -> str:
     across reruns via session_state."""
     new_col, existing_col = st.columns([1, 3])
     with new_col:
-        _icon_link("🆕", "New Project", "get_genomes")
+        st.markdown(
+            '<div style="color:#C7D2E3; font-size:0.85rem; margin-bottom:0.2rem;">&nbsp;</div>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            '<a href="?view=get_genomes" target="_self" class="gp-status-box-link">🆕 New Project</a>',
+            unsafe_allow_html=True,
+        )
     with existing_col:
         st.markdown(
             '<div style="color:#C7D2E3; font-size:0.85rem; margin-bottom:0.2rem;">Existing Projects</div>',
@@ -1090,6 +1097,24 @@ def _inject_page_css() -> None:
             align-items: center;
             min-height: 3.4rem;
             box-sizing: border-box;
+        }
+        .gp-status-box-link {
+            background: rgba(59, 130, 246, 0.12);
+            border-left: 4px solid #3B82F6;
+            border-radius: 6px;
+            padding: 0.9rem 1rem;
+            color: #FFFFFF;
+            font-size: 0.95rem;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            min-height: 3.4rem;
+            box-sizing: border-box;
+            text-decoration: none;
+            transition: background 0.15s ease;
+        }
+        .gp-status-box-link:hover {
+            background: rgba(59, 130, 246, 0.22);
         }
         </style>
         """,
