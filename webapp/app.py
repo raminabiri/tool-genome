@@ -1054,7 +1054,7 @@ def _inject_page_css() -> None:
             padding: 8px 4px;
             background: rgba(255, 255, 255, 0.03);
             transition: background 0.15s ease;
-            min-height: 6.4rem;
+            height: 7.6rem;
             box-sizing: border-box;
         }
         .gp-icon-link:hover {
