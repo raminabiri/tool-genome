@@ -522,6 +522,34 @@ def _autorefresh_while_live(active: bool, key: str, interval_ms: int = 4000) -> 
         st_autorefresh(interval=interval_ms, key=key)
 
 
+def _render_project_selector(candidates: list[tuple[str, Path, int]]) -> str:
+    """Always-visible "New Project | Existing Projects" row, shown at the
+    top of every page (replaces the old bare st.selectbox, which only
+    appeared once there were 2+ real projects and had no visual
+    treatment at all). New Project is a real link to Get Genomes (which
+    already IS this app's project-creation flow -- project name +
+    organism + data source); Existing Projects is a styled dropdown of
+    every real project that currently has real genomes (same filter the
+    rest of this app already uses), remembering the last one picked
+    across reruns via session_state."""
+    new_col, existing_col = st.columns([1, 3])
+    with new_col:
+        _icon_link("🆕", "New Project", "get_genomes")
+    with existing_col:
+        st.markdown(
+            '<div style="color:#C7D2E3; font-size:0.85rem; margin-bottom:0.2rem;">Existing Projects</div>',
+            unsafe_allow_html=True,
+        )
+        names = [c[0] for c in candidates]
+        remembered = st.session_state.get("selected_project")
+        default_index = names.index(remembered) if remembered in names else 0
+        project_name = st.selectbox(
+            "Existing Projects", names, index=default_index, label_visibility="collapsed",
+        )
+        st.session_state["selected_project"] = project_name
+    return project_name
+
+
 def _render_running_project_panel(project_name: str, project_root: Path) -> None:
     st.subheader("Running Project")
     name_col, status_col = st.columns([1, 3])
@@ -609,10 +637,10 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
 
 def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
     """Same tiles as the plain icon grid (still real <a> links to each
-    phase's own page), but each tile also gets a real checkbox right
-    under it, checked by default -- the user's own request: when
-    launching a batch run below, uncheck whichever phases you don't
-    want included this time, rather than everything always running."""
+    phase's own page) -- but each one now gets a real checkbox BEFORE
+    its name (the user's own explicit placement request), checked by
+    default. Uncheck whichever phases you don't want included, then hit
+    Run Selected below."""
     selected: list[int] = []
     items = list(PHASE_SHORT_LABELS.items())
     for row_start in range(0, len(items), _ICONS_PER_ROW):
@@ -620,13 +648,13 @@ def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
         cols = st.columns(_ICONS_PER_ROW)
         for col, (phase_number, label) in zip(cols, row_items):
             with col:
+                if st.checkbox(label, value=True, key=f"select_phase_{phase_number}"):
+                    selected.append(phase_number)
                 prereq_number = PHASE_HARD_PREREQUISITES.get(phase_number)
                 warning = None
                 if prereq_number is not None and statuses.get(prereq_number) != "done":
                     warning = f"⚠ needs {PHASE_SHORT_LABELS[prereq_number]}"
                 _icon_link(PHASE_ICONS[phase_number], label, f"phase_{phase_number}", warning)
-                if st.checkbox(label, value=True, key=f"select_phase_{phase_number}"):
-                    selected.append(phase_number)
     return selected
 
 
@@ -1106,10 +1134,7 @@ def main() -> None:
         _icon_link("📥", "Get Genomes", "get_genomes")
         st.stop()
 
-    if len(candidates) == 1:
-        project_name = candidates[0][0]
-    else:
-        project_name = st.selectbox("Project", [c[0] for c in candidates])
+    project_name = _render_project_selector(candidates)
     project_root = next(c[1] for c in candidates if c[0] == project_name)
 
     full_ids, complete_ids = compute_or_load_genome_selection(project_root)
