@@ -560,8 +560,10 @@ def _render_project_selector(candidates: list[tuple[str, Path, int]]) -> str:
 def _render_running_project_panel(project_name: str, project_root: Path) -> None:
     st.subheader("Running Project")
     name_col, status_col = st.columns([1, 3])
+    _small_caption = '<div style="color:#C7D2E3; font-size:0.85rem; margin-bottom:0.2rem;">{}</div>'
 
     with name_col:
+        st.markdown(_small_caption.format("Project"), unsafe_allow_html=True)
         st.markdown(f'<div class="gp-status-box">{project_name}</div>', unsafe_allow_html=True)
 
     progress = phase_progress(project_root)
@@ -591,6 +593,7 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
     _autorefresh_while_live(live_stage is not None or qc_progress is not None, key="home_autorefresh")
 
     with status_col:
+        st.markdown(_small_caption.format("Status"), unsafe_allow_html=True)
         if live_stage is not None:
             info = progress[live_stage]
             status_text = f"🟡 {PHASE_LABELS[live_stage]} — {info['current']}/{info['total']} (running now)"
