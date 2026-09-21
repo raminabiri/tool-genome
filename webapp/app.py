@@ -53,6 +53,7 @@ from modules.core.pipeline_phases import (  # noqa: E402
     PHASE_SHORT_LABELS,
     PHASE_STATUS_ICON,
 )
+from modules.core.qc_cache import cache_path as qc_cache_path_for, load_qc_cache  # noqa: E402
 from modules.docx_report import write_docx_report  # noqa: E402
 from modules.download.biosample_metadata import load_biosample_metadata_as_epi_raw  # noqa: E402
 from modules.download.manifest import load_manifest, summarize_by_source  # noqa: E402
@@ -268,6 +269,28 @@ def _run_phase(project_name: str, phase_number: int, reference_genome_id: str | 
     )
 
 
+def _run_phases(project_name: str, phase_numbers: list[int], reference_genome_id: str | None) -> None:
+    """Same as _run_phase, for a caller-checked SUBSET of phases (the
+    home page's per-phase checkboxes) -- one subprocess runs all of
+    them in order, so the user doesn't have to click Continue once per
+    phase; modules.core.qc_cache keeps the shared QC re-validation
+    pass fast for every phase after the first in the batch."""
+    command = [
+        sys.executable, str(PIPELINE_SCRIPT),
+        "--project", project_name,
+        "--phases", ",".join(str(n) for n in phase_numbers),
+    ]
+    if reference_genome_id:
+        command.extend(["--reference", reference_genome_id])
+    subprocess.Popen(
+        command,
+        cwd=str(ROOT),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
 def _icon_link(icon: str, label: str, view: str, warning: str | None = None) -> None:
     """A real <a href="?view=..."> styled to look like the old icon
     button -- unlike st.button() (a JS-triggered <button>, not a real
@@ -431,6 +454,50 @@ def render_get_genomes(project_name: str) -> None:
         st.code("\n".join(lines[-30:]) or "(empty)", language=None)
 
 
+def render_qc_validation(project_name: str, project_root: Path) -> None:
+    """QC/standardization isn't one of the 13 phases -- it's a real,
+    mandatory step that runs automatically as the first part of every
+    phase call (modules.core.runner). This page is a real status view
+    over its own output (the cache and the most recent full report),
+    not an independent Run button -- there's no standalone "QC only"
+    mode; checking a phase above and hitting Run Selected exercises it
+    for real regardless of which phase(s) are checked."""
+    _top_bar()
+    st.header("🔎 QC Validation")
+    st.caption(
+        "Real genome validation + standardization -- always runs first, automatically, before any "
+        "phase below. Cached after the first pass (modules.core.qc_cache): a genome already "
+        "validated, with its real standardized output still on disk, is not re-parsed on later runs."
+    )
+
+    genome_dir = project_root / "input" / "genomes"
+    discovered = GenomeInputManager(genome_dir).discover()
+    st.metric("Genomes discovered", len(discovered))
+
+    cache_file = qc_cache_path_for(project_root / "output")
+    if cache_file.is_file():
+        cache = load_qc_cache(cache_file)
+        cached_pass = sum(1 for entry in cache.values() if entry.qc_record.status == "PASS")
+        cached_fail = sum(1 for entry in cache.values() if entry.qc_record.status == "FAIL")
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Cached (already validated)", len(cache))
+        col2.metric("Cached PASS", cached_pass)
+        col3.metric("Cached FAIL", cached_fail)
+    else:
+        st.info("No QC cache yet -- it's built automatically the first time any phase runs for this project.")
+
+    qc_report_file = project_root / "output" / "qc" / "qc_report.tsv"
+    if qc_report_file.is_file():
+        st.subheader("Most recent full QC report")
+        df = pd.read_csv(qc_report_file, sep="\t")
+        st.dataframe(df, use_container_width=True)
+        st.download_button(
+            "⬇️ Download qc_report.tsv", qc_report_file.read_bytes(), file_name="qc_report.tsv",
+        )
+    else:
+        st.info("No qc_report.tsv yet.")
+
+
 _ICONS_PER_ROW = 7
 
 
@@ -540,22 +607,62 @@ def _render_running_project_panel(project_name: str, project_root: Path) -> None
                 st.rerun()
 
 
+def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
+    """Same tiles as the plain icon grid (still real <a> links to each
+    phase's own page), but each tile also gets a real checkbox right
+    under it, checked by default -- the user's own request: when
+    launching a batch run below, uncheck whichever phases you don't
+    want included this time, rather than everything always running."""
+    selected: list[int] = []
+    items = list(PHASE_SHORT_LABELS.items())
+    for row_start in range(0, len(items), _ICONS_PER_ROW):
+        row_items = items[row_start:row_start + _ICONS_PER_ROW]
+        cols = st.columns(_ICONS_PER_ROW)
+        for col, (phase_number, label) in zip(cols, row_items):
+            with col:
+                prereq_number = PHASE_HARD_PREREQUISITES.get(phase_number)
+                warning = None
+                if prereq_number is not None and statuses.get(prereq_number) != "done":
+                    warning = f"⚠ needs {PHASE_SHORT_LABELS[prereq_number]}"
+                _icon_link(PHASE_ICONS[phase_number], label, f"phase_{phase_number}", warning)
+                if st.checkbox(label, value=True, key=f"select_phase_{phase_number}"):
+                    selected.append(phase_number)
+    return selected
+
+
 def render_home(project_name: str, project_root: Path) -> None:
     _top_bar()
     st.markdown(f'<div class="gp-app-description">{APP_DESCRIPTION}</div>', unsafe_allow_html=True)
     _render_running_project_panel(project_name, project_root)
 
+    _render_icon_grid([("📥", "Get Genomes", "get_genomes"), ("🔎", "QC Validation", "qc_validation")])
+
+    st.divider()
+    st.subheader("Run phases")
+    st.caption(
+        "Every phase is checked by default. Uncheck any you don't want included, then hit Run "
+        "Selected -- they run in order, one subprocess, in the same session (only the first one "
+        "pays the real QC re-validation cost; modules.core.qc_cache keeps the rest fast)."
+    )
     statuses = phase_statuses(project_root)
-    phase_items = [("📥", "Get Genomes", "get_genomes")]
-    for phase_number, label in PHASE_SHORT_LABELS.items():
-        prereq_number = PHASE_HARD_PREREQUISITES.get(phase_number)
-        warning = None
-        if prereq_number is not None and statuses.get(prereq_number) != "done":
-            warning = f"⚠ needs {PHASE_SHORT_LABELS[prereq_number]}"
-        phase_items.append((PHASE_ICONS[phase_number], label, f"phase_{phase_number}", warning))
-    phase_items.append(("📄", "Report", "report"))
-    phase_items.append(("🧠", "ML Prediction", "ml_prediction"))
-    _render_icon_grid(phase_items)
+    selected_phases = _render_phase_selection_grid(statuses)
+
+    running_pid = find_running_pipeline_pid()
+    if st.button(
+        "▶ Run Selected", type="primary", disabled=not selected_phases or running_pid is not None,
+    ):
+        saved_reference = _load_saved_reference(project_root) if 8 in selected_phases else None
+        if 8 in selected_phases and not saved_reference:
+            st.error("Variant Calling (checked) needs a reference genome -- set one in Settings first.")
+        else:
+            _run_phases(project_name, selected_phases, saved_reference)
+            st.success("Started -- see Working for live progress.")
+            st.rerun()
+    if running_pid is not None:
+        st.caption(f"Disabled -- another run is already in progress (PID {running_pid}).")
+
+    st.divider()
+    _render_icon_grid([("📄", "Report", "report"), ("🧠", "ML Prediction", "ml_prediction")])
 
     st.divider()
     _render_icon_grid([("⏳", "Working", "working"), ("⚙️", "Settings", "settings"), ("📖", "Help", "help")])
@@ -1015,6 +1122,8 @@ def main() -> None:
         render_working(project_root)
     elif view == "settings":
         render_settings(project_root, full_ids, complete_ids)
+    elif view == "qc_validation":
+        render_qc_validation(project_name, project_root)
     elif view == "report":
         render_report(project_name, project_root, full_ids)
     elif view == "ml_prediction":

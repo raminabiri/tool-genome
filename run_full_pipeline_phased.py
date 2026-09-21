@@ -638,6 +638,51 @@ def run_single_phase_noninteractive(
     regenerate_project_report(project_root)
 
 
+def run_selected_phases_noninteractive(
+    project_name: str, phases: list[int], reference_genome_id: str | None
+) -> None:
+    """Entry point for --project/--phases (plural): runs exactly the
+    given phases, in ascending order, in ONE process -- for the webapp's
+    per-phase checkboxes (default: every phase checked; unchecking one
+    excludes it from this run). Each phase still gets its own real
+    run_existing_project call underneath (unchanged from --phase), so
+    each is independently resumable/interruptible exactly like today --
+    the only difference from launching them one at a time is not having
+    to click Continue N times, and (since modules.core.qc_cache) QC
+    re-validation is only ever slow for the FIRST phase in the batch;
+    every phase after that reuses the same now-warm cache."""
+    project_root = PROJECTS_ROOT / project_name
+    if not project_root.is_dir():
+        raise SystemExit(f"No such project directory: {project_root}")
+    config = project_root / "config" / "project.yaml"
+    if not config.is_file():
+        raise SystemExit(f"No config found at: {config}")
+
+    if not phases:
+        raise SystemExit("No phases selected.")
+    unknown = [p for p in phases if p not in PHASE_LABELS]
+    if unknown:
+        raise SystemExit(f"Unknown phase number(s): {unknown}")
+    if 8 in phases and not reference_genome_id:
+        raise SystemExit("Variant Calling requires a reference genome_id.")
+
+    existing_pid = find_running_pipeline_pid()
+    if existing_pid is not None:
+        raise SystemExit(
+            f"Another run_full_pipeline_phased.py process is already running "
+            f"(PID {existing_pid}) -- refusing to start a second one."
+        )
+
+    full_ids, complete_ids = compute_or_load_genome_selection(project_root)
+    phase_functions = _build_phase_functions(config, full_ids, complete_ids, reference_genome_id)
+    print(f"Project: {project_root.name} | {len(phases)} selected phase(s): "
+          f"{', '.join(PHASE_LABELS[p] for p in sorted(phases))}")
+    for phase in sorted(phases):
+        print(f"--- {PHASE_LABELS[phase]} ---")
+        phase_functions[phase]()
+        regenerate_project_report(project_root)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--project", help="Project name under projects/ -- runs non-interactively with --phase")
@@ -645,12 +690,25 @@ def main() -> None:
     parser.add_argument(
         "--phase", type=int, choices=sorted(PHASE_LABELS), help="Run exactly this phase, non-interactively, then exit"
     )
+    parser.add_argument(
+        "--phases", help='Comma-separated phase numbers to run in order, e.g. "1,2,5" -- non-interactively, then exit'
+    )
     args = parser.parse_args()
 
     if args.phase is not None:
         if not args.project:
             parser.error("--phase requires --project")
         run_single_phase_noninteractive(args.project, args.phase, args.reference)
+        return
+
+    if args.phases is not None:
+        if not args.project:
+            parser.error("--phases requires --project")
+        try:
+            phases = [int(p) for p in args.phases.split(",") if p.strip()]
+        except ValueError:
+            parser.error(f"--phases must be comma-separated integers, got: {args.phases!r}")
+        run_selected_phases_noninteractive(args.project, phases, args.reference)
         return
 
     # Interactive flow (default): asks project, reference, and confirms

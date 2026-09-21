@@ -1,8 +1,10 @@
 from pathlib import Path
 
+import pytest
 import yaml
 
-from run_full_pipeline_phased import regenerate_project_report
+import run_full_pipeline_phased as pipeline_module
+from run_full_pipeline_phased import regenerate_project_report, run_selected_phases_noninteractive
 
 
 def _make_project(tmp_path: Path) -> Path:
@@ -58,3 +60,66 @@ def test_regenerate_project_report_is_best_effort_on_a_broken_project(tmp_path: 
     regenerate_project_report(project_root)  # must not raise
 
     assert "could not regenerate the project report" in capsys.readouterr().out
+
+
+def _prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    project_root = _make_project(tmp_path)
+    monkeypatch.setattr(pipeline_module, "PROJECTS_ROOT", tmp_path)
+    monkeypatch.setattr(pipeline_module, "find_running_pipeline_pid", lambda: None)
+    return project_root
+
+
+def test_run_selected_phases_rejects_an_empty_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _prepare(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit, match="No phases selected"):
+        run_selected_phases_noninteractive("demo", [], None)
+
+
+def test_run_selected_phases_rejects_an_unknown_phase_number(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _prepare(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit, match="Unknown phase"):
+        run_selected_phases_noninteractive("demo", [1, 99], None)
+
+
+def test_run_selected_phases_requires_a_reference_for_variant_calling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _prepare(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit, match="Variant Calling requires a reference"):
+        run_selected_phases_noninteractive("demo", [8], None)
+
+
+def test_run_selected_phases_runs_each_selected_phase_in_order_and_regenerates_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Real check: given a checked subset out of order (e.g. [5, 1]),
+    each real phase function runs exactly once, in ascending phase
+    order (not selection order), and the project report is rebuilt
+    after each -- not just once at the very end."""
+    project_root = _prepare(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline_module, "compute_or_load_genome_selection", lambda root: ((), ()))
+
+    call_order: list[int] = []
+    regen_calls: list[Path] = []
+
+    def fake_build_phase_functions(config, full_ids, complete_ids, reference_genome_id):
+        return {n: (lambda n=n: call_order.append(n)) for n in range(1, 14)}
+
+    monkeypatch.setattr(pipeline_module, "_build_phase_functions", fake_build_phase_functions)
+    monkeypatch.setattr(pipeline_module, "regenerate_project_report", lambda root: regen_calls.append(root))
+
+    run_selected_phases_noninteractive("demo", [5, 1], None)
+
+    assert call_order == [1, 5]
+    assert regen_calls == [project_root, project_root]
+
+
+def test_run_selected_phases_refuses_when_another_instance_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _make_project(tmp_path)
+    monkeypatch.setattr(pipeline_module, "PROJECTS_ROOT", tmp_path)
+    monkeypatch.setattr(pipeline_module, "find_running_pipeline_pid", lambda: 12345)
+
+    with pytest.raises(SystemExit, match="already running"):
+        run_selected_phases_noninteractive("demo", [1], None)
