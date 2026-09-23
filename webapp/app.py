@@ -659,8 +659,6 @@ def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
 
 
 def render_home(project_name: str, project_root: Path) -> None:
-    st.markdown(f'<div class="gp-app-description">{APP_DESCRIPTION}</div>', unsafe_allow_html=True)
-
     _render_icon_grid([("📥", "Get Genomes", "get_genomes"), ("🔎", "QC Validation", "qc_validation")])
 
     st.divider()
@@ -1145,6 +1143,7 @@ def main() -> None:
         st.stop()
 
     _top_bar()
+    st.markdown(f'<div class="gp-app-description">{APP_DESCRIPTION}</div>', unsafe_allow_html=True)
     project_name = _render_project_and_status_row(candidates)
     st.divider()
     project_root = next(c[1] for c in candidates if c[0] == project_name)
