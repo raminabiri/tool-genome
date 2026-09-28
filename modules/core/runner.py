@@ -953,7 +953,27 @@ def run_existing_project(
                     "Annotation %d/%d: %s (%s) starting...",
                     index, total_annotation, plan.genome_id, annotation_tool,
                 )
-                run_result = execute_plan(plan)
+                try:
+                    run_result = execute_plan(plan)
+                except Exception:
+                    # Real bug found and fixed here: an uncaught exception
+                    # (e.g. OSError from fork() failing under real memory
+                    # pressure while launching the annotation tool) used to
+                    # propagate all the way up and kill the entire run --
+                    # every remaining genome lost, and completely silent to
+                    # boot, since the webapp's launcher discarded stderr.
+                    # One genome's tool-launch failure should not cost the
+                    # other thousands; log it for real and keep going.
+                    logger.exception(
+                        "Annotation %d/%d: %s (%s) raised an unexpected "
+                        "error -- treating as failed and continuing with "
+                        "the next genome.",
+                        index, total_annotation, plan.genome_id, annotation_tool,
+                    )
+                    run_result = AnnotationRunResult(
+                        genome_id=plan.genome_id, executed=False,
+                        returncode=None, stderr="", validation=None,
+                    )
 
             summary_row = build_summary_row(plan, run_result)
             summary_rows.append(summary_row)

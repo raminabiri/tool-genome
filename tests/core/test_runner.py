@@ -195,6 +195,25 @@ def test_runner_counts_failed_annotation(tmp_path: Path, monkeypatch: pytest.Mon
     assert result.annotation_qc_fail == 1
 
 
+def test_runner_survives_annotation_tool_crash_and_continues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Real bug: execute_plan() raising (e.g. OSError from fork() failing
+    under real memory pressure) used to propagate uncaught and kill the
+    whole run, losing every remaining genome. It must instead be counted
+    as a failed genome and the run must still finish normally."""
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def crashing_execute_plan(plan, timeout=None):
+        raise OSError("Cannot allocate memory")
+
+    monkeypatch.setattr(runner_module, "execute_plan", crashing_execute_plan)
+
+    result = run_existing_project(config, annotation_tool="bakta", execute_annotation=True)
+
+    assert result.annotation_success == 0
+    assert result.annotation_failed == 1
+
+
 def test_runner_applies_strict_annotation_qc_criteria(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     project = tmp_path / "demo"
     config = _write_minimal_project(project)

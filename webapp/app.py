@@ -252,6 +252,18 @@ def _load_saved_reference(project_root: Path) -> str | None:
     return path.read_text(encoding="utf-8").strip() if path.is_file() else None
 
 
+def _crash_log_path(project_name: str) -> Path:
+    """Real bug found and fixed here: the subprocess launched below used to
+    send stdout/stderr to DEVNULL, so an uncaught exception in the pipeline
+    process (e.g. a resource-exhaustion OSError launching an annotation
+    tool under real memory pressure) printed a traceback that went nowhere
+    -- the run just silently vanished with no trace in pipeline.log (which
+    is written by the process's own logger, never reached if the crash
+    happens outside a try/except) and nothing anywhere else either. This
+    file captures that traceback for real instead of discarding it."""
+    return PROJECTS_ROOT / slugify_project_name(project_name) / "output" / "logs" / "pipeline_crash.log"
+
+
 def _run_phase(project_name: str, phase_number: int, reference_genome_id: str | None) -> None:
     command = [
         sys.executable, str(PIPELINE_SCRIPT),
@@ -260,13 +272,16 @@ def _run_phase(project_name: str, phase_number: int, reference_genome_id: str | 
     ]
     if reference_genome_id:
         command.extend(["--reference", reference_genome_id])
-    subprocess.Popen(
-        command,
-        cwd=str(ROOT),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    crash_log = _crash_log_path(project_name)
+    crash_log.parent.mkdir(parents=True, exist_ok=True)
+    with crash_log.open("ab") as log_file:
+        subprocess.Popen(
+            command,
+            cwd=str(ROOT),
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
 
 
 def _run_phases(project_name: str, phase_numbers: list[int], reference_genome_id: str | None) -> None:
@@ -282,13 +297,16 @@ def _run_phases(project_name: str, phase_numbers: list[int], reference_genome_id
     ]
     if reference_genome_id:
         command.extend(["--reference", reference_genome_id])
-    subprocess.Popen(
-        command,
-        cwd=str(ROOT),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    crash_log = _crash_log_path(project_name)
+    crash_log.parent.mkdir(parents=True, exist_ok=True)
+    with crash_log.open("ab") as log_file:
+        subprocess.Popen(
+            command,
+            cwd=str(ROOT),
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
 
 
 def _icon_link(icon: str, label: str, view: str, warning: str | None = None) -> None:
