@@ -707,13 +707,16 @@ def render_home(project_name: str, project_root: Path) -> None:
     if st.button(
         "▶ Run Selected", type="primary", disabled=not selected_phases or running_pid is not None,
     ):
-        saved_reference = _load_saved_reference(project_root) if 8 in selected_phases else None
-        if 8 in selected_phases and not saved_reference:
-            st.error("Variant Calling (checked) needs a reference genome -- set one in Settings first.")
-        else:
-            _run_phases(project_name, selected_phases, saved_reference)
-            st.success("Started -- see Working for live progress.")
-            st.rerun()
+        saved_reference = _load_saved_reference(project_root)
+        # Variant Calling (8) is the one phase with an external prerequisite
+        # (a reference genome picked in Settings) instead of just an
+        # earlier phase -- rather than blocking every other checked phase
+        # over this one missing piece, drop 8 from this run silently and
+        # still run everything else that was selected.
+        phases_to_run = [p for p in selected_phases if p != 8 or saved_reference]
+        _run_phases(project_name, phases_to_run, saved_reference)
+        st.success("Started -- see Working for live progress.")
+        st.rerun()
     if running_pid is not None:
         st.caption(f"Disabled -- another run is already in progress (PID {running_pid}).")
 
