@@ -25,7 +25,8 @@ def test_engine_wraps_command_in_conda_env_when_configured(tmp_path: Path):
     )
     plan = engine.plan("G001", tmp_path / "G001.fasta", qc_passed=True)
 
-    assert plan.command[:5] == ("conda", "run", "-n", "genomepipe_tools", "--no-capture-output")
+    assert plan.command[0].endswith("conda")
+    assert plan.command[1:5] == ("run", "-n", "genomepipe_tools", "--no-capture-output")
     assert "prokka" in plan.command
 
 

@@ -76,7 +76,8 @@ def test_download_wraps_commands_in_conda_env_when_configured(tmp_path: Path, mo
     result = sra.download(execute=True, accessions=["DRR014836"])
 
     assert result == ["DRR014836"]
-    assert all(cmd[:5] == ["conda", "run", "-n", "genomepipe_tools", "--no-capture-output"] for cmd in calls)
+    assert all(cmd[0].endswith("conda") for cmd in calls)
+    assert all(cmd[1:5] == ["run", "-n", "genomepipe_tools", "--no-capture-output"] for cmd in calls)
 
 
 def test_download_requires_accessions(tmp_path: Path):

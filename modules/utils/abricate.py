@@ -12,6 +12,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from modules.utils.conda_exec import resolve_conda_executable
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,7 @@ def plan_abricate_screen(genome_id: str, fasta: Path, config: AbricateScreenConf
         command.extend(["--minid", str(config.min_identity)])
     command.append(str(fasta))
     if config.conda_env:
-        command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *command]
+        command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return AbricateScreenPlan(
         genome_id=genome_id,
         input_fasta=fasta,

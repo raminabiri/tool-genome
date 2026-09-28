@@ -30,7 +30,8 @@ def test_plan_minced_builds_command(tmp_path: Path):
 def test_plan_minced_wraps_conda_env(tmp_path: Path):
     config = MincedConfig(output_root=tmp_path / "crispr", conda_env="genomepipe_tools")
     plan = plan_minced("G001", tmp_path / "G001.fna", config)
-    assert plan.command[:5] == ("conda", "run", "-n", "genomepipe_tools", "--no-capture-output")
+    assert plan.command[0].endswith("conda")
+    assert plan.command[1:5] == ("run", "-n", "genomepipe_tools", "--no-capture-output")
 
 
 def test_execute_minced_runs_command(tmp_path: Path):

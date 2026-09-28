@@ -20,6 +20,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.request import urlretrieve
+from modules.utils.conda_exec import resolve_conda_executable
 
 TADB_BASE_URL = "https://bioinfo-mml.sjtu.edu.cn/TADB2/download/TADB2/20171013/nucleotide"
 
@@ -35,7 +36,7 @@ class TADatabaseConfig:
 
 def _wrap_conda(command: list[str], conda_env: str | None) -> list[str]:
     if conda_env:
-        return ["conda", "run", "-n", conda_env, "--no-capture-output", *command]
+        return [resolve_conda_executable(), "run", "-n", conda_env, "--no-capture-output", *command]
     return command
 
 

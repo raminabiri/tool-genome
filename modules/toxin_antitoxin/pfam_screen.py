@@ -18,11 +18,12 @@ from pathlib import Path
 from ..annotation.gene_catalog import GeneCatalogEntry
 from .hits import TAHit
 from .pfam_domains import ANTITOXIN_PFAM_DOMAINS, TOXIN_PFAM_DOMAINS, domain_role, domain_ta_type
+from modules.utils.conda_exec import resolve_conda_executable
 
 
 def _wrap_conda(command: list[str], conda_env: str | None) -> list[str]:
     if conda_env:
-        return ["conda", "run", "-n", conda_env, "--no-capture-output", *command]
+        return [resolve_conda_executable(), "run", "-n", conda_env, "--no-capture-output", *command]
     return command
 
 
@@ -82,7 +83,7 @@ def plan_pfam_ta_screen(genome_id: str, protein_fasta: Path, config: PfamTAScree
         str(protein_fasta),
     ]
     if config.conda_env:
-        command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *command]
+        command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return PfamTAScreenPlan(
         genome_id=genome_id,
         protein_fasta=protein_fasta,

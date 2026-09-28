@@ -15,6 +15,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from modules.utils.conda_exec import resolve_conda_executable
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,7 @@ def plan_mlst(genome_id: str, fasta: Path, config: MLSTConfig) -> MLSTPlan:
         command.extend(["--scheme", config.scheme])
     command.append(str(fasta))
     if config.conda_env:
-        command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *command]
+        command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return MLSTPlan(genome_id=genome_id, fasta=fasta, output_file=output_file, command=tuple(command))
 
 

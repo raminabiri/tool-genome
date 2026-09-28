@@ -8,6 +8,8 @@ produces an executable command plan for Phase 3.2 wrappers.
 from dataclasses import dataclass
 from pathlib import Path
 
+from modules.utils.conda_exec import resolve_conda_executable
+
 from .qc_gate import AnnotationGateResult, qc_annotation_gate
 from .tool_profiles import AnnotationToolProfile, get_tool_profile
 
@@ -129,7 +131,7 @@ class AnnotationEngine:
 
         if self.config.conda_env:
             command = [
-                "conda", "run", "-n", self.config.conda_env, "--no-capture-output",
+                resolve_conda_executable(), "run", "-n", self.config.conda_env, "--no-capture-output",
                 *command,
             ]
         return tuple(command)

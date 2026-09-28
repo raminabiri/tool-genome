@@ -29,7 +29,8 @@ def test_plan_mlst_includes_scheme_override_and_conda_env(tmp_path: Path):
     config = MLSTConfig(output_root=tmp_path / "mlst", conda_env="mlst_env", scheme="campylobacter_nonjejuni_2")
     plan = plan_mlst("G001", tmp_path / "G001.fna", config)
 
-    assert plan.command[:5] == ("conda", "run", "-n", "mlst_env", "--no-capture-output")
+    assert plan.command[0].endswith("conda")
+    assert plan.command[1:5] == ("run", "-n", "mlst_env", "--no-capture-output")
     assert "--scheme" in plan.command
     assert "campylobacter_nonjejuni_2" in plan.command
 

@@ -22,7 +22,8 @@ def test_plan_panaroo_wraps_conda_env(tmp_path: Path):
     config = PanarooConfig(output_root=tmp_path / "pan", conda_env="panaroo_env")
     plan = plan_panaroo((tmp_path / "g1.gff3",), config)
 
-    assert plan.command[:5] == ("conda", "run", "-n", "panaroo_env", "--no-capture-output")
+    assert plan.command[0].endswith("conda")
+    assert plan.command[1:5] == ("run", "-n", "panaroo_env", "--no-capture-output")
 
 
 def test_execute_panaroo_runs_command(tmp_path: Path):

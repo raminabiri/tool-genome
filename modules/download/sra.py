@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import quote
 from urllib.request import urlopen
 import subprocess
+from modules.utils.conda_exec import resolve_conda_executable
 
 
 class SRA:
@@ -28,7 +29,7 @@ class SRA:
 
     def _wrap_conda(self, command):
         if self.conda_env:
-            return ["conda", "run", "-n", self.conda_env, "--no-capture-output", *command]
+            return [resolve_conda_executable(), "run", "-n", self.conda_env, "--no-capture-output", *command]
         return command
 
     def plan(self):

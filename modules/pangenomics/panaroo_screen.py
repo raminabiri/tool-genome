@@ -14,6 +14,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from modules.utils.conda_exec import resolve_conda_executable
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,7 @@ def plan_panaroo(gff_paths: tuple[Path, ...], config: PanarooConfig) -> PanarooP
         "-t", str(config.threads),
     ]
     if config.conda_env:
-        command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *command]
+        command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return PanarooPlan(gff_paths=gff_paths, output_dir=config.output_root, command=tuple(command))
 
 

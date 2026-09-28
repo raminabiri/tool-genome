@@ -12,11 +12,12 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from modules.utils.conda_exec import resolve_conda_executable
 
 
 def _wrap_conda(command: list[str], conda_env: str | None) -> list[str]:
     if conda_env:
-        return ["conda", "run", "-n", conda_env, "--no-capture-output", *command]
+        return [resolve_conda_executable(), "run", "-n", conda_env, "--no-capture-output", *command]
     return command
 
 
@@ -79,7 +80,7 @@ def plan_hmmscan(genome_id: str, protein_fasta: Path, config: HmmScanConfig, suf
         str(protein_fasta),
     ]
     if config.conda_env:
-        command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *command]
+        command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return HmmScanPlan(
         genome_id=genome_id,
         protein_fasta=protein_fasta,

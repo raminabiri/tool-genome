@@ -25,7 +25,8 @@ def test_plan_includes_thresholds_and_conda_env(tmp_path: Path):
     )
     plan = plan_abricate_screen("G001", tmp_path / "G001.fna", config)
 
-    assert plan.command[:5] == ("conda", "run", "-n", "genomepipe_tools", "--no-capture-output")
+    assert plan.command[0].endswith("conda")
+    assert plan.command[1:5] == ("run", "-n", "genomepipe_tools", "--no-capture-output")
     assert "--mincov" in plan.command
     assert "--minid" in plan.command
 

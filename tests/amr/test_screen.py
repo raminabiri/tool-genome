@@ -24,7 +24,8 @@ def test_plan_includes_organism_and_database_only_when_configured(tmp_path: Path
     )
     plan = plan_amr_screen("G001", tmp_path / "G001.fna", config)
 
-    assert plan.command[:5] == ("conda", "run", "-n", "genomepipe_tools", "--no-capture-output")
+    assert plan.command[0].endswith("conda")
+    assert plan.command[1:5] == ("run", "-n", "genomepipe_tools", "--no-capture-output")
     assert "--organism" in plan.command
     assert "Escherichia" in plan.command
     assert "--database" in plan.command

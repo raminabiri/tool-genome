@@ -12,6 +12,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from modules.utils.conda_exec import resolve_conda_executable
 
 BLAST_OUTFMT = "6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore"
 
@@ -52,7 +53,7 @@ def plan_ta_screen(genome_id: str, fasta: Path, config: TAScreenConfig) -> TAScr
         "-out", str(output_file),
     ]
     if config.conda_env:
-        command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *command]
+        command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return TAScreenPlan(
         genome_id=genome_id,
         input_fasta=fasta,

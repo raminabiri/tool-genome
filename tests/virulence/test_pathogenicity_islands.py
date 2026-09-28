@@ -21,7 +21,8 @@ def test_plan_islandpath_wraps_conda_env(tmp_path: Path):
     config = IslandPathConfig(output_root=tmp_path / "islands", conda_env="islandpath_env")
     plan = plan_islandpath("G001", tmp_path / "G001.gbff", config)
 
-    assert plan.command[:5] == ("conda", "run", "-n", "islandpath_env", "--no-capture-output")
+    assert plan.command[0].endswith("conda")
+    assert plan.command[1:5] == ("run", "-n", "islandpath_env", "--no-capture-output")
 
 
 def test_execute_islandpath_runs_command(tmp_path: Path):

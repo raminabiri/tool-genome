@@ -49,7 +49,8 @@ def test_plan_snippy_wraps_conda_env(tmp_path: Path):
     config = SnippyConfig(output_root=tmp_path / "snippy", conda_env="snippy_env")
     plan = plan_snippy("G001", tmp_path / "ref.fna", tmp_path / "G001.fna", config)
 
-    assert plan.command[:5] == ("conda", "run", "-n", "snippy_env", "--no-capture-output")
+    assert plan.command[0].endswith("conda")
+    assert plan.command[1:5] == ("run", "-n", "snippy_env", "--no-capture-output")
 
 
 def test_execute_snippy_runs_command(tmp_path: Path):

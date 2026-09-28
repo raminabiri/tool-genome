@@ -36,7 +36,8 @@ def test_plan_pfam_ta_screen_wraps_conda_env(tmp_path: Path):
         output_root=tmp_path / "screen", hmm_db=tmp_path / "ta_pfam.hmm", conda_env="genomepipe_tools"
     )
     plan = plan_pfam_ta_screen("G001", tmp_path / "G001.faa", config)
-    assert plan.command[:5] == ("conda", "run", "-n", "genomepipe_tools", "--no-capture-output")
+    assert plan.command[0].endswith("conda")
+    assert plan.command[1:5] == ("run", "-n", "genomepipe_tools", "--no-capture-output")
 
 
 def test_execute_pfam_ta_screen_runs_command(tmp_path: Path):

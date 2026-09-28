@@ -34,8 +34,10 @@ def test_plan_snp_sites_wraps_conda_env(tmp_path: Path):
     config = SnpSitesConfig(output_root=tmp_path / "core", conda_env="snippy_env")
     plan = plan_snp_sites(tmp_path / "core.aln", config)
 
-    assert plan.snp_command[:5] == ("conda", "run", "-n", "snippy_env", "--no-capture-output")
-    assert plan.constant_sites_command[:5] == ("conda", "run", "-n", "snippy_env", "--no-capture-output")
+    assert plan.snp_command[0].endswith("conda")
+    assert plan.snp_command[1:5] == ("run", "-n", "snippy_env", "--no-capture-output")
+    assert plan.constant_sites_command[0].endswith("conda")
+    assert plan.constant_sites_command[1:5] == ("run", "-n", "snippy_env", "--no-capture-output")
 
 
 def test_execute_snp_sites_runs_both_commands(tmp_path: Path):

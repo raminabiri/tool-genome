@@ -32,6 +32,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from modules.utils.conda_exec import resolve_conda_executable
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,7 @@ def plan_snippy(genome_id: str, reference: Path, query_fasta: Path, config: Snip
         "--force",
     ]
     if config.conda_env:
-        command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *command]
+        command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return SnippyPlan(
         genome_id=genome_id, reference=reference, query_fasta=query_fasta,
         output_dir=output_dir, command=tuple(command),

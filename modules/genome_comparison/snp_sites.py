@@ -18,6 +18,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from modules.utils.conda_exec import resolve_conda_executable
 
 
 @dataclass(frozen=True)
@@ -49,9 +50,9 @@ def plan_snp_sites(alignment: Path, config: SnpSitesConfig) -> SnpSitesPlan:
     constant_sites_command = ["snp-sites", "-c", "-C", "-o", str(constant_sites_file), str(alignment)]
 
     if config.conda_env:
-        snp_command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *snp_command]
+        snp_command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *snp_command]
         constant_sites_command = [
-            "conda", "run", "-n", config.conda_env, "--no-capture-output", *constant_sites_command
+            resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *constant_sites_command
         ]
 
     return SnpSitesPlan(

@@ -14,6 +14,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from modules.utils.conda_exec import resolve_conda_executable
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,7 @@ def plan_amr_screen(genome_id: str, nucleotide_fasta: Path, config: AMRScreenCon
     if config.database:
         command.extend(["--database", str(config.database)])
     if config.conda_env:
-        command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *command]
+        command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return AMRScreenPlan(
         genome_id=genome_id,
         input_fasta=nucleotide_fasta,

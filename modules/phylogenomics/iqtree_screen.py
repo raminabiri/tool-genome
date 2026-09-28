@@ -14,6 +14,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from modules.utils.conda_exec import resolve_conda_executable
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,7 @@ def plan_iqtree(alignment: Path, config: IQTreeConfig) -> IQTreePlan:
     if config.constant_site_pattern is not None:
         command.extend(["-fconst", config.constant_site_pattern])
     if config.conda_env:
-        command = ["conda", "run", "-n", config.conda_env, "--no-capture-output", *command]
+        command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return IQTreePlan(
         alignment=alignment, output_dir=config.output_root, prefix=config.prefix, command=tuple(command),
     )
