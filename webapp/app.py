@@ -224,7 +224,20 @@ def phase_progress(project_root: Path) -> dict[int, dict]:
 
     result: dict[int, dict] = {}
     for phase_number in PHASE_OUTPUT_MARKERS:
-        if done[phase_number]:
+        is_live_here = process_alive and phase_number == log_phase and progress_counts is not None
+        if is_live_here:
+            # A real, currently-alive process working on this exact phase
+            # takes priority over an existing "done" marker -- the marker
+            # can be stale (e.g. a previous pass through this phase wrote
+            # it with real but incomplete/wrong results, like a bare
+            # "conda" FileNotFoundError silently failing every remaining
+            # genome) and this live run is actively rewriting it right
+            # now. Showing "done" here would hide genuinely-in-progress
+            # work and make the Running Status panel say "nothing in
+            # progress" while a real bakta process is running.
+            current, total = progress_counts
+            result[phase_number] = {"status": "running", "current": current, "total": total, "live": True}
+        elif done[phase_number]:
             result[phase_number] = {"status": "done", "current": None, "total": None, "live": False}
         elif phase_number == log_phase and progress_counts is not None:
             current, total = progress_counts
@@ -658,7 +671,7 @@ def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
     phase's own page) -- but each one now gets a real checkbox BEFORE
     its name (the user's own explicit placement request), checked by
     default. Uncheck whichever phases you don't want included, then hit
-    Run Selected below."""
+    Run Selected above (see _current_selected_phases)."""
     selected: list[int] = []
     items = list(PHASE_SHORT_LABELS.items())
     for row_start in range(0, len(items), _ICONS_PER_ROW):
@@ -676,19 +689,20 @@ def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
     return selected
 
 
+def _current_selected_phases() -> list[int]:
+    """Reads each phase checkbox's current value straight from
+    st.session_state (by the same key _render_phase_selection_grid()
+    registers), so Run Selected can be rendered above the checkbox grid
+    itself -- Streamlit persists widget state across reruns by key, so
+    this reflects the real current selection even before that grid's own
+    st.checkbox() calls run later in the same script pass. `True` is the
+    fallback for the very first render, before any checkbox has ever run
+    -- matches the checkboxes' own `value=True` default."""
+    return [n for n in PHASE_SHORT_LABELS if st.session_state.get(f"select_phase_{n}", True)]
+
+
 def render_home(project_name: str, project_root: Path) -> None:
-    _render_icon_grid([("📥", "Get Genomes", "get_genomes"), ("🔎", "QC Validation", "qc_validation")])
-
-    st.divider()
-    st.subheader("Run phases")
-    st.caption(
-        "Every phase is checked by default. Uncheck any you don't want included, then hit Run "
-        "Selected -- they run in order, one subprocess, in the same session (only the first one "
-        "pays the real QC re-validation cost; modules.core.qc_cache keeps the rest fast)."
-    )
-    statuses = phase_statuses(project_root)
-    selected_phases = _render_phase_selection_grid(statuses)
-
+    selected_phases = _current_selected_phases()
     running_pid = find_running_pipeline_pid()
     if st.button(
         "▶ Run Selected", type="primary", disabled=not selected_phases or running_pid is not None,
@@ -702,6 +716,18 @@ def render_home(project_name: str, project_root: Path) -> None:
             st.rerun()
     if running_pid is not None:
         st.caption(f"Disabled -- another run is already in progress (PID {running_pid}).")
+
+    _render_icon_grid([("📥", "Get Genomes", "get_genomes"), ("🔎", "QC Validation", "qc_validation")])
+
+    st.divider()
+    st.subheader("Run phases")
+    st.caption(
+        "Every phase is checked by default. Uncheck any you don't want included, then hit Run "
+        "Selected above -- they run in order, one subprocess, in the same session (only the first "
+        "one pays the real QC re-validation cost; modules.core.qc_cache keeps the rest fast)."
+    )
+    statuses = phase_statuses(project_root)
+    _render_phase_selection_grid(statuses)
 
     st.divider()
     _render_icon_grid([("📄", "Report", "report"), ("🧠", "ML Prediction", "ml_prediction")])

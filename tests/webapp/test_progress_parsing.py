@@ -64,3 +64,30 @@ def test_phase_progress_marks_annotation_interrupted_despite_trailing_qc_lines(t
     assert progress[1]["current"] == 121
     assert progress[1]["total"] == 9480
     assert progress[1]["live"] is False
+
+
+def test_phase_progress_live_run_overrides_a_stale_done_marker(tmp_path, monkeypatch):
+    """Real bug: a phase's output marker can already exist from an earlier
+    pass that completed with wrong results (e.g. every remaining genome
+    instantly failed because "conda" was not on $PATH) -- if a process is
+    genuinely alive and the log's latest phase-attributed line is that
+    same phase, it must show as "running"/live, not "done", or the
+    Running Status panel wrongly says "nothing in progress" while a real
+    bakta process is actively re-annotating genomes right now."""
+    project_root = tmp_path / "demo"
+    output_root = project_root / "output"
+    log_path = output_root / "logs" / "pipeline.log"
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text(_line("Annotation", 7710, 9480) + "\n", encoding="utf-8")
+
+    marker_path = output_root / "annotation" / "annotation_summary.tsv"
+    marker_path.parent.mkdir(parents=True)
+    marker_path.write_text("genome_id\tstatus\n", encoding="utf-8")
+
+    monkeypatch.setattr(app, "find_running_pipeline_pid", lambda: 12345)
+
+    progress = app.phase_progress(project_root)
+
+    assert progress[1]["status"] == "running"
+    assert progress[1]["live"] is True
+    assert progress[1]["current"] == 7710
