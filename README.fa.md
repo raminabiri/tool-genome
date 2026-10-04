@@ -241,7 +241,7 @@ projects/<name>/
 |---|---|---|---|
 | ۱ | معماری و مدیریت ورودی | ✅ کامل | schema کانفیگ، تفکیک data-mode، logging، provenance |
 | ۲ | QC و استانداردسازی ژنوم | ✅ کامل | اعتبارسنجی، تشخیص تکراری، آمار، فیلترینگ، نام‌گذاری استاندارد FASTA/header |
-| ۳ | Annotation و ژنومیک عملکردی | ✅ کامل | Prokka + Bakta، کاتالوگ ژن/پروتئین، annotation عملکردی (COG/GO/KEGG از `Dbxref` در GFF)، خلاصهٔ دسته‌بندی عملکردی |
+| ۳ | Annotation و ژنومیک عملکردی | ✅ کامل | Prokka + Bakta، با انتخاب ابزار برای هر پروژه در Settings (پیش‌فرض: Bakta با دیتابیس light؛ Bakta با دیتابیس کامل؛ Prokka)، کاتالوگ ژن/پروتئین، annotation عملکردی (COG/GO/KEGG از `Dbxref` در GFF)، خلاصهٔ دسته‌بندی عملکردی |
 | ۴ | AMR Genomics | ✅ کامل | AMRFinderPlus + CARD (از طریق abricate) + جست‌وجوی کلیدواژه‌ای مکانیزم؛ موتاسیون‌های نقطه‌ای از پنل خودِ AMRFinderPlus استفاده می‌کنند نه یک پنل دستی جداگانه |
 | ۵ | Virulence & Pathogenicity | ✅ کامل | VFDB (از طریق abricate) + IslandPath-DIMOB؛ شباهت جفتی Jaccard + association بین گروه‌ها |
 | ۶ | سیستم‌های Toxin-Antitoxin | ✅ کامل | TADB/BLAST + یک لایهٔ Pfam-HMM curated (محدودیت‌ها را در پایین ببینید) |

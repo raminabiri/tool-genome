@@ -234,7 +234,7 @@ As of this writing (updated upon the completion of each phase, per the standing 
 |---|---|---|---|
 | 1 | Architecture & Input Management | ✅ Done | Config schema, data-mode split, logging, provenance |
 | 2 | Genome QC & Standardization | ✅ Done | Validation, dedup, stats, filtering, standardized FASTA/header naming |
-| 3 | Annotation & Functional Genomics | ✅ Done | Prokka + Bakta, gene/protein catalog, functional annotation (COG/GO/KEGG from GFF `Dbxref`), functional category summary |
+| 3 | Annotation & Functional Genomics | ✅ Done | Prokka + Bakta, per-project choice in Settings (Bakta light DB = default; Bakta full DB; Prokka), gene/protein catalog, functional annotation (COG/GO/KEGG from GFF `Dbxref`), functional category summary |
 | 4 | AMR Genomics | ✅ Done | AMRFinderPlus + CARD (abricate) + mechanism-keyword screening; point mutations use AMRFinderPlus's own organism panel rather than a hand-built one |
 | 5 | Virulence & Pathogenicity | ✅ Done | VFDB (abricate) + IslandPath-DIMOB; pairwise Jaccard similarity + group association |
 | 6 | Toxin-Antitoxin Systems | ✅ Done | TADB/BLAST + a curated Pfam-HMM domain layer (see limitations below) |

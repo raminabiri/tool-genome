@@ -100,9 +100,9 @@ from modules.qc.assembly_classification import (  # noqa: E402
 )
 from modules.qc.duplicates import select_non_redundant_genome_ids  # noqa: E402
 from modules.qc.input_manager import GenomeInputManager  # noqa: E402
+from modules.annotation.modes import AnnotationMode, load_annotation_mode  # noqa: E402
 
 PROJECTS_ROOT = ROOT / "projects"
-BAKTA_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db"
 TA_PFAM_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db" / "pfam.h3m"
 
 GENOMEPIPE_TOOLS_ENV = "genomepipe_tools"
@@ -270,8 +270,15 @@ def _print_result(label: str, result) -> None:
 # not a shortcut that skips or fakes anything.
 # -------------------------------------------------
 
+def _annotation_mode(config: Path) -> AnnotationMode:
+    """The project's chosen annotator + database (webapp Settings);
+    config is <project>/config/project.yaml."""
+    return load_annotation_mode(config.parents[1])
+
+
 def stage_annotation(config: Path, full_ids: tuple[str, ...]) -> None:
-    print(f"--- Annotation (Bakta) -- {len(full_ids)} real deduplicated genomes ---")
+    mode = _annotation_mode(config)
+    print(f"--- Annotation ({mode.label}) -- {len(full_ids)} real deduplicated genomes ---")
     result = run_existing_project(
         config,
         genome_ids=full_ids,
@@ -283,9 +290,9 @@ def stage_annotation(config: Path, full_ids: tuple[str, ...]) -> None:
         # genomes that don't already have valid real output get
         # (re-)annotated; already-done ones are skipped, not redone.
         skip_existing_annotation=True,
-        annotation_tool="bakta",
+        annotation_tool=mode.tool,
         annotation_conda_env=GENOMEPIPE_TOOLS_ENV,
-        annotation_database=BAKTA_DB_PATH,
+        annotation_database=mode.database,
     )
     _print_result("Annotation", result)
 
@@ -297,7 +304,7 @@ def stage_amr(config: Path, full_ids: tuple[str, ...]) -> None:
         genome_ids=full_ids,
         cpus=CPUS,
         reuse_existing_annotation=True,
-        annotation_tool="bakta",
+        annotation_tool=_annotation_mode(config).tool,
         execute_amr=True,
         amr_conda_env=GENOMEPIPE_TOOLS_ENV,
         amr_extra_abricate_databases=("card",),
@@ -312,7 +319,7 @@ def stage_virulence(config: Path, full_ids: tuple[str, ...]) -> None:
         genome_ids=full_ids,
         cpus=CPUS,
         reuse_existing_annotation=True,
-        annotation_tool="bakta",
+        annotation_tool=_annotation_mode(config).tool,
         execute_virulence=True,
         virulence_conda_env=GENOMEPIPE_TOOLS_ENV,
         islandpath_conda_env="islandpath_env",
@@ -327,7 +334,7 @@ def stage_toxin_antitoxin(config: Path, full_ids: tuple[str, ...]) -> None:
         genome_ids=full_ids,
         cpus=CPUS,
         reuse_existing_annotation=True,
-        annotation_tool="bakta",
+        annotation_tool=_annotation_mode(config).tool,
         execute_toxin_antitoxin=True,
         ta_conda_env=GENOMEPIPE_TOOLS_ENV,
         ta_pfam_db=TA_PFAM_DB_PATH,
@@ -342,7 +349,7 @@ def stage_defense(config: Path, full_ids: tuple[str, ...]) -> None:
         genome_ids=full_ids,
         cpus=CPUS,
         reuse_existing_annotation=True,
-        annotation_tool="bakta",
+        annotation_tool=_annotation_mode(config).tool,
         execute_defense=True,
         defense_conda_env=GENOMEPIPE_TOOLS_ENV,
         defense_pfam_db=TA_PFAM_DB_PATH,
@@ -357,7 +364,7 @@ def stage_mobile_elements(config: Path, full_ids: tuple[str, ...]) -> None:
         genome_ids=full_ids,
         cpus=CPUS,
         reuse_existing_annotation=True,
-        annotation_tool="bakta",
+        annotation_tool=_annotation_mode(config).tool,
         execute_mobile_elements=True,
         mge_conda_env=GENOMEPIPE_TOOLS_ENV,
         mge_pfam_db=TA_PFAM_DB_PATH,
@@ -389,7 +396,7 @@ def stage_variants(
         config,
         genome_ids=full_ids,
         reuse_existing_annotation=True,
-        annotation_tool="bakta",
+        annotation_tool=_annotation_mode(config).tool,
         execute_variants=True,
         variants_conda_env="snippy_env",
         reference_genome_id=reference_genome_id,
@@ -428,7 +435,7 @@ def stage_plasmid_hgt(config: Path, full_ids: tuple[str, ...]) -> None:
         genome_ids=full_ids,
         cpus=CPUS,
         reuse_existing_annotation=True,
-        annotation_tool="bakta",
+        annotation_tool=_annotation_mode(config).tool,
         execute_mobile_elements=True,
         mge_conda_env=GENOMEPIPE_TOOLS_ENV,
         mge_pfam_db=TA_PFAM_DB_PATH,
@@ -447,7 +454,7 @@ def stage_pangenomics(config: Path, complete_ids: tuple[str, ...]) -> None:
         config,
         genome_ids=complete_ids,
         reuse_existing_annotation=True,
-        annotation_tool="bakta",
+        annotation_tool=_annotation_mode(config).tool,
         execute_pangenomics=True,
         pangenomics_conda_env="panaroo_env",
         cpus=CPUS,
@@ -488,7 +495,7 @@ def stage_integration(config: Path, full_ids: tuple[str, ...]) -> None:
 # full collection needs its own decision about what grouping/metadata
 # to use, left as a documented follow-up rather than folded in silently.
 PHASE_LABELS = {
-    1: "Annotation (Bakta)",
+    1: "Annotation",
     2: "AMR Genomics",
     3: "Virulence & Pathogenicity",
     4: "Toxin-Antitoxin Systems",

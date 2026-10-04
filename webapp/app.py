@@ -44,6 +44,7 @@ from run_full_pipeline_phased import (  # noqa: E402
     find_running_pipeline_pid,
     stop_running_pipeline,
 )
+from modules.annotation.modes import ANNOTATION_MODES, load_annotation_mode, save_annotation_mode  # noqa: E402
 from modules.core.cli import EXECUTABLE_DOWNLOAD_SOURCES, slugify_project_name  # noqa: E402
 from modules.core.pipeline_phases import (  # noqa: E402
     PHASE_HARD_PREREQUISITES,
@@ -856,6 +857,25 @@ def render_settings(project_root: Path, full_ids: tuple[str, ...], complete_ids:
         st.caption(f"Currently saved reference: {saved_reference}")
     else:
         st.caption("No reference saved yet -- required for Variant Calling.")
+
+    st.divider()
+    st.subheader("Annotation tool")
+    current_mode = load_annotation_mode(project_root)
+    mode_keys = list(ANNOTATION_MODES)
+    chosen_mode = st.radio(
+        "Used for genomes not yet annotated (already-annotated genomes are kept, not redone)",
+        mode_keys,
+        index=mode_keys.index(current_mode.key),
+        format_func=lambda key: ANNOTATION_MODES[key].label,
+        horizontal=True,
+    )
+    if chosen_mode != current_mode.key and st.button("💾 Save annotation tool"):
+        save_annotation_mode(project_root, chosen_mode)
+        st.success(f"Saved: {ANNOTATION_MODES[chosen_mode].label} -- takes effect on the next run.")
+        st.rerun()
+    mode_db = ANNOTATION_MODES[chosen_mode].database
+    if mode_db is not None and not mode_db.is_dir():
+        st.warning(f"Database not found at {mode_db} -- annotation will fail until it is installed.")
 
 
 def render_report(project_name: str, project_root: Path, full_ids: tuple[str, ...]) -> None:
