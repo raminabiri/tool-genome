@@ -15,6 +15,7 @@ from typing import Callable
 
 import yaml
 
+from modules.annotation.modes import load_annotation_mode
 from modules.download.bvbrc import BVBRC
 from modules.download.config import DATABASES
 from modules.download.ena import ENA
@@ -36,7 +37,6 @@ PROJECTS_DIR = ROOT / "projects"
 
 # Machine-specific default; move to a config file if/when this needs to
 # run on more than this one machine.
-BAKTA_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db"
 TA_PFAM_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db" / "pfam.h3m"
 
 # Only these are wired to real, working download execution today. DDBJ and
@@ -424,8 +424,12 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
 
     if "amr" in stages:
         stage_kwargs.setdefault("amr_organism", organism.replace(" ", "_"))
-    if stage_kwargs.get("annotation_tool") == "bakta":
-        stage_kwargs.setdefault("annotation_database", BAKTA_DB_PATH)
+    if "annotation_tool" in stage_kwargs:
+        # Same per-project choice the webapp's Settings page saves.
+        mode = load_annotation_mode(project_root)
+        stage_kwargs["annotation_tool"] = mode.tool
+        if mode.database is not None:
+            stage_kwargs.setdefault("annotation_database", mode.database)
     if "toxin_antitoxin" in stages:
         # The Pfam-HMM layer only actually runs per genome if annotation
         # also produced a protein FASTA for it (see runner.py) -- safe to
