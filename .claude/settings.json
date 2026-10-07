@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(projects/**)",
+      "Read(tools/**)",
+      "Read(papers/**)",
+      "Read(.venv/**)",
+      "Read(**/*.fasta)",
+      "Read(**/*.fa)",
+      "Read(**/*.fna)",
+      "Read(**/*.fastq)",
+      "Read(**/*.fq)",
+      "Read(**/*.bam)",
+      "Read(**/*.sam)",
+      "Read(**/*.vcf)",
+      "Read(**/*.pdb)",
+      "Read(**/*.pdf)"
+    ]
+  }
+}
