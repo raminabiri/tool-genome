@@ -1,8 +1,11 @@
-"""Direct, scripted pipeline run for this project folder -- copy this whole
-projects/<Name>/ folder for a new organism, edit config/project.yaml's
-organism field, and edit the execute_*/*_conda_env flags below as needed.
+"""Direct, scripted pipeline run for the S. pneumoniae project.
+Genomes: input/genomes/ (real NCBI assemblies).
 
-Run from the repository root: .venv/bin/python3 projects/Myco/run.py
+Run from the repository root: .venv/bin/python3 projects/pneumo/run.py
+
+This is a REAL, heavy run over the whole collection if you leave every
+stage enabled below -- consider limit=N for a first pass, or trimming the
+execute_* flags, before running it unattended.
 """
 
 from pathlib import Path
@@ -16,6 +19,7 @@ CONFIG = Path(__file__).resolve().parent / "config" / "project.yaml"
 # under different names.
 result = run_existing_project(
     CONFIG,
+    # limit=50,  # uncomment for a first, smaller pass
     execute_annotation=True,
     annotation_conda_env="genomepipe_tools",
     execute_amr=True,

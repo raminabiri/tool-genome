@@ -1,0 +1,7 @@
+project:
+  name: pneumo
+  organism: Streptococcus pneumoniae
+data_mode: existing
+paths:
+  input: input
+  output: output

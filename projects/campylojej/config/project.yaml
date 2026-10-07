@@ -1,6 +1,6 @@
 project:
-  name: Myco
-  organism: Mycobacterium tuberculosis
+  name: campylojej
+  organism: Campylobacter jejuni
 data_mode: existing
 paths:
   input: input
