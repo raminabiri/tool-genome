@@ -54,6 +54,18 @@ layout; only bug fixes and small placement tweaks remain in flight.
   (full DB); run relaunched 2026-10-04 17:24 from genome 2608 with light DB
   (previous run had died 01:09 with no traceback - machine reboot/power).
 
+- **2026-10-07: run died on a full disk.** Disk filled ~04:13; annotation
+  of genomes 6651-6697 (47) failed with returncode=1, then the run crashed
+  06:50 (`OSError: [Errno 28] No space left on device` in
+  `qc_report.py`). Space since freed (132 GB free, 86% used); run NOT yet
+  relaunched. Projects total ~354 GB (H. pylori 225G, campylojej 64G,
+  pneumo 65G).
+- **2026-10-07: repo cleanup.** `projects/campylojej` and `projects/pneumo`
+  were unedited copies of the Myco template (config said Myco /
+  M. tuberculosis) - fixed name/organism, wrote real READMEs/run.py;
+  removed Myco. Committed `scripts/ncbi_dl*.sh`, `night_run.sh`,
+  CLAUDE.md, PROGRESS.md, `.claude/settings.json`. Pushed all 27 commits.
+
 ## 3. Files changed (this stretch)
 - `modules/annotation/modes.py` (new) + `tests/annotation/test_modes.py`;
   `run_full_pipeline_phased.py`, `webapp/app.py` (Settings selector),
@@ -102,6 +114,9 @@ layout; only bug fixes and small placement tweaks remain in flight.
   detection steps if "keeps stopping" recurs.
 
 ## 6. Next steps (priority order)
+0. Relaunch the `helicobacter_pylori` run (it died 2026-10-07 on a full
+   disk) and confirm genomes 6651-6697 get re-annotated, not skipped as
+   done. Watch disk space - overnight NCBI downloads compete for it.
 1. Let the current `helicobacter_pylori` run finish Annotation (phase 1)
    for real, then confirm phases 2-13 complete without a fresh regression
    (watch `pipeline_crash.log` for anything unexpected — it now actually
