@@ -52,3 +52,6 @@ Thumbs.db
 
 # Pipeline asset, not data: reference genes of the AMR mutation catalogs.
 !modules/amr/mutation_catalogs/*/reference_genes.fna
+
+# Manuscript drafts and figures (built from run results), not pipeline code.
+manuscripts/
