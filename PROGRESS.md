@@ -106,8 +106,6 @@ bacteria too; H. pylori is only the first catalog).
   needs expert review (also rpoB RRDR region row).
 - Re-run and main-run phases 3+ both rewrite shared summary files
   (qc_report.tsv, annotation_summary.tsv) - identical content, small race risk.
-- git: `projects/campylojej` and `projects/pneumo` show as deleted (happened
-  before this session, not by Claude). Ask user whether intentional.
 - Environmental: GNOME suspend, "Happ" VPN flapping, ollama load, full disk
   (`OSError: [Errno 28] No space left on device` in `modules/qc/qc_report.py`
   line 49, 2026-10-07) can kill runs.
