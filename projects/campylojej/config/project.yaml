@@ -1,7 +1,0 @@
-project:
-  name: campylojej
-  organism: Campylobacter jejuni
-data_mode: existing
-paths:
-  input: input
-  output: output

@@ -4,24 +4,10 @@ __pycache__/
 *.py[cod]
 *.so
 
-# GenomePipe project data (each projects/<Name>/ is a per-organism
-# workspace). Real genome input/output/manuscript content stays
-# untracked (large, machine-specific) -- but the project's own scaffold
-# (config, README, the run scripts that drive it, and small plain-text
-# genome-selection manifests a run script computed) is real, hand-
-# written/reviewed source, not machine-specific data, so it IS tracked.
-# Order matters here: a directory must be un-ignored before git will
-# look inside it for further un-ignore rules on files within it.
-projects/*
-!projects/*/
-projects/*/*
-!projects/*/README.md
-!projects/*/run.py
-!projects/*/run_*.py
-!projects/*/*.txt
-!projects/*/config/
-projects/*/config/*
-!projects/*/config/project.yaml
+# GenomePipe project data: everything under projects/<Name>/ (config,
+# genome lists, metadata, outputs) is per-organism data, never committed.
+# Only code and pipeline assets are tracked.
+projects/
 databases/
 
 # Local annotation tool installs/databases (large, machine-specific)
@@ -63,3 +49,6 @@ webapp/password.txt
 .idea/
 .DS_Store
 Thumbs.db
+
+# Pipeline asset, not data: reference genes of the AMR mutation catalogs.
+!modules/amr/mutation_catalogs/*/reference_genes.fna

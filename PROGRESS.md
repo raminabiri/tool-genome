@@ -49,7 +49,7 @@ bacteria too; H. pylori is only the first catalog).
 - IQ-TREE resume: `execute_iqtree` drops -redo when ckp.gz newer than the
   alignment; "previous run successfully finished" + treefile -> rc 0.
 - Tests 696 passed. Committed + pushed on agent/phase-2-6-integrated
-  (campylojej/pneumo deletions NOT committed - ask user).
+  projects/ fully untracked (user: only code/pipeline in git, never any organism metadata or results); catalog reference_genes.fna now tracked.
 - No resume possible inside single whole-collection jobs: phase 11
   Panaroo, 12 PFGE, 13 Integration (rerun from start if stopped). Phase 8
   snippy has no per-genome resume (not in this project's run list).
@@ -122,8 +122,6 @@ bacteria too; H. pylori is only the first catalog).
 2. Review `output/resistance_trends/trends.tsv` + `prevalence_by_year.tsv` and
    `amr/point_mutation_calls.tsv` (A2143G ~15%, gyrA ~19%/8% expected).
 3. Investigate `annotation_qc_fail=9480` in reuse path (`runner.py`, annotation QC).
-4. Ask user about campylojej/pneumo deletion; then commit the new work on
-   branch `agent/phase-2-6-integrated` (only when user asks).
 5. Expert review of `Helicobacter_pylori/catalog.tsv`; decide frxA/rpoB rows.
 6. Add sampling-bias weights (1/cluster size from phylogeny, phase 9) to
    `run_resistance_trends(weights=...)` once the tree exists.
