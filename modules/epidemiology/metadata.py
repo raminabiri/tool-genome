@@ -70,6 +70,7 @@ class EpiMetadataRow:
     collection_date: str
     decimal_year: float | None
     geo_location: str
+    country: str = ""
 
 
 def build_epi_metadata(raw: dict[str, dict[str, str]]) -> tuple[EpiMetadataRow, ...]:
@@ -81,18 +82,19 @@ def build_epi_metadata(raw: dict[str, dict[str, str]]) -> tuple[EpiMetadataRow, 
             collection_date=collection_date,
             decimal_year=to_decimal_year(collection_date),
             geo_location=fields.get("geo_location", ""),
+            country=fields.get("country") or fields.get("geo_location", "").split(":", 1)[0].strip(),
         ))
     return tuple(rows)
 
 
 def write_epi_metadata(rows: tuple[EpiMetadataRow, ...], output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
-    header = ["genome_id", "collection_date", "decimal_year", "geo_location"]
+    header = ["genome_id", "collection_date", "decimal_year", "geo_location", "country"]
     lines = ["\t".join(header)]
     for row in rows:
         lines.append("\t".join([
             row.genome_id, row.collection_date,
             "" if row.decimal_year is None else f"{row.decimal_year:.4f}",
-            row.geo_location,
+            row.geo_location, row.country,
         ]))
     output.write_text("\n".join(lines) + "\n", encoding="utf-8")

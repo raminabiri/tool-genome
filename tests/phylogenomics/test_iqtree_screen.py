@@ -80,6 +80,55 @@ def test_execute_iqtree_runs_command(tmp_path: Path):
     assert result.returncode == 0
 
 
+def _fake_iqtree_plan(tmp_path: Path, script: str):
+    import os
+
+    alignment = tmp_path / "core.aln"
+    alignment.write_text(">a\nACGT\n")
+    os.utime(alignment, (1000, 1000))
+    tool = tmp_path / "fake_iqtree.sh"
+    # Records its own arguments, then behaves as `script` says.
+    tool.write_text("#!/bin/sh\necho \"$@\" > args.txt\n" + script)
+    tool.chmod(0o755)
+    plan = plan_iqtree(alignment, IQTreeConfig(output_root=tmp_path / "tree"))
+    command = (str(tool),) + plan.command[1:]
+    return plan.__class__(alignment=alignment, output_dir=plan.output_dir, prefix=plan.prefix, command=command)
+
+
+def test_execute_iqtree_resumes_from_newer_checkpoint(tmp_path: Path):
+    plan = _fake_iqtree_plan(tmp_path, "exit 0\n")
+    plan.output_dir.mkdir(parents=True)
+    (plan.output_dir / f"{plan.prefix}.ckp.gz").write_text("x")
+
+    assert execute_iqtree(plan).returncode == 0
+    assert "-redo" not in (plan.output_dir / "args.txt").read_text().split()
+
+
+def test_execute_iqtree_redoes_when_alignment_is_newer(tmp_path: Path):
+    import os
+
+    plan = _fake_iqtree_plan(tmp_path, "exit 0\n")
+    plan.output_dir.mkdir(parents=True)
+    checkpoint = plan.output_dir / f"{plan.prefix}.ckp.gz"
+    checkpoint.write_text("x")
+    os.utime(checkpoint, (500, 500))
+
+    execute_iqtree(plan)
+    assert "-redo" in (plan.output_dir / "args.txt").read_text().split()
+
+
+def test_execute_iqtree_reuses_finished_run(tmp_path: Path):
+    plan = _fake_iqtree_plan(
+        tmp_path,
+        'echo "Checkpoint (x.ckp.gz) indicates that a previous run successfully finished"\nexit 2\n',
+    )
+    plan.output_dir.mkdir(parents=True)
+    (plan.output_dir / f"{plan.prefix}.ckp.gz").write_text("x")
+    (plan.output_dir / f"{plan.prefix}.treefile").write_text("(a,b);")
+
+    assert execute_iqtree(plan).returncode == 0
+
+
 def test_parse_best_fit_model_real_report(tmp_path: Path):
     report = tmp_path / "tree.iqtree"
     report.write_text(REAL_IQTREE_REPORT_EXCERPT, encoding="utf-8")

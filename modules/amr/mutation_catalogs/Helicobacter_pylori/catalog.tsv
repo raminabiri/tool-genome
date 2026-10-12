@@ -1,0 +1,16 @@
+# Helicobacter pylori point-mutation / loss-of-function catalog.
+# Reference: strain 26695 (GCF_000008525.1), genes extracted with scripts/build_mutation_reference.py (see README.md).
+# Positions are in reference_genes.fna coordinates; label = literature (H. pylori) numbering.
+# evidence: established = well-supported genotype-phenotype link; candidate = mechanism known, concordance weaker / region-level.
+gene	molecule	effect	position	ref	alt	label	drug	drug_class	evidence	note
+rrl	rna	substitution	2058	A	G	A2142G	clarithromycin	MACROLIDE	established	23S domain V; E. coli A2058; motif GACGG[A]AAGAC
+rrl	rna	substitution	2058	A	C	A2142C	clarithromycin	MACROLIDE	established	23S domain V; E. coli A2058
+rrl	rna	substitution	2059	A	G	A2143G	clarithromycin	MACROLIDE	established	23S domain V; E. coli A2059; most common
+rrs	rna	substitution	926	A	*	A926N	tetracycline	TETRACYCLINE	established	16S AGA926-928; single changes give low-level resistance
+rrs	rna	substitution	927	G	*	G927N	tetracycline	TETRACYCLINE	established	16S AGA926-928
+rrs	rna	substitution	928	A	*	A928N	tetracycline	TETRACYCLINE	established	16S AGA926-928
+gyrA	cds	substitution	87	N	K,I,T,Y,R,A		levofloxacin	QUINOLONE	established	QRDR; also in AMRFinderPlus
+gyrA	cds	substitution	91	D	G,N,Y,A,H		levofloxacin	QUINOLONE	established	QRDR; also in AMRFinderPlus
+rpoB	cds	region	525-545		*	RRDR525-545	rifabutin	RIFAMYCIN	candidate	any non-synonymous change in rifampicin-resistance region; rpoB is fused rpoBC in H. pylori; natural polymorphisms possible
+rdxA	cds	loss_of_function					metronidazole	NITROIMIDAZOLE	candidate	premature stop / frameshift; missense changes not called; concordance moderate
+frxA	cds	loss_of_function					metronidazole	NITROIMIDAZOLE	candidate	enhances rdxA-null resistance

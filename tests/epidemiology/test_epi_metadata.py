@@ -57,6 +57,6 @@ def test_write_epi_metadata(tmp_path: Path):
     write_epi_metadata(rows, output)
 
     lines = output.read_text(encoding="utf-8").splitlines()
-    assert lines[0].split("\t") == ["genome_id", "collection_date", "decimal_year", "geo_location"]
+    assert lines[0].split("\t") == ["genome_id", "collection_date", "decimal_year", "geo_location", "country"]
     assert lines[1].startswith("G001\t2015-06\t2015.")
-    assert lines[1].endswith("Iran: Tehran")
+    assert lines[1].endswith("Iran: Tehran\tIran")

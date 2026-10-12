@@ -69,14 +69,38 @@ class IQTreeResult:
     stderr: str
 
 
+FINISHED_CHECKPOINT_MESSAGE = "indicates that a previous run successfully finished"
+
+
 def execute_iqtree(plan: IQTreePlan, timeout: int | None = None) -> IQTreeResult:
     plan.output_dir.mkdir(parents=True, exist_ok=True)
-    completed = subprocess.run(
-        plan.command, capture_output=True, text=True, timeout=timeout, cwd=plan.output_dir,
+    command = plan.command
+    # Resume instead of restarting: when IQ-TREE's checkpoint is newer than
+    # the alignment (same input, run stopped by a crash/reboot), drop -redo
+    # so IQ-TREE continues from it. A changed alignment still gets -redo.
+    checkpoint = plan.output_dir / f"{plan.prefix}.ckp.gz"
+    alignment = plan.alignment if plan.alignment.is_absolute() else plan.output_dir / plan.alignment
+    resuming = (
+        checkpoint.is_file() and alignment.is_file()
+        and checkpoint.stat().st_mtime > alignment.stat().st_mtime
     )
+    if resuming:
+        command = tuple(part for part in command if part != "-redo")
+    completed = subprocess.run(
+        command, capture_output=True, text=True, timeout=timeout, cwd=plan.output_dir,
+    )
+    returncode = completed.returncode
+    # Without -redo, a run that already finished makes IQ-TREE refuse to
+    # start (exit 2); its outputs are complete, so that is a reuse.
+    if (
+        resuming and returncode != 0
+        and FINISHED_CHECKPOINT_MESSAGE in completed.stdout + completed.stderr
+        and (plan.output_dir / f"{plan.prefix}.treefile").is_file()
+    ):
+        returncode = 0
     return IQTreeResult(
         executed=True,
-        returncode=completed.returncode,
+        returncode=returncode,
         stderr=completed.stderr[-4000:],
     )
 

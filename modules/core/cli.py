@@ -15,6 +15,8 @@ from typing import Callable
 
 import yaml
 
+from modules.amr.amrfinder_support import resolve_amrfinder_database, resolve_amrfinder_organism
+from modules.amr.point_mutations import catalog_dir_for
 from modules.annotation.modes import load_annotation_mode
 from modules.download.bvbrc import BVBRC
 from modules.download.config import DATABASES
@@ -423,7 +425,12 @@ def run_wizard(input_fn: InputFn = input) -> PipelineRunResult:
     stage_kwargs = merge_stage_kwargs(stages)
 
     if "amr" in stages:
-        stage_kwargs.setdefault("amr_organism", organism.replace(" ", "_"))
+        # Only a name AMRFinderPlus itself supports (else amrfinder exits
+        # with an error); database from Bakta's bundle when not installed.
+        amr_database = resolve_amrfinder_database()
+        stage_kwargs.setdefault("amr_database", amr_database)
+        stage_kwargs.setdefault("amr_organism", resolve_amrfinder_organism(organism, amr_database))
+        stage_kwargs.setdefault("amr_mutation_catalog", catalog_dir_for(organism))
     if "annotation_tool" in stage_kwargs:
         # Same per-project choice the webapp's Settings page saves.
         mode = load_annotation_mode(project_root)

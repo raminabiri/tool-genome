@@ -1,136 +1,132 @@
-# PROGRESS
+# PROGRESS (updated 2026-10-12 20:35)
 
 ## 1. Current goal
-Get the `helicobacter_pylori` project's full 13-phase run to complete on real
-data (9,480 genomes) via the Streamlit webapp, after a multi-day stretch of
-the run repeatedly dying mid-Annotation for several different real,
-external/environmental reasons (not application logic bugs in the pipeline
-algorithms themselves). Webapp UI is otherwise in a stable, user-approved
-layout; only bug fixes and small placement tweaks remain in flight.
+Finish the `helicobacter_pylori` 13-phase run (9,480 genomes) with CORRECT
+AMR data (point mutations + time/place) for a publishable resistance-trend
+analysis. Everything new must be organism-agnostic (user requirement: other
+bacteria too; H. pylori is only the first catalog).
 
 ## 2. Done so far
-- Diagnosed and fixed 4 real, distinct causes of "the pipeline keeps
-  stopping on its own":
-  1. Stale annotation output dir after interruption (Bakta refuses to
-     overwrite) — fixed earlier in the session (`shutil.rmtree` before retry).
-  2. QC re-validating all genomes from scratch on every restart — fixed via
-     `modules/core/qc_cache.py`.
-  3. Uncaught exceptions in the per-genome annotation call silently killing
-     the *entire* run with zero trace (stdout/stderr were sent to
-     `DEVNULL`) — fixed (see Files changed).
-  4. A bare `"conda"` string relied on `$PATH`, which the webapp's own
-     server process did not reliably have — every conda-wrapped tool call
-     across the whole codebase (17 files) had this same latent bug — fixed
-     with a shared resolver.
-- Also found (not a code bug, environment-level, documented in agent
-  memory): GNOME's 2-hour auto-suspend timer, and the "Happ" VPN client's
-  own restart-flapping, both independently killed the background pipeline
-  process at different points. Auto-suspend disabled via `gsettings`.
-- Fixed a real display bug: Running Status said "nothing in progress" while
-  a real bakta process was live, because a stale "done" marker (written by
-  the conda-bug-corrupted run) took priority over live-process detection.
-- Removed a UX bug: clicking "Run Selected" with Variant Calling checked
-  but no reference genome set used to block *every* selected phase with a
-  red error and start nothing. Now Variant Calling alone is silently
-  dropped if unset; everything else still runs.
-- Moved the "Run Selected" button to directly under the top project/status
-  row (user-requested placement) — confirmed via screenshot.
-- Full test suite: 654 passed (grew from 589 at the start of this stretch).
-- As of last check (2026-09-30 18:22), the run is alive and progressing
-  normally through real Bakta annotation (genome 1802/9480, no crashes
-  since the last fix batch).
+- Phase 1 Annotation complete: 9,480/9,480 `valid=True` (Bakta light).
+- Main run (PID 201804, `--phases 1,2,3,4,5,6,7,9,10,11,12,13`) is in phase 2,
+  genome ~8,900/9,480 at 18:50; phases 3-13 follow automatically.
+- Disk: user deleted ~90 GB on 2026-10-08 (db.tar.xz, light tar+parts, pip
+  cache, Bakta *.svg). Now 201 GB free (78%). Kept png, embl, json, conda pkgs.
+- `guide/` folder (Persian, numbered): 01 run, 02 disk, 03 genome maps,
+  04 bugs/fixes, 05 AMR + trends. Update it with every new issue/fix.
+- `scripts/rebuild_genome_maps.sh`: rebuilds svg/png offline from .json (~7 s/genome).
+- AMR fix + new generic modules (see 3). Tested on a 40-genome scratch copy:
+  AMRFinderPlus 0 failures; gyrA calls match AMRFinderPlus exactly.
+- 23S/16S numbering verified on 400 real genomes: ref rrl 2058/2059 = H. pylori
+  A2142/A2143 (motif GACGG[A]AAGAC); A2143G 15%, A2142G 2.5%; neighbours invariant.
+- Tests: 683 passed (24 new).
+- RUNNING (detached): `scripts/rerun_amr.py --project helicobacter_pylori
+  --wait-for-file projects/helicobacter_pylori/output/amr/amr_report.tsv`
+  (PID 1541444, log `output/logs/amr_rerun.log`). Waits for the main run's
+  phase 2 to finish, then re-runs phase 2 only (~12-14 h), then trends + report.
 
-- **2026-10-04: switched annotation to Bakta light.** Full Bakta ran at a
-  steady ~5 min/genome (~12/h, ~3 weeks for the remaining ~7k genomes):
-  the 46 GB `psc.dmnd` doesn't fit in this 30 GB machine's page cache, so
-  diamond re-read it from disk per genome while CPU sat 66-90% idle (I/O
-  bound, not a slowdown/regression). User chose Bakta light for everything
-  going forward (no comparison wanted). Added a per-project annotation mode
-  (Settings page: Bakta light [default] / Bakta full / Prokka). Light DB
-  installed at `/data/1/databases/bakta_db_light/db-light` (outside repo;
-  `tools/**` is deny-listed for the agent; override with env
-  `GENOMEPIPE_BAKTA_LIGHT_DB`), md5 verified, AMRFinderPlus DB 2026-08-07.1.
-  Real test genome: 1:22 per genome. Already-annotated 2,607 genomes kept
-  (full DB); run relaunched 2026-10-04 17:24 from genome 2608 with light DB
-  (previous run had died 01:09 with no traceback - machine reboot/power).
+- 2026-10-12: RESUME for phases 3-7 (+10): per-genome outputs were saved
+  but always recomputed, so a reboot restarted phase 3 at genome 1 (~2000
+  done were redone). NEW `modules/utils/step_reuse.py` (`StepReuse`, ledger
+  `_completed.txt` per output dir, pre-ledger dirs bootstrapped from files
+  on disk except the newest = possibly partial). `runner.py` param
+  `reuse_existing_outputs`; set True in stage_virulence/TA/defense/
+  mobile_elements/typing/plasmid_hgt. Tests 689 passed (6 new,
+  `tests/utils/test_step_reuse.py`). guide/04 item 11.
+- `rerun_amr.py` (PID 1541444) died 2026-10-09 22:57 at 4420/9480; the
+  user's later phase 2-13 run (new code) finished phase 2. Phase 3 is now
+  running from the dashboard (PID 12548, `--phase 3`, OLD code) - user
+  must stop + restart it from the dashboard to get the resume.
 
-- **2026-10-07: run died on a full disk.** Disk filled ~04:13; annotation
-  of genomes 6651-6697 (47) failed with returncode=1, then the run crashed
-  06:50 (`OSError: [Errno 28] No space left on device` in
-  `qc_report.py`). Space since freed (132 GB free, 86% used); run NOT yet
-  relaunched. Projects total ~354 GB (H. pylori 225G, campylojej 64G,
-  pneumo 65G).
-- **2026-10-07: repo cleanup.** `projects/campylojej` and `projects/pneumo`
-  were unedited copies of the Myco template (config said Myco /
-  M. tuberculosis) - fixed name/organism, wrote real READMEs/run.py;
-  removed Myco. Committed `scripts/ncbi_dl*.sh`, `night_run.sh`,
-  CLAUDE.md, PROGRESS.md, `.claude/settings.json`. Pushed all 27 commits.
+- 2026-10-12: Resume verified live (phase 3 jumped to ~2200 in minutes).
+- IslandPath fix: Dimob closes its .ptt after contig 1 (GenomeUtils.pm),
+  so drafts were analysed on contig 1 only (774/2003 empty, rest partial;
+  old "612443..26349" was a junction-spanning island). Wrapper now merges
+  contigs (Biopython) -> runs Dimob -> maps back; new `*.islands.tsv`
+  (island_id, contig, start, end, end_contig, length); old `*.islands.txt`
+  are wrong and ignored. Verified on 3 real genomes (draft 0->3, 1->5,
+  complete 1->1 identical). pathogenicity_islands.tsv has contig columns.
+- IQ-TREE resume: `execute_iqtree` drops -redo when ckp.gz newer than the
+  alignment; "previous run successfully finished" + treefile -> rc 0.
+- Tests 696 passed. Committed + pushed on agent/phase-2-6-integrated
+  (campylojej/pneumo deletions NOT committed - ask user).
+- No resume possible inside single whole-collection jobs: phase 11
+  Panaroo, 12 PFGE, 13 Integration (rerun from start if stopped). Phase 8
+  snippy has no per-genome resume (not in this project's run list).
 
-## 3. Files changed (this stretch)
-- `modules/annotation/modes.py` (new) + `tests/annotation/test_modes.py`;
-  `run_full_pipeline_phased.py`, `webapp/app.py` (Settings selector),
-  `modules/core/cli.py`, READMEs - annotation mode wiring.
-- `webapp/app.py` — crash log capture instead of `DEVNULL`; `phase_progress()`
-  live-status-over-stale-marker fix; Run Selected button relocated; Variant
-  Calling no longer blocks the whole run.
-- `modules/core/runner.py` — try/except around `execute_plan()` per genome.
-- `modules/utils/conda_exec.py` (new) — `resolve_conda_executable()`.
-- `modules/annotation/engine.py` + 16 other modules across `amr/`,
-  `defense/`, `download/`, `genome_comparison/`, `pangenomics/`,
-  `phylogenomics/`, `toxin_antitoxin/`, `typing/`, `utils/`, `virulence/` —
-  all switched from bare `"conda"` to `resolve_conda_executable()`.
-- Matching test files updated/added under `tests/` for every module above,
-  plus `tests/utils/test_conda_exec.py`, `tests/webapp/test_progress_parsing.py`
-  (new live-vs-stale-marker case), `tests/core/test_runner.py` (new
-  crash-recovery case).
-- Agent memory updated: `genomepipe_tooling_reference.md` (VPN flapping,
-  memory pressure, GNOME auto-suspend — three distinct real environmental
-  kill causes, all now documented with evidence).
+## 3. Files changed (uncommitted)
+- NEW `modules/amr/amrfinder_support.py`: DB resolve (explicit > env
+  `GENOMEPIPE_AMRFINDER_DB` > Bakta-light bundle > full Bakta > conda default);
+  organism -> AMRFinderPlus name (species, then genus, else None) via taxgroup.tsv.
+- NEW `modules/amr/point_mutations.py`: catalog-driven blastn screen
+  (substitution / region / loss_of_function), multi-copy aware, per-genome
+  resumable call files, ref-base validation on catalog load.
+- NEW `modules/amr/mutation_catalogs/Helicobacter_pylori/{catalog.tsv,
+  reference_genes.fna,README.md}` (ref 26695, GCF_000008525.1).
+- NEW `modules/epidemiology/sample_metadata.py` (user sample_metadata.tsv >
+  biosample_metadata.tsv; GCA<->GCF twin; date ranges <=3 y; years <1950 dropped).
+- NEW `modules/epidemiology/resistance_trends.py` (Wilson CI, IRLS logistic,
+  ALL / ALL_adjusted (country FE) / per country, projection with CI).
+- `modules/epidemiology/metadata.py`: `country` field + column.
+- `modules/core/runner.py`: params `amr_mutation_catalog`, `reuse_existing_amr`;
+  WARNING on AMRFinderPlus failure; result fields `amr_failed`,
+  `point_mutation_hits_found`; writes `amr/point_mutation_calls.tsv`.
+- `run_full_pipeline_phased.py`: `stage_amr` passes organism/DB/catalog/reuse,
+  then `stage_resistance_trends`; `refresh_epi_metadata` before integration.
+- `modules/core/cli.py`: same AMR resolution for the interactive path.
+- NEW `run_resistance_trends.py`, `scripts/rerun_amr.py`,
+  `scripts/build_mutation_reference.py`, `scripts/rebuild_genome_maps.sh`.
+- Tests: NEW `tests/amr/test_amrfinder_support.py`, `test_point_mutations.py`,
+  `tests/epidemiology/test_sample_metadata.py`, `test_resistance_trends.py`;
+  `tests/epidemiology/test_epi_metadata.py` (country column).
+- `guide/*` (new), `PROGRESS.md`.
 
 ## 4. Key decisions and rejected approaches
-- **Silently drop Variant Calling vs. blocking the whole run**: chosen
-  because Variant Calling is checked by default and most runs don't have a
-  reference set yet; blocking everything over one optional phase was worse
-  UX than skipping just that phase. Rejected: leaving the hard block in
-  place — user explicitly asked to remove it.
-- **Central `resolve_conda_executable()` helper vs. per-file fix**: chosen
-  because the identical bare-`"conda"` bug existed in 17 files; a shared
-  resolver avoids the same class of bug recurring in a future new module.
-- **Catch exceptions per-genome in `runner.py` vs. wrapping the whole
-  phase loop**: per-genome chosen so one genome's failure doesn't cost the
-  other ~9,479 already-processed/queued genomes.
-- **Disabling GNOME auto-suspend via `gsettings` vs. a code-side
-  keep-alive hack**: chosen because the actual cause is a desktop power
-  setting, not something genomepipe should work around in application code.
+- Generic catalog engine instead of H. pylori code: user wants all bacteria.
+- Own blastn catalog instead of RGI: RGI not installed; AMRFinderPlus lacks
+  H. pylori 23S/16S/rdxA/frxA; catalog runs offline.
+- Evidence levels: `established` counted in trends; `candidate` (rpoB region,
+  rdxA/frxA LoF) only with `--include-candidate`. Reason: frxA "L39*" in ~55%
+  and rpoB V538I look like natural polymorphisms.
+- abricate/CARD hits excluded from trends: gene presence (e.g. hp1181 efflux,
+  found in every genome) is not resistance.
+- Re-run phase 2 in a separate process after the main run's phase 2 instead
+  of stopping the main run: no lost progress; the two never write amr/ at once.
+- No statsmodels (not installed): own IRLS logistic + scipy normal p-values.
+- Keep png (paper figures), embl (ENA submission), json (map rebuild).
+- Bakta light for the remaining annotation (full DB I/O-bound, ~5 min/genome).
+- Keep `tools/bakta_db/extracted/` (84 GB): full mode + TA phase `pfam.h3m`.
 
 ## 5. Known bugs
-- None currently open in application code. Test suite is green (659/659).
-- Environmental/external (not genomepipe bugs, but can still interrupt a
-  run and look like one): the "Happ" VPN client on this machine restarts
-  itself every ~55s during flapping episodes (confirmed via `journalctl`,
-  unrelated to genomepipe); real concurrent heavy `ollama` inference jobs
-  can create real memory/swap pressure. Neither has a code-side fix — see
-  agent memory `genomepipe_tooling_reference.md` for exact evidence and
-  detection steps if "keeps stopping" recurs.
+- Main run's own phase 2 output is still the OLD broken one (process loaded
+  old code): no AMRFinderPlus results, only abricate. Fixed by the re-run.
+- `annotation_qc_pass=0, annotation_qc_fail=9480` in every reuse-path phase
+  summary (pre-existing, seen in pipeline.log); real outputs look fine. Unexplained.
+- frxA_LoF "L39*" in ~55% of genomes -> probably not resistance; catalog row
+  needs expert review (also rpoB RRDR region row).
+- Re-run and main-run phases 3+ both rewrite shared summary files
+  (qc_report.tsv, annotation_summary.tsv) - identical content, small race risk.
+- git: `projects/campylojej` and `projects/pneumo` show as deleted (happened
+  before this session, not by Claude). Ask user whether intentional.
+- Environmental: GNOME suspend, "Happ" VPN flapping, ollama load, full disk
+  (`OSError: [Errno 28] No space left on device` in `modules/qc/qc_report.py`
+  line 49, 2026-10-07) can kill runs.
 
 ## 6. Next steps (priority order)
-0. Relaunch the `helicobacter_pylori` run (it died 2026-10-07 on a full
-   disk) and confirm genomes 6651-6697 get re-annotated, not skipped as
-   done. Watch disk space - overnight NCBI downloads compete for it.
-1. Let the current `helicobacter_pylori` run finish Annotation (phase 1)
-   for real, then confirm phases 2-13 complete without a fresh regression
-   (watch `pipeline_crash.log` for anything unexpected — it now actually
-   captures crashes instead of discarding them).
-2. Once phase 1 is genuinely complete, regenerate/verify the project
-   report and confirm `annotation_success` vs `annotation_failed` counts
-   look real (no repeat of the earlier conda-bug false-failure spike).
-3. Re-visit the two open product questions from earlier in the session:
-   (a) whether BioSample collection-year/geo-location coverage (currently
-   72.4%/90.3% backfilled) is sufficient for downstream epi/ML use, (b) ML
-   prediction module — confirm it runs end-to-end against this project's
-   real integrated output once Integration (phase 13) completes.
-4. Manuscript-writing feature (Claude-API-connected draft writer) — still
-   explicitly deferred by the user ("همه رو انجام بده به جز منیوسکریپت");
-   do not start without a fresh go-ahead.
-5. Bilingual README (fa/en) — keep updating per the standing rule whenever
-   a new phase/feature is added; no outstanding gap known right now.
+0. Running phase 3 (PID 22936, started 20:38) uses OLD IslandPath code:
+   user must stop + restart phase 3 once more; VFDB results are reused,
+   IslandPath is recomputed for all 9480 (~4 s each, ~11 h total).
+0b. Optionally delete old `virulence/islandpath/*.islands.txt`.
+1. Check `tail output/logs/amr_rerun.log` and `grep FAILED` in it; confirm it
+   started after main phase 2 and finishes (`Resistance trends:` line).
+2. Review `output/resistance_trends/trends.tsv` + `prevalence_by_year.tsv` and
+   `amr/point_mutation_calls.tsv` (A2143G ~15%, gyrA ~19%/8% expected).
+3. Investigate `annotation_qc_fail=9480` in reuse path (`runner.py`, annotation QC).
+4. Ask user about campylojej/pneumo deletion; then commit the new work on
+   branch `agent/phase-2-6-integrated` (only when user asks).
+5. Expert review of `Helicobacter_pylori/catalog.tsv`; decide frxA/rpoB rows.
+6. Add sampling-bias weights (1/cluster size from phylogeny, phase 9) to
+   `run_resistance_trends(weights=...)` once the tree exists.
+7. Add a catalog for a second organism (e.g. Campylobacter) to prove genericity.
+8. Update bilingual README (fa/en) for AMR catalog + trends features.
+9. Manuscript-writing feature: deferred; do not start without go-ahead.

@@ -101,6 +101,10 @@ from modules.qc.assembly_classification import (  # noqa: E402
 from modules.qc.duplicates import select_non_redundant_genome_ids  # noqa: E402
 from modules.qc.input_manager import GenomeInputManager  # noqa: E402
 from modules.annotation.modes import AnnotationMode, load_annotation_mode  # noqa: E402
+from modules.amr.amrfinder_support import resolve_amrfinder_database, resolve_amrfinder_organism  # noqa: E402
+from modules.amr.point_mutations import catalog_dir_for  # noqa: E402
+from modules.epidemiology.resistance_trends import run_resistance_trends  # noqa: E402
+from modules.epidemiology.sample_metadata import write_project_epi_metadata  # noqa: E402
 
 PROJECTS_ROOT = ROOT / "projects"
 TA_PFAM_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db" / "pfam.h3m"
@@ -297,8 +301,30 @@ def stage_annotation(config: Path, full_ids: tuple[str, ...]) -> None:
     _print_result("Annotation", result)
 
 
+def _project_organism(config: Path) -> str:
+    return build_context(config).organism
+
+
+def refresh_epi_metadata(config: Path, full_ids: tuple[str, ...]) -> None:
+    """Collection year + country from the project's own metadata files,
+    joined onto genome_ids (output/epidemiology/epi_metadata.tsv) -- cheap,
+    so refreshed before AMR trends and before integration."""
+    rows = write_project_epi_metadata(config.parents[1], full_ids)
+    dated = sum(1 for r in rows if r.decimal_year is not None)
+    placed = sum(1 for r in rows if r.country)
+    print(f"Sample metadata: {len(rows)}/{len(full_ids)} genomes have year or country "
+          f"(year: {dated}, country: {placed}).")
+
+
 def stage_amr(config: Path, full_ids: tuple[str, ...]) -> None:
     print(f"--- AMR Genomics -- {len(full_ids)} genomes ---")
+    organism = _project_organism(config)
+    database = resolve_amrfinder_database()
+    amrfinder_organism = resolve_amrfinder_organism(organism, database)
+    catalog = catalog_dir_for(organism)
+    print(f"AMRFinderPlus database: {database or 'NOT FOUND (set GENOMEPIPE_AMRFINDER_DB)'}; "
+          f"--organism: {amrfinder_organism or 'none (not in AMRFinderPlus list)'}; "
+          f"mutation catalog: {catalog.name if catalog else 'none for this organism'}")
     result = run_existing_project(
         config,
         genome_ids=full_ids,
@@ -307,9 +333,26 @@ def stage_amr(config: Path, full_ids: tuple[str, ...]) -> None:
         annotation_tool=_annotation_mode(config).tool,
         execute_amr=True,
         amr_conda_env=GENOMEPIPE_TOOLS_ENV,
+        amr_organism=amrfinder_organism,
+        amr_database=database,
         amr_extra_abricate_databases=("card",),
+        amr_mutation_catalog=catalog,
+        # Resumable: genomes whose per-genome AMR output already exists are
+        # not re-screened after an interruption.
+        reuse_existing_amr=True,
     )
     _print_result("AMR", result)
+    stage_resistance_trends(config, full_ids)
+
+
+def stage_resistance_trends(config: Path, full_ids: tuple[str, ...]) -> None:
+    """Prevalence by drug class x country x year + trend/projection, from
+    AMR output already on disk (see modules/epidemiology/resistance_trends.py)."""
+    refresh_epi_metadata(config, full_ids)
+    summary = run_resistance_trends(config.parents[1] / "output")
+    print(f"Resistance trends: {summary.genomes_with_time_and_place}/{summary.genomes_screened} screened genomes "
+          f"have year + country; drug classes: {', '.join(summary.drug_classes) or 'none'}; "
+          f"projection year {summary.projection_year}; output: {summary.output_dir}")
 
 
 def stage_virulence(config: Path, full_ids: tuple[str, ...]) -> None:
@@ -320,6 +363,7 @@ def stage_virulence(config: Path, full_ids: tuple[str, ...]) -> None:
         cpus=CPUS,
         reuse_existing_annotation=True,
         annotation_tool=_annotation_mode(config).tool,
+        reuse_existing_outputs=True,
         execute_virulence=True,
         virulence_conda_env=GENOMEPIPE_TOOLS_ENV,
         islandpath_conda_env="islandpath_env",
@@ -335,6 +379,7 @@ def stage_toxin_antitoxin(config: Path, full_ids: tuple[str, ...]) -> None:
         cpus=CPUS,
         reuse_existing_annotation=True,
         annotation_tool=_annotation_mode(config).tool,
+        reuse_existing_outputs=True,
         execute_toxin_antitoxin=True,
         ta_conda_env=GENOMEPIPE_TOOLS_ENV,
         ta_pfam_db=TA_PFAM_DB_PATH,
@@ -350,6 +395,7 @@ def stage_defense(config: Path, full_ids: tuple[str, ...]) -> None:
         cpus=CPUS,
         reuse_existing_annotation=True,
         annotation_tool=_annotation_mode(config).tool,
+        reuse_existing_outputs=True,
         execute_defense=True,
         defense_conda_env=GENOMEPIPE_TOOLS_ENV,
         defense_pfam_db=TA_PFAM_DB_PATH,
@@ -365,6 +411,7 @@ def stage_mobile_elements(config: Path, full_ids: tuple[str, ...]) -> None:
         cpus=CPUS,
         reuse_existing_annotation=True,
         annotation_tool=_annotation_mode(config).tool,
+        reuse_existing_outputs=True,
         execute_mobile_elements=True,
         mge_conda_env=GENOMEPIPE_TOOLS_ENV,
         mge_pfam_db=TA_PFAM_DB_PATH,
@@ -378,6 +425,7 @@ def stage_typing(config: Path, full_ids: tuple[str, ...]) -> None:
         config,
         genome_ids=full_ids,
         cpus=CPUS,
+        reuse_existing_outputs=True,
         execute_typing=True,
         mlst_conda_env="mlst_env",
     )
@@ -436,6 +484,7 @@ def stage_plasmid_hgt(config: Path, full_ids: tuple[str, ...]) -> None:
         cpus=CPUS,
         reuse_existing_annotation=True,
         annotation_tool=_annotation_mode(config).tool,
+        reuse_existing_outputs=True,
         execute_mobile_elements=True,
         mge_conda_env=GENOMEPIPE_TOOLS_ENV,
         mge_pfam_db=TA_PFAM_DB_PATH,
@@ -478,6 +527,7 @@ def stage_integration(config: Path, full_ids: tuple[str, ...]) -> None:
         "--- Integrated Multi-layer Analysis -- a real, decoupled join "
         "over every earlier stage's own output files already on disk. ---"
     )
+    refresh_epi_metadata(config, full_ids)
     result = run_existing_project(
         config,
         genome_ids=full_ids,

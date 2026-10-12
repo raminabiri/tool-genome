@@ -43,6 +43,7 @@ from modules.annotation.functional_category import (
     write_functional_category_summary,
 )
 from modules.amr.screen import AMRScreenConfig, execute_amr_screen, plan_amr_screen
+from modules.amr.point_mutations import calls_to_hits, load_catalog, screen_genome, write_all_site_calls
 from modules.amr.hits import (
     build_amr_genotype_matrix,
     build_amr_report,
@@ -106,6 +107,7 @@ from modules.utils.profile_comparison import (
     compare_groups as compare_ta_groups,
     write_group_association as write_ta_group_association,
 )
+from modules.utils.step_reuse import StepReuse
 from modules.utils.pfam_hmm import (
     HmmScanConfig,
     execute_hmmscan,
@@ -275,6 +277,8 @@ class PipelineRunResult:
     amr_screened: int = 0
     amr_genes_found: int = 0
     amr_extended_hits_found: int = 0
+    amr_failed: int = 0
+    point_mutation_hits_found: int = 0
     mechanism_hits_found: int = 0
     virulence_screened: int = 0
     virulence_genes_found: int = 0
@@ -367,6 +371,12 @@ def run_existing_project(
     amr_database: Path | None = None,
     amr_phenotypes: dict[str, bool] | None = None,
     amr_extra_abricate_databases: tuple[str, ...] = (),
+    amr_mutation_catalog: Path | None = None,
+    reuse_existing_amr: bool = False,
+    # Phases 3-7 (virulence, TA, defense, mobile elements, MLST): skip a
+    # genome's tool run when an earlier run already completed it (see
+    # modules/utils/step_reuse.py), so a crash/reboot resumes the phase.
+    reuse_existing_outputs: bool = False,
     execute_virulence: bool = False,
     virulence_conda_env: str | None = None,
     virulence_database: str = "vfdb",
@@ -1124,6 +1134,8 @@ def run_existing_project(
     amr_screened = 0
     amr_genes_found = 0
     amr_extended_hits_found = 0
+    amr_failed = 0
+    point_mutation_hits_found = 0
     mechanism_hits_found = 0
     all_hits: list = []
     amr_matrix: dict = {}
@@ -1140,6 +1152,13 @@ def run_existing_project(
 
         amr_genome_ids = tuple(result.genome_id for result in accepted)
         total_amr = len(accepted)
+        mutation_catalog = load_catalog(amr_mutation_catalog) if amr_mutation_catalog else None
+        all_site_calls: list = []
+        logger.info(
+            "AMR setup: AMRFinderPlus organism=%s database=%s; mutation catalog=%s",
+            amr_organism or "(none)", amr_database or "(tool default)",
+            f"{mutation_catalog.organism} ({len(mutation_catalog.entries)} sites)" if mutation_catalog else "(none)",
+        )
 
         for index, result in enumerate(accepted, 1):
             logger.info(
@@ -1149,10 +1168,23 @@ def run_existing_project(
             )
             fasta = standardized_root / f"{result.genome_id}.fna"
             plan = plan_amr_screen(result.genome_id, fasta, amr_screen_config)
-            amr_run_result = execute_amr_screen(plan)
+            if reuse_existing_amr and plan.output_file.is_file() and plan.output_file.stat().st_size > 0:
+                returncode = 0
+            else:
+                amr_run_result = execute_amr_screen(plan)
+                returncode = amr_run_result.returncode
+                if returncode != 0:
+                    # Never again silently "0 genes": a failing AMRFinderPlus
+                    # (e.g. missing database) must be visible in the log.
+                    amr_failed += 1
+                    logger.warning(
+                        "AMR %d/%d: %s AMRFinderPlus FAILED (exit %s): %s",
+                        index, total_amr, result.genome_id, returncode,
+                        amr_run_result.stderr.strip().splitlines()[-1:] or "",
+                    )
             amr_screened += 1
 
-            tsv_path = plan.output_file if amr_run_result.returncode == 0 else None
+            tsv_path = plan.output_file if returncode == 0 else None
             hits = parse_amrfinder_tsv(result.genome_id, tsv_path)
             amr_genes_found += len(hits)
             all_hits.extend(hits)
@@ -1169,19 +1201,43 @@ def run_existing_project(
                     conda_env=amr_conda_env,
                 )
                 abricate_plan = plan_abricate_screen(result.genome_id, fasta, abricate_config)
-                abricate_result = execute_abricate_screen(abricate_plan)
+                if reuse_existing_amr and abricate_plan.output_file.is_file() and abricate_plan.output_file.stat().st_size > 0:
+                    abricate_ok = True
+                else:
+                    abricate_ok = execute_abricate_screen(abricate_plan).returncode == 0
 
-                abricate_tsv = abricate_plan.output_file if abricate_result.returncode == 0 else None
+                abricate_tsv = abricate_plan.output_file if abricate_ok else None
                 abricate_hits = parse_abricate_tsv(result.genome_id, abricate_tsv, database)
                 amr_extended_hits_found += len(abricate_hits)
                 all_hits.extend(abricate_hits)
 
+            if mutation_catalog is not None:
+                mutation_result = screen_genome(
+                    result.genome_id, fasta, mutation_catalog, amr_root / "point_mutations",
+                    conda_env=amr_conda_env, reuse_existing=reuse_existing_amr,
+                )
+                if mutation_result.error:
+                    logger.warning(
+                        "AMR %d/%d: %s mutation screen FAILED: %s",
+                        index, total_amr, result.genome_id, mutation_result.error.strip()[-300:],
+                    )
+                all_site_calls.extend(mutation_result.calls)
+                mutation_hits = calls_to_hits(mutation_result.calls)
+                point_mutation_hits_found += len(mutation_hits)
+                all_hits.extend(mutation_hits)
+
             logger.info(
                 "AMR %d/%d: %s finished (%d gene(s) found so far)",
-                index, total_amr, result.genome_id, amr_genes_found + amr_extended_hits_found,
+                index, total_amr, result.genome_id,
+                amr_genes_found + amr_extended_hits_found + point_mutation_hits_found,
             )
 
         all_hits = tuple(all_hits)
+
+        if mutation_catalog is not None:
+            write_all_site_calls(tuple(all_site_calls), amr_root / "point_mutation_calls.tsv")
+        if amr_failed:
+            logger.warning("AMR: AMRFinderPlus failed for %d/%d genome(s) -- see warnings above", amr_failed, total_amr)
 
         write_amr_hits(all_hits, amr_root / "amr_hits.tsv")
 
@@ -1219,6 +1275,8 @@ def run_existing_project(
     all_virulence_hits: tuple = ()
     virulence_matrix: dict = {}
 
+    step_reuse = StepReuse(reuse_existing_outputs)
+
     if execute_virulence:
         virulence_root = output_root / "virulence"
         genbank_by_genome = {row.genome_id: row.genbank_path for row in summary_rows}
@@ -1241,10 +1299,10 @@ def run_existing_project(
                 conda_env=virulence_conda_env,
             )
             vf_plan = plan_abricate_screen(result.genome_id, fasta, vf_config)
-            vf_result = execute_abricate_screen(vf_plan)
+            vf_returncode = step_reuse.run(vf_plan.output_file, lambda: execute_abricate_screen(vf_plan))
             virulence_screened += 1
 
-            vf_tsv = vf_plan.output_file if vf_result.returncode == 0 else None
+            vf_tsv = vf_plan.output_file if vf_returncode == 0 else None
             vf_hits = parse_vfdb_tsv(result.genome_id, vf_tsv, virulence_database)
             virulence_genes_found += len(vf_hits)
             all_virulence_hits.extend(vf_hits)
@@ -1257,9 +1315,9 @@ def run_existing_project(
                     executable=islandpath_executable,
                 )
                 island_plan = plan_islandpath(result.genome_id, genbank_file, island_config)
-                island_result = execute_islandpath(island_plan)
+                island_returncode = step_reuse.run(island_plan.output_file, lambda: execute_islandpath(island_plan))
 
-                island_output = island_plan.output_file if island_result.returncode == 0 else None
+                island_output = island_plan.output_file if island_returncode == 0 else None
                 islands = parse_islandpath_output(result.genome_id, island_output)
                 pathogenicity_islands_found += len(islands)
                 all_islands.extend(islands)
@@ -1356,10 +1414,10 @@ def run_existing_project(
             )
             fasta = standardized_root / f"{result.genome_id}.fna"
             plan = plan_ta_screen(result.genome_id, fasta, ta_screen_config)
-            ta_run_result = execute_ta_screen(plan)
+            ta_returncode = step_reuse.run(plan.output_file, lambda: execute_ta_screen(plan))
             ta_screened += 1
 
-            ta_tsv = plan.output_file if ta_run_result.returncode == 0 else None
+            ta_tsv = plan.output_file if ta_returncode == 0 else None
             hits = parse_ta_blast_tsv(result.genome_id, ta_tsv, ta_min_identity)
             all_ta_hits.extend(hits)
 
@@ -1367,8 +1425,8 @@ def run_existing_project(
             protein_fasta = protein_path_by_genome.get(result.genome_id)
             if pfam_hmm_db is not None and protein_fasta is not None and protein_fasta.is_file():
                 pfam_plan = plan_pfam_ta_screen(result.genome_id, protein_fasta, pfam_screen_config)
-                pfam_result = execute_pfam_ta_screen(pfam_plan)
-                pfam_domtblout = pfam_plan.output_file if pfam_result.returncode == 0 else None
+                pfam_returncode = step_reuse.run(pfam_plan.output_file, lambda: execute_pfam_ta_screen(pfam_plan))
+                pfam_domtblout = pfam_plan.output_file if pfam_returncode == 0 else None
                 pfam_hits = parse_pfam_ta_domtblout(result.genome_id, pfam_domtblout, ta_pfam_max_evalue)
                 pfam_ta_hits = resolve_pfam_hits_to_ta_hits(pfam_hits, gene_catalog)
                 all_ta_hits.extend(pfam_ta_hits)
@@ -1450,10 +1508,10 @@ def run_existing_project(
 
             minced_config = MincedConfig(output_root=defense_root / "crispr", conda_env=defense_conda_env)
             minced_plan = plan_minced(result.genome_id, fasta, minced_config)
-            minced_result = execute_minced(minced_plan)
+            minced_returncode = step_reuse.run(minced_plan.gff_output, lambda: execute_minced(minced_plan))
             arrays = (
                 parse_minced_gff(result.genome_id, minced_plan.gff_output)
-                if minced_result.returncode == 0
+                if minced_returncode == 0
                 else ()
             )
             all_arrays.extend(arrays)
@@ -1468,8 +1526,8 @@ def run_existing_project(
                     conda_env=defense_conda_env, evalue=cas_max_evalue,
                 )
                 cas_plan = plan_hmmscan(result.genome_id, protein_fasta, cas_config, suffix="cas")
-                cas_run_result = execute_hmmscan(cas_plan)
-                cas_domtblout = cas_plan.output_file if cas_run_result.returncode == 0 else None
+                cas_returncode = step_reuse.run(cas_plan.output_file, lambda: execute_hmmscan(cas_plan))
+                cas_domtblout = cas_plan.output_file if cas_returncode == 0 else None
                 cas_hits = parse_domtblout(
                     result.genome_id, cas_domtblout, cas_max_evalue,
                     keep_domain=lambda name: name in CAS_PFAM_DOMAINS,
@@ -1480,8 +1538,8 @@ def run_existing_project(
                     conda_env=defense_conda_env, evalue=rm_max_evalue,
                 )
                 rm_plan = plan_hmmscan(result.genome_id, protein_fasta, rm_config, suffix="rm")
-                rm_run_result = execute_hmmscan(rm_plan)
-                rm_domtblout = rm_plan.output_file if rm_run_result.returncode == 0 else None
+                rm_returncode = step_reuse.run(rm_plan.output_file, lambda: execute_hmmscan(rm_plan))
+                rm_domtblout = rm_plan.output_file if rm_returncode == 0 else None
                 rm_hits = parse_domtblout(
                     result.genome_id, rm_domtblout, rm_max_evalue,
                     keep_domain=lambda name: name in RM_PFAM_DOMAINS,
@@ -1570,8 +1628,8 @@ def run_existing_project(
                 output_root=mge_root / "plasmid_screen", database="plasmidfinder", conda_env=mge_conda_env,
             )
             plasmid_plan = plan_abricate_screen(result.genome_id, fasta, plasmid_config)
-            plasmid_run_result = execute_abricate_screen(plasmid_plan)
-            plasmid_tsv = plasmid_plan.output_file if plasmid_run_result.returncode == 0 else None
+            plasmid_returncode = step_reuse.run(plasmid_plan.output_file, lambda: execute_abricate_screen(plasmid_plan))
+            plasmid_tsv = plasmid_plan.output_file if plasmid_returncode == 0 else None
             plasmid_hits = parse_plasmidfinder_tsv(result.genome_id, plasmid_tsv)
             all_plasmid_hits.extend(plasmid_hits)
             if plasmid_hits:
@@ -1586,8 +1644,8 @@ def run_existing_project(
                     conda_env=mge_conda_env, evalue=is_max_evalue,
                 )
                 is_plan = plan_hmmscan(result.genome_id, protein_fasta, is_config, suffix="is")
-                is_run_result = execute_hmmscan(is_plan)
-                is_domtblout = is_plan.output_file if is_run_result.returncode == 0 else None
+                is_returncode = step_reuse.run(is_plan.output_file, lambda: execute_hmmscan(is_plan))
+                is_domtblout = is_plan.output_file if is_returncode == 0 else None
                 is_hits = parse_domtblout(
                     result.genome_id, is_domtblout, is_max_evalue,
                     keep_domain=lambda name: name in IS_PFAM_DOMAINS,
@@ -1598,8 +1656,8 @@ def run_existing_project(
                     conda_env=mge_conda_env, evalue=prophage_max_evalue,
                 )
                 prophage_plan = plan_hmmscan(result.genome_id, protein_fasta, prophage_config, suffix="prophage")
-                prophage_run_result = execute_hmmscan(prophage_plan)
-                prophage_domtblout = prophage_plan.output_file if prophage_run_result.returncode == 0 else None
+                prophage_returncode = step_reuse.run(prophage_plan.output_file, lambda: execute_hmmscan(prophage_plan))
+                prophage_domtblout = prophage_plan.output_file if prophage_returncode == 0 else None
                 prophage_hits = parse_domtblout(
                     result.genome_id, prophage_domtblout, prophage_max_evalue,
                     keep_domain=lambda name: name in PROPHAGE_PFAM_DOMAINS,
@@ -1673,10 +1731,10 @@ def run_existing_project(
             )
             fasta = standardized_root / f"{result.genome_id}.fna"
             mlst_plan = plan_mlst(result.genome_id, fasta, mlst_config)
-            mlst_run_result = execute_mlst(mlst_plan)
+            mlst_returncode = step_reuse.run(mlst_plan.output_file, lambda: execute_mlst(mlst_plan))
             typing_screened += 1
 
-            mlst_tsv = mlst_plan.output_file if mlst_run_result.returncode == 0 else None
+            mlst_tsv = mlst_plan.output_file if mlst_returncode == 0 else None
             call = parse_mlst_tsv(result.genome_id, mlst_tsv)
             if call is not None:
                 all_calls.append(call)
@@ -1697,6 +1755,9 @@ def run_existing_project(
             )
 
         write_mlst_calls(tuple(all_calls), typing_root / "mlst_calls.tsv")
+
+    if step_reuse.reused:
+        logger.info("Resume: reused %d per-genome result(s) from earlier runs (phases 3-7)", step_reuse.reused)
 
     # -------------------------------------------------
     # 20. SNP / Indel / Core-genome Analysis (opt-in)
@@ -2402,6 +2463,8 @@ def run_existing_project(
         amr_screened=amr_screened,
         amr_genes_found=amr_genes_found,
         amr_extended_hits_found=amr_extended_hits_found,
+        amr_failed=amr_failed,
+        point_mutation_hits_found=point_mutation_hits_found,
         mechanism_hits_found=mechanism_hits_found,
         virulence_screened=virulence_screened,
         virulence_genes_found=virulence_genes_found,

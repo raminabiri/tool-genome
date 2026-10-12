@@ -1,0 +1,116 @@
+import math
+import random
+from pathlib import Path
+
+import numpy as np
+
+from modules.epidemiology.resistance_trends import (
+    Sample,
+    fit_logistic,
+    resistance_by_genome,
+    run_resistance_trends,
+    samples_from_epi,
+    trend_table,
+    wilson_interval,
+)
+
+
+def test_wilson_interval():
+    low, high = wilson_interval(5, 10)
+    assert 0.23 < low < 0.24 and 0.76 < high < 0.77
+    assert all(math.isnan(v) for v in wilson_interval(0, 0))
+
+
+def test_fit_logistic_recovers_slope_and_detects_separation():
+    rng = np.random.default_rng(0)
+    x = rng.uniform(-10, 10, 4000)
+    y = (rng.uniform(size=x.size) < 1 / (1 + np.exp(-(0.3 * x - 0.5)))).astype(float)
+    fit = fit_logistic(np.column_stack([np.ones_like(x), x]), y)
+    assert abs(fit.coef[1] - 0.3) < 0.05 and abs(fit.coef[0] + 0.5) < 0.15
+    sep_x = np.array([-2.0, -1.0, 1.0, 2.0])
+    assert fit_logistic(np.column_stack([np.ones(4), sep_x]), np.array([0.0, 0.0, 1.0, 1.0])) is None
+
+
+def test_resistance_by_genome_filters_sources():
+    hits = [
+        {"genome_id": "g1", "gene_symbol": "blaX", "element_type": "AMR", "drug_class": "BETA-LACTAM", "method": "EXACTX"},
+        {"genome_id": "g1", "gene_symbol": "copP", "element_type": "STRESS", "drug_class": "COPPER", "method": "BLASTX"},
+        {"genome_id": "g2", "gene_symbol": "hp1181", "element_type": "AMR", "drug_class": "MACROLIDE", "method": "ABRICATE:card"},
+        {"genome_id": "g3", "gene_symbol": "rrl_A2143G", "element_type": "AMR", "drug_class": "MACROLIDE", "method": "POINT_CATALOG"},
+        {"genome_id": "g4", "gene_symbol": "x", "element_type": "AMR", "drug_class": "AMINOGLYCOSIDE/QUINOLONE", "method": "EXACTX"},
+    ]
+    calls = [
+        {"genome_id": "g3", "site_id": "rrl_A2143G", "status": "resistant", "drug_class": "MACROLIDE", "evidence": "established"},
+        {"genome_id": "g5", "site_id": "rdxA_LoF", "status": "resistant", "drug_class": "NITROIMIDAZOLE", "evidence": "candidate"},
+        {"genome_id": "g6", "site_id": "rrl_A2143G", "status": "wild_type", "drug_class": "MACROLIDE", "evidence": "established"},
+    ]
+    res = resistance_by_genome(hits, calls)
+    assert res == {"g1": {"BETA-LACTAM": {"blaX"}}, "g3": {"MACROLIDE": {"rrl_A2143G"}},
+                   "g4": {"AMINOGLYCOSIDE": {"x"}, "QUINOLONE": {"x"}}}
+    with_candidates = resistance_by_genome(hits, calls, ("established", "candidate"), include_abricate=True)
+    assert "NITROIMIDAZOLE" in with_candidates["g5"] and "MACROLIDE" in with_candidates["g2"]
+
+
+def test_samples_from_epi_requires_year_and_country():
+    rows = [
+        {"genome_id": "a", "decimal_year": "2010.5", "country": "Iran", "geo_location": "Iran: X"},
+        {"genome_id": "b", "decimal_year": "", "country": "Iran", "geo_location": ""},
+        {"genome_id": "c", "decimal_year": "2011.5", "country": "", "geo_location": "Peru: Lima"},
+    ]
+    assert [(s.genome_id, s.year, s.country) for s in samples_from_epi(rows)] == [("a", 2010, "Iran"), ("c", 2011, "Peru")]
+
+
+def _synthetic(n=3000, seed=1):
+    rnd = random.Random(seed)
+    samples, resistance = [], {}
+    for i in range(n):
+        year = rnd.randint(2000, 2020)
+        country = rnd.choice(["A", "B"])
+        p = 1 / (1 + math.exp(-(0.15 * (year - 2010) - 1)))
+        samples.append(Sample(f"g{i}", year, country))
+        if rnd.random() < p:
+            resistance[f"g{i}"] = {"MACROLIDE": {"rrl_A2143G"}}
+    return samples, resistance
+
+
+def test_trend_table_finds_rising_trend_and_projects():
+    samples, resistance = _synthetic()
+    rows = {(r.drug_class, r.country): r for r in trend_table(samples, resistance, ["MACROLIDE"], 2025)}
+    overall = rows[("MACROLIDE", "ALL")]
+    assert 1.12 < overall.odds_ratio_per_year < 1.20 and overall.p_value < 1e-10
+    assert overall.projection_ci_low < overall.projected_prevalence < overall.projection_ci_high
+    assert overall.projected_prevalence > overall.prevalence
+    assert "extrapolates 5 y" in overall.note
+    adjusted = rows[("MACROLIDE", "ALL_adjusted")]
+    assert 1.12 < adjusted.odds_ratio_per_year < 1.20 and math.isnan(adjusted.projected_prevalence)
+    assert {("MACROLIDE", "A"), ("MACROLIDE", "B")} <= set(rows)
+
+
+def test_trend_table_reports_too_little_data():
+    samples = [Sample(f"g{i}", 2010 + i % 2, "A") for i in range(10)]
+    (row, *_rest) = trend_table(samples, {"g1": {"X": {"y"}}}, ["X"], 2020)
+    assert row.note.startswith("too little data") and math.isnan(row.odds_ratio_per_year)
+
+
+def test_run_resistance_trends_end_to_end(tmp_path: Path):
+    samples, resistance = _synthetic(600)
+    amr = tmp_path / "amr"
+    epi = tmp_path / "epidemiology"
+    amr.mkdir()
+    epi.mkdir()
+    (amr / "amr_report.tsv").write_text("genome_id\ttotal_amr_genes\tdrug_classes\n"
+                                         + "".join(f"{s.genome_id}\t0\t\n" for s in samples))
+    (amr / "amr_hits.tsv").write_text("genome_id\tgene_symbol\tsequence_name\telement_type\telement_subtype\tdrug_class\tsubclass\tmethod\n")
+    (amr / "point_mutation_calls.tsv").write_text(
+        "genome_id\tsite_id\tgene\tstatus\tobserved\tcopies_resistant\tcopies_total\tdrug\tdrug_class\tevidence\n"
+        + "".join(f"{g}\trrl_A2143G\trrl\tresistant\tG\t1\t1\tclarithromycin\tMACROLIDE\testablished\n" for g in resistance)
+    )
+    (epi / "epi_metadata.tsv").write_text("genome_id\tcollection_date\tdecimal_year\tgeo_location\tcountry\n"
+                                          + "".join(f"{s.genome_id}\t{s.year}\t{s.year}.5\t{s.country}\t{s.country}\n" for s in samples))
+    summary = run_resistance_trends(tmp_path)
+    assert summary.genomes_with_time_and_place == 600 and summary.drug_classes == ("MACROLIDE",)
+    assert summary.projection_year == 2025
+    prevalence = (tmp_path / "resistance_trends" / "prevalence_by_year.tsv").read_text().splitlines()
+    assert prevalence[0].startswith("drug_class\tcountry\tyear\tn\tresistant\tprevalence")
+    trends = (tmp_path / "resistance_trends" / "trends.tsv").read_text().splitlines()
+    assert trends[1].startswith("MACROLIDE\tALL\t600\t21\t2000\t2020")
