@@ -110,3 +110,17 @@ def test_consumption_class_without_resistance_is_reported_as_no_variation():
     _, assoc = consumption_tables({}, genomes, set(genomes), consumption, min_genomes=3)
     row = next(r for r in assoc if r.drug_class == "RIFAMYCIN")
     assert row.countries == 4 and row.spearman_rho == "" and row.note.startswith("no variation")
+
+
+def test_sensitivity_country_is_excluded_and_reported_alone():
+    from modules.epidemiology.resistance_emergence import consumption_tables, single_country_rows
+    genomes = {f"{c}{i}": (c, "2020") for c in "ABCDE" for i in range(4)}
+    resistance = {g: {"MACROLIDE": {"rrl_A2143G"}} for g in genomes if int(g[1]) < "ABCDE".index(g[0])}
+    consumption = {(c, "MACROLIDE"): float(n) for n, c in enumerate("ABCDE", 1)}
+    rows, all_assoc = consumption_tables(resistance, genomes, set(genomes), consumption, min_genomes=3)
+    _, rest = consumption_tables(resistance, genomes, set(genomes), consumption, min_genomes=3,
+                                 exclude=frozenset({"E"}), subset="excluding E")
+    assert (all_assoc[0].subset, all_assoc[0].countries) == ("all", 5)
+    assert (rest[0].subset, rest[0].countries, rest[0].genomes) == ("excluding E", 4, 16)
+    alone = single_country_rows(rows, "E")
+    assert alone[0].subset == "E only" and alone[0].note.startswith("prevalence 1 (4/4)")

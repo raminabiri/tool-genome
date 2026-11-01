@@ -126,6 +126,11 @@ PANAROO_MERGE_THREADS = 4
 # ...and it still OOM'd at 27G + 20G swap (2026-11-01): Panaroo cannot build
 # ~1,500 genomes here, batched or not. PPanGGOLiN: 100 genomes 37 s / 0.95 GB.
 PANGENOME_TOOL = "ppanggolin"
+# Countries whose consumption figure is doubtful: phase 14 redoes the
+# consumption association without each and reports it on its own. China:
+# 0.52 macrolide DDD/1000/day in Klein et al. 2024 (IQVIA, likely hospital
+# panel only) -- below Sweden -- with 1,304 genomes (user decision 2026-11-01).
+CONSUMPTION_SENSITIVITY_EXCLUDE = ("China",)
 # 14 real cores on this machine (Intel Core Ultra 5 245K) -- leave a
 # couple free for the OS and whatever else is running.
 CPUS = 12
@@ -594,7 +599,7 @@ def stage_resistance_emergence(config: Path, full_ids: tuple[str, ...]) -> None:
     on the tree, plus the optional country-level antibiotic-consumption link
     (modules/epidemiology/resistance_emergence.py). Reads output on disk."""
     refresh_epi_metadata(config, full_ids)
-    summary = run_resistance_emergence(config.parents[1])
+    summary = run_resistance_emergence(config.parents[1], sensitivity_exclude=CONSUMPTION_SENSITIVITY_EXCLUDE)
     print(f"Resistance emergence: {summary.determinants} determinant(s) on the tree -- "
           f"{summary.clonal} clonal spread, {summary.repeated} repeated emergence; "
           f"consumption association rows: {summary.consumption_classes}; output: {summary.output_dir}")

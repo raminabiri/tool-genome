@@ -104,6 +104,18 @@ NOW: phase 11 (Panaroo, 2 batches) running; then 13, then 14-16.
   China (1,304 genomes, 36% resistant, consumption 0.52 DID -- implausibly
   low, likely IQVIA hospital-only panel). Without China: MAC rho 0.38
   p 0.031; QUIN 0.39 p 0.028; BL 0.31 p 0.083. Decision needed on China.
+- 11-01 17:16: China sensitivity (user: "all" + "excluding China" + "China
+  only"): run_resistance_emergence(sensitivity_exclude=...), constant
+  CONSUMPTION_SENSITIVITY_EXCLUDE=("China",); subset column. Excl. China:
+  MAC rho 0.38 p 0.031, OR 1.55 (1.37-1.76) -- sign now agrees; QUIN rho
+  0.39 p 0.028; BL 0.31 p 0.083. China only: MAC 36.5% at 0.52 DID.
+- pbp1a_S543R literature: only listed as a novel candidate (Vietnam,
+  PMC8812189), no MIC/transformation evidence; known AMX resistance is in
+  SKN402-404 / KTG555-557 motifs. Our data: 1,840/9,480 (19%) carry it;
+  Sweden 20%, Israel 61%, Iberia ~50%, Turkey/Iran ~43%, East Asia <=7% --
+  follows ancestry (hpEurope-like), far above reported AMX resistance.
+  => likely lineage polymorphism. Proposed: project exclusion list for
+  determinants (awaiting yes).
 - Committed e1f8c32 + pushed (branch agent/phase-2-6-integrated). GitHub repo
   renamed to tool-genome; origin URL updated.
 

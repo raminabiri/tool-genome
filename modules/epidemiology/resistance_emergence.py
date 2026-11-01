@@ -25,7 +25,10 @@ Outputs (output/resistance_emergence/):
     determinant_origins.tsv     one row per determinant
     origin_clusters.tsv         one row per origin (clade of carriers)
     consumption_by_country.tsv  country x drug_class prevalence + consumption
-    consumption_association.tsv per drug_class: Spearman rho/p, logistic OR
+    consumption_association.tsv per drug_class: Spearman rho/p, logistic OR;
+                                subset "all", plus for each sensitivity country
+                                "excluding <c>" (rest) and "<c> only" (its
+                                prevalence and consumption, no test)
     consumption_template.tsv    (only when no consumption file exists)
 
 Caveats: parsimony gives a minimum; a midpoint root is an assumption;
@@ -325,6 +328,7 @@ class CountryRow:
 
 @dataclass(frozen=True)
 class AssociationRow:
+    subset: str
     drug_class: str
     countries: int
     genomes: int
@@ -346,11 +350,13 @@ def consumption_tables(
     screened: set[str],
     consumption: dict[tuple[str, str], float],
     min_genomes: int = MIN_COUNTRY_GENOMES,
+    exclude: frozenset[str] = frozenset(),
+    subset: str = "all",
 ) -> tuple[list[CountryRow], list[AssociationRow]]:
     by_country: dict[str, list[str]] = defaultdict(list)
     for genome in screened:
         country = epi.get(genome, ("", ""))[0]
-        if country:
+        if country and country not in exclude:
             by_country[country].append(genome)
     classes = sorted({cls for g in screened for cls in resistance.get(g, {})} | {c for _, c in consumption})
     rows, assoc = [], []
@@ -368,12 +374,12 @@ def consumption_tables(
                 genome_x.extend([math.log(use)] * len(flags)); genome_y.extend(int(f) for f in flags)
         if len(xs) < 4:
             if consumption:
-                assoc.append(AssociationRow(cls, len(xs), len(genome_y), "", "", "", "", "",
+                assoc.append(AssociationRow(subset, cls, len(xs), len(genome_y), "", "", "", "", "",
                                             "fewer than 4 countries with both consumption and >= "
                                             f"{min_genomes} genomes"))
             continue
         if len(set(ys)) == 1:
-            assoc.append(AssociationRow(cls, len(xs), len(genome_y), "", "", "", "", "",
+            assoc.append(AssociationRow(subset, cls, len(xs), len(genome_y), "", "", "", "", "",
                                         f"no variation: resistance prevalence {ys[0]:.3g} in every country"))
             continue
         rho, p = spearmanr(xs, ys)
@@ -386,11 +392,21 @@ def consumption_tables(
         # rho weighs every country equally; the OR pools genomes, so the
         # most-sequenced countries dominate it and the two can disagree in
         # sign. The OR's CI ignores clustering within countries (too narrow).
-        assoc.append(AssociationRow(cls, len(xs), len(genome_y), _fmt(rho), _fmt(p), odds, low, high,
+        assoc.append(AssociationRow(subset, cls, len(xs), len(genome_y), _fmt(rho), _fmt(p), odds, low, high,
                                     "ecological (country-level) association, not causal; "
                                     "sequenced genomes are not a random sample; rho: countries equally weighted, "
                                     "OR: genomes pooled (large countries dominate; CI ignores clustering)"))
     return rows, assoc
+
+
+def single_country_rows(country_rows: list[CountryRow], country: str) -> list[AssociationRow]:
+    """One country on its own: no across-country test, just its numbers."""
+    return [
+        AssociationRow(f"{country} only", r.drug_class, 1, r.n_genomes, "", "", "", "", "",
+                       f"prevalence {r.prevalence:.3g} ({r.resistant}/{r.n_genomes}); consumption "
+                       + (r.consumption or "not available"))
+        for r in country_rows if r.country == country
+    ]
 
 
 def read_consumption(path: Path) -> dict[tuple[str, str], float]:
@@ -432,7 +448,11 @@ def run_resistance_emergence(
     evidence_levels: tuple[str, ...] = DEFAULT_EVIDENCE_LEVELS,
     min_carriers: int = MIN_CARRIERS,
     permutations: int = PERMUTATIONS,
+    sensitivity_exclude: tuple[str, ...] = (),
 ) -> EmergenceSummary:
+    """sensitivity_exclude: countries whose consumption figure is doubtful
+    (e.g. a hospital-only panel): association redone without each, and the
+    country reported on its own."""
     output_root = project_root / "output"
     treefile = output_root / "phylogeny" / "tree.treefile"
     if not treefile.is_file():
@@ -452,6 +472,11 @@ def run_resistance_emergence(
     consumption_path = project_root / "input" / CONSUMPTION_FILE
     consumption = read_consumption(consumption_path)
     country_rows, assoc = consumption_tables(resistance, epi, screened, consumption)
+    if consumption:
+        for country in sensitivity_exclude:
+            assoc += consumption_tables(resistance, epi, screened, consumption,
+                                        exclude=frozenset({country}), subset=f"excluding {country}")[1]
+            assoc += single_country_rows(country_rows, country)
     write_rows(country_rows, out / "consumption_by_country.tsv")
     write_rows(assoc, out / "consumption_association.tsv")
     if not consumption:
