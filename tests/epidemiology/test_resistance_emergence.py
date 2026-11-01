@@ -124,3 +124,17 @@ def test_sensitivity_country_is_excluded_and_reported_alone():
     assert (rest[0].subset, rest[0].countries, rest[0].genomes) == ("excluding E", 4, 16)
     alone = single_country_rows(rows, "E")
     assert alone[0].subset == "E only" and alone[0].note.startswith("prevalence 1 (4/4)")
+
+
+def test_excluded_determinants_leave_both_tables_and_are_listed():
+    from modules.epidemiology.resistance_emergence import drop_determinants
+    resistance = {
+        "g1": {"BETA-LACTAM": {"pbp1a_S543R", "pbp1a_T556S"}},
+        "g2": {"BETA-LACTAM": {"pbp1a_S543R"}, "MACROLIDE": {"rrl_A2143G"}},
+    }
+    kept, rows = drop_determinants(resistance, {"pbp1a_S543R": "lineage marker", "absent": "never seen"})
+    assert kept == {"g1": {"BETA-LACTAM": {"pbp1a_T556S"}}, "g2": {"MACROLIDE": {"rrl_A2143G"}}}
+    assert [(r.determinant, r.drug_class, r.carriers, r.reason) for r in rows] == [
+        ("pbp1a_S543R", "BETA-LACTAM", 2, "lineage marker"),
+        ("absent", "", 0, "never seen"),
+    ]

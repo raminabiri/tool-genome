@@ -114,8 +114,16 @@ NOW: phase 11 (Panaroo, 2 batches) running; then 13, then 14-16.
   SKN402-404 / KTG555-557 motifs. Our data: 1,840/9,480 (19%) carry it;
   Sweden 20%, Israel 61%, Iberia ~50%, Turkey/Iran ~43%, East Asia <=7% --
   follows ancestry (hpEurope-like), far above reported AMX resistance.
-  => likely lineage polymorphism. Proposed: project exclusion list for
-  determinants (awaiting yes).
+  => lineage polymorphism; EXCLUDED 11-01 (user yes). New
+  input/excluded_determinants.tsv (determinant, reason) ->
+  drop_determinants/read_exclusions, removed from BOTH phase-14 tables and
+  listed with carrier counts in output/.../excluded_determinants.tsv; the
+  file holds the full justification for Methods. 750 tests.
+  After exclusion: 19 determinants, 1 clonal (catA1, only 5 carriers), 17
+  repeated, gyrA_N87T mixed. BETA-LACTAM consumption link collapses: rho
+  0.37 p 0.033 -> 0.25 p 0.17 (excl. China 0.29 p 0.11), OR 1.59 -> 1.13.
+  So the earlier beta-lactam signal was driven by that lineage marker; only
+  MACROLIDE (excl. China) and QUINOLONE remain, neither past Bonferroni.
 - Committed e1f8c32 + pushed (branch agent/phase-2-6-integrated). GitHub repo
   renamed to tool-genome; origin URL updated.
 

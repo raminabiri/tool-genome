@@ -14,6 +14,13 @@ the core-genome tree:
       p_clonal = fraction of shuffles with <= the observed gains.
     * Each origin's clade of carriers (until a loss): size, countries, years.
 
+Optional exclusions: with input/excluded_determinants.tsv (determinant,
+reason) those determinants are left out of BOTH tables -- for a catalog
+entry that tracks ancestry rather than resistance (a lineage marker), which
+would otherwise show up as the clearest "clonal spread" and inflate its
+drug class's prevalence. They are listed with their carrier counts in
+excluded_determinants.tsv, never silently dropped.
+
 Optional ecological link: with input/antibiotic_consumption.tsv
 (country, drug_class, consumption[, unit]) -- e.g. WHO GLASS / ECDC DDD per
 1000 inhabitants per day -- per-country resistance prevalence over ALL
@@ -23,6 +30,7 @@ template listing the project's countries and drug classes is written.
 
 Outputs (output/resistance_emergence/):
     determinant_origins.tsv     one row per determinant
+    excluded_determinants.tsv   determinants excluded by the input file
     origin_clusters.tsv         one row per origin (clade of carriers)
     consumption_by_country.tsv  country x drug_class prevalence + consumption
     consumption_association.tsv per drug_class: Spearman rho/p, logistic OR;
@@ -56,6 +64,7 @@ from modules.epidemiology.resistance_trends import (
     write_rows,
 )
 
+EXCLUSIONS_FILE = "excluded_determinants.tsv"
 MIN_CARRIERS = 5
 PERMUTATIONS = 200
 MIN_COUNTRY_GENOMES = 20
@@ -271,6 +280,41 @@ def _determinants(resistance: dict[str, dict[str, set[str]]]) -> dict[str, tuple
     return out
 
 
+@dataclass(frozen=True)
+class ExcludedRow:
+    determinant: str
+    drug_class: str
+    carriers: int
+    reason: str
+
+
+def drop_determinants(
+    resistance: dict[str, dict[str, set[str]]], excluded: dict[str, str],
+) -> tuple[dict[str, dict[str, set[str]]], list[ExcludedRow]]:
+    """Remove `excluded` determinants (and any drug class left with none)
+    from a resistance_by_genome mapping; also returns what was removed."""
+    counts: dict[str, tuple[str, int]] = {}
+    kept: dict[str, dict[str, set[str]]] = {}
+    for genome, classes in resistance.items():
+        for cls, determinants in classes.items():
+            remaining = {d for d in determinants if d not in excluded}
+            for d in determinants - remaining:
+                cls_seen, n = counts.get(d, (cls, 0))
+                counts[d] = (cls_seen, n + 1)
+            if remaining:
+                kept.setdefault(genome, {})[cls] = remaining
+    rows = [ExcludedRow(d, cls, n, excluded[d]) for d, (cls, n) in sorted(counts.items())]
+    rows += [ExcludedRow(d, "", 0, reason) for d, reason in sorted(excluded.items()) if d not in counts]
+    return kept, rows
+
+
+def read_exclusions(path: Path) -> dict[str, str]:
+    return {
+        row["determinant"].strip(): row.get("reason", "").strip()
+        for row in _read_tsv(path) if row.get("determinant", "").strip()
+    }
+
+
 def emergence_tables(
     tree: Tree,
     resistance: dict[str, dict[str, set[str]]],
@@ -465,6 +509,9 @@ def run_resistance_emergence(
     tree = midpoint_root(parse_newick(treefile.read_text(encoding="utf-8")))
 
     out = output_root / "resistance_emergence"
+    resistance, excluded_rows = drop_determinants(
+        resistance, read_exclusions(project_root / "input" / EXCLUSIONS_FILE))
+    write_rows(excluded_rows, out / EXCLUSIONS_FILE)
     origins, clusters = emergence_tables(tree, resistance, epi, min_carriers, permutations)
     write_rows(origins, out / "determinant_origins.tsv")
     write_rows(clusters, out / "origin_clusters.tsv")
