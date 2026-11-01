@@ -123,3 +123,16 @@ def test_run_selected_phases_refuses_when_another_instance_is_running(
 
     with pytest.raises(SystemExit, match="already running"):
         run_selected_phases_noninteractive("demo", [1], None)
+
+
+def test_stage_phylogeny_runs_snp_sites_inside_snippy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Regression: snp-sites is installed only in snippy_env; without this kwarg
+    # phase 9 crashed with FileNotFoundError: 'snp-sites'.
+    calls = []
+    monkeypatch.setattr(pipeline_module, "run_existing_project", lambda config, **kw: calls.append(kw))
+    monkeypatch.setattr(pipeline_module, "_print_result", lambda *a, **k: None)
+    pipeline_module.stage_phylogeny(tmp_path / "config.yaml", ("g1", "g2"))
+    assert calls[0]["variants_conda_env"] == "snippy_env"
+    assert calls[0]["phylogeny_use_snp_sites"] is True
+    assert calls[0]["phylogeny_memory_limit"] == "6G"
+    assert calls[0]["phylogeny_model"] == "GTR+G4"

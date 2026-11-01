@@ -160,9 +160,12 @@ from modules.typing.mlst_screen import (
 from modules.typing.mlst_qc import assess_mlst_quality
 from modules.genome_comparison.snippy_screen import (
     SnippyConfig,
+    SnippyResult,
     execute_snippy,
     parse_snps_txt,
     plan_snippy,
+    prune_snippy_output,
+    unpacked_core_inputs,
     write_variant_summary,
 )
 from modules.genome_comparison.snippy_core import (
@@ -222,7 +225,8 @@ from modules.epidemiology.root_to_tip import (
     write_root_to_tip_points,
 )
 from modules.epidemiology.epidemiology_report import build_epidemiology_report, write_epidemiology_report
-from modules.pangenomics.panaroo_screen import PanarooConfig, execute_panaroo, plan_panaroo
+from modules.pangenomics.panaroo_screen import PanarooConfig, execute_panaroo, execute_panaroo_batched, plan_panaroo
+from modules.pangenomics.ppanggolin_screen import PpanggolinConfig, execute_ppanggolin
 from modules.pangenomics.pangenome_stats import (
     parse_summary_statistics,
     render_pangenome_stats_svg,
@@ -460,6 +464,13 @@ def run_existing_project(
     phylogeny_conda_env: str | None = None,
     phylogeny_bootstrap_replicates: int | None = 1000,
     phylogeny_threads: int = 2,
+    phylogeny_memory_limit: str | None = None,
+    phylogeny_model: str | None = None,
+    # UFBoot convergence (-bcor). 0.95 instead of IQ-TREE's 0.99: support
+    # values move by a few percent at most, and the last 0.95 -> 0.99 can
+    # take days on large datasets. Set 0.99 for a strict final analysis.
+    phylogeny_bootstrap_convergence: float | None = 0.95,
+    phylogeny_max_iterations: int | None = None,
     # Lineage/cluster grouping thresholds are patristic tree-distance
     # cutoffs -- there is no universal "correct" number across bacteria,
     # so both are opt-in and caller-supplied; leaving either unset skips
@@ -490,6 +501,15 @@ def run_existing_project(
     # Panaroo's own real CLI option; "strict" is Panaroo's own
     # recommended default for well-assembled genomes, not invented here.
     pangenomics_clean_mode: str = "strict",
+    # Genomes per independent Panaroo run, merged with panaroo-merge; None
+    # runs every genome in one Panaroo call (see execute_panaroo_batched).
+    pangenomics_batch_size: int | None = None,
+    # Threads for panaroo-merge only; None uses cpus.
+    pangenomics_merge_threads: int | None = None,
+    # "panaroo" or "ppanggolin" (large sets; see ppanggolin_screen). The
+    # conda env, clean mode and batch options above apply to Panaroo only.
+    pangenomics_tool: str = "panaroo",
+    ppanggolin_conda_env: str | None = "ppanggolin_env",
     execute_pfge: bool = False,
     # ALWAYS caller-supplied -- never all 1,088 real Bio.Restriction
     # enzymes by default, never guessed. E.g. ("NotI", "XbaI").
@@ -1844,7 +1864,24 @@ def run_existing_project(
             )
             query_fasta = standardized_root / f"{result.genome_id}.fna"
             snippy_plan = plan_snippy(result.genome_id, reference_file, query_fasta, snippy_config)
-            snippy_result = execute_snippy(snippy_plan)
+            executed: list[SnippyResult] = []
+
+            def run_and_prune(plan=snippy_plan, executed=executed) -> SnippyResult:
+                outcome = execute_snippy(plan)
+                if outcome.returncode == 0:
+                    prune_snippy_output(plan.output_dir)
+                executed.append(outcome)
+                return outcome
+
+            # One ledger in snippy/ (entries GENOME/snps.txt); a genome is
+            # listed only after snippy succeeded AND was pruned, so a kill
+            # mid-genome just redoes that genome (snippy runs with --force).
+            step_reuse.run(
+                snippy_plan.output_dir / "snps.txt", run_and_prune, ledger_dir=snippy_config.output_root,
+            )
+            snippy_result = executed[0] if executed else SnippyResult(
+                genome_id=result.genome_id, executed=True, returncode=0, stderr="reused from an earlier run",
+            )
             variants_screened += 1
 
             summary = None
@@ -1863,6 +1900,8 @@ def run_existing_project(
                 snippy_result.returncode, summary.total if summary else None,
             )
 
+        if step_reuse.reused:
+            logger.info("Resume: reused %d variant-calling result(s) from earlier runs", step_reuse.reused)
         write_variant_summary(tuple(summaries), variants_root / "variant_summary.tsv")
 
         core_input_dirs = successful_dirs
@@ -1883,7 +1922,12 @@ def run_existing_project(
             core_plan = plan_snippy_core(
                 reference_file, tuple(directory for _, directory in core_input_dirs), core_config
             )
-            core_result = execute_snippy_core(core_plan)
+            with unpacked_core_inputs(tuple(directory for _, directory in core_input_dirs)):
+                core_result = execute_snippy_core(core_plan)
+            if core_result.returncode != 0:
+                logger.error(
+                    "snippy-core failed (returncode=%s): %s", core_result.returncode, core_result.stderr[-1500:],
+                )
             if core_result.returncode == 0:
                 core_stats = parse_core_txt(core_plan.output_dir / "core.txt")
                 core_genome_genomes = len(core_stats)
@@ -1919,8 +1963,21 @@ def run_existing_project(
 
     if execute_phylogeny and phylogeny_use_snp_sites and core_alignment_path is not None:
         snp_sites_config = SnpSitesConfig(output_root=core_alignment_path.parent, conda_env=variants_conda_env)
-        logger.info("Phylogeny: reducing core-genome alignment to variable sites with snp-sites...")
-        snp_sites_plan = plan_snp_sites(core_alignment_path, snp_sites_config)
+        # snippy-core's core.aln already holds only variable sites, so snp-sites
+        # on it reports 0 invariant sites. The whole-genome core.full.aln next to
+        # it carries the real invariant sites that -fconst needs.
+        full_alignment_path = core_alignment_path.with_name(f"{core_alignment_path.stem}.full.aln")
+        if full_alignment_path.is_file():
+            snp_sites_input = full_alignment_path
+        else:
+            snp_sites_input = core_alignment_path
+            logger.warning(
+                "Phylogeny: %s not found -- snp-sites runs on %s, so invariant-site counts "
+                "for -fconst will likely be 0 and branch lengths inflated.",
+                full_alignment_path, core_alignment_path,
+            )
+        logger.info("Phylogeny: reducing %s to variable sites with snp-sites...", snp_sites_input.name)
+        snp_sites_plan = plan_snp_sites(snp_sites_input, snp_sites_config)
         snp_sites_result = execute_snp_sites(snp_sites_plan)
         if snp_sites_result.snp_returncode == 0 and snp_sites_plan.snp_alignment_file.is_file():
             core_alignment_path = snp_sites_plan.snp_alignment_file
@@ -1972,7 +2029,9 @@ def run_existing_project(
         iqtree_config = IQTreeConfig(
             output_root=phylogeny_root, conda_env=phylogeny_conda_env,
             bootstrap_replicates=phylogeny_bootstrap_replicates, threads=phylogeny_threads,
-            constant_site_pattern=constant_site_pattern,
+            constant_site_pattern=constant_site_pattern, memory_limit=phylogeny_memory_limit,
+            model=phylogeny_model, bootstrap_convergence=phylogeny_bootstrap_convergence,
+            max_iterations=phylogeny_max_iterations,
         )
         logger.info("Phylogeny: building core-genome tree with IQ-TREE...")
         iqtree_plan = plan_iqtree(core_alignment_path, iqtree_config)
@@ -1987,6 +2046,12 @@ def run_existing_project(
                 tree = load_tree(treefile)
                 phylogeny_built = True
                 phylogeny_taxa = tree.count_terminals()
+        else:
+            logger.error(
+                "IQ-TREE failed (returncode=%s), see %s: %s",
+                iqtree_result.returncode, phylogeny_root / f"{iqtree_config.prefix}.log",
+                iqtree_result.stderr[-1500:],
+            )
 
         logger.info(
             "Phylogeny: finished (returncode=%s, model=%s, taxa=%s)",
@@ -2183,10 +2248,21 @@ def run_existing_project(
         panaroo_config = PanarooConfig(
             output_root=pangenomics_root, conda_env=pangenomics_conda_env,
             clean_mode=pangenomics_clean_mode, threads=cpus,
+            merge_threads=pangenomics_merge_threads,
         )
-        logger.info("Pangenomics: building pangenome with Panaroo (%d genomes)...", len(pangenomics_gff_paths))
-        panaroo_plan = plan_panaroo(pangenomics_gff_paths, panaroo_config)
-        panaroo_result = execute_panaroo(panaroo_plan)
+        if pangenomics_tool == "ppanggolin":
+            logger.info("Pangenomics: building pangenome with PPanGGOLiN (%d genomes)...", len(pangenomics_gff_paths))
+            panaroo_result = execute_ppanggolin(pangenomics_gff_paths, PpanggolinConfig(
+                output_root=pangenomics_root, conda_env=ppanggolin_conda_env, threads=cpus,
+            ))
+        elif pangenomics_batch_size:
+            logger.info("Pangenomics: building pangenome with Panaroo (%d genomes)...", len(pangenomics_gff_paths))
+            panaroo_result = execute_panaroo_batched(
+                pangenomics_gff_paths, panaroo_config, pangenomics_batch_size, log=logger.info,
+            )
+        else:
+            logger.info("Pangenomics: building pangenome with Panaroo (%d genomes)...", len(pangenomics_gff_paths))
+            panaroo_result = execute_panaroo(plan_panaroo(pangenomics_gff_paths, panaroo_config))
 
         if panaroo_result.returncode == 0:
             stats = parse_summary_statistics(pangenomics_root / "summary_statistics.txt")
@@ -2211,6 +2287,13 @@ def run_existing_project(
                 unique_genes_found = len(unique_genes)
                 write_unique_genes(unique_genes, pangenomics_root / "unique_genes.tsv")
 
+        if panaroo_result.returncode != 0:
+            # 137 = SIGKILL, almost always the kernel OOM killer.
+            logger.error(
+                "Pangenomics FAILED (returncode=%s%s): %s", panaroo_result.returncode,
+                ", likely out of memory" if panaroo_result.returncode in (137, -9) else "",
+                panaroo_result.stderr.strip()[-300:],
+            )
         logger.info(
             "Pangenomics: finished (returncode=%s, core=%d, soft_core=%d, shell=%d, cloud=%d, unique=%d)",
             panaroo_result.returncode, core_genes_found, soft_core_genes_found,

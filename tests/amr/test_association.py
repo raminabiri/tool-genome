@@ -55,3 +55,15 @@ def test_write_amr_association(tmp_path: Path):
     lines = output.read_text(encoding="utf-8").splitlines()
     assert lines[0].split("\t")[0] == "gene"
     assert "geneA" in lines[1]
+
+
+def test_fisher_exact_handles_thousands_of_genomes():
+    # 9,480 genomes: binomial terms far beyond float range.
+    import math
+    from scipy.stats import fisher_exact
+    a, b, c, d = 3000, 1700, 1500, 3280
+    p = fisher_exact_greater_p(a, b, c, d)
+    assert 0.0 <= p <= 1.0
+    assert math.isclose(p, fisher_exact([[a, b], [c, d]], alternative="greater")[1], rel_tol=1e-9)
+    assert math.isclose(fisher_exact_greater_p(40, 4700, 45, 4695),
+                        fisher_exact([[40, 4700], [45, 4695]], alternative="greater")[1], rel_tol=1e-9)

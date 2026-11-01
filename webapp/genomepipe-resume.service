@@ -1,0 +1,16 @@
+# Relaunches pipeline runs cut off by a reboot/power loss (see webapp/launcher.py).
+# Install (user unit; needs `sudo loginctl enable-linger $USER`):
+#   cp webapp/genomepipe-resume.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable genomepipe-resume.service
+[Unit]
+Description=Genomepipe: resume interrupted pipeline runs after boot
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/1/genomepipe
+# Give mounts and the desktop a minute to settle before a heavy run starts.
+ExecStartPre=/bin/sleep 60
+ExecStart=/data/1/genomepipe/.venv/bin/python /data/1/genomepipe/webapp/launcher.py resume
+
+[Install]
+WantedBy=default.target

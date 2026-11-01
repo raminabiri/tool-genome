@@ -1,7 +1,7 @@
-"""Pure, static data describing Genomepipe's 13 real pipeline stages --
+"""Pure, static data describing Genomepipe's 16 real pipeline stages --
 shared by the webapp (live status/progress display) and the narrative
 project-report generator (modules.project_report), so both describe the
-same 13 stages from exactly one place rather than two drifting copies.
+same 16 stages from exactly one place rather than two drifting copies.
 
 Deliberately contains no process-liveness or log-parsing logic (that
 stays in webapp/app.py, which is the only caller that needs "is a
@@ -29,6 +29,9 @@ PHASE_OUTPUT_MARKERS = {
     11: "pangenomics/pangenome_stats.tsv",
     12: "pfge/pfge_fragments.tsv",
     13: "integration/integrated_genome_data.tsv",
+    14: "resistance_emergence/determinant_origins.tsv",
+    15: "gwas/gwas_summary.tsv",
+    16: "protein_lm/gene_summary.tsv",
 }
 
 # Real output subfolder each stage's own Results section reads from.
@@ -49,6 +52,9 @@ PHASE_OUTPUT_DIRS = {
     11: ("pangenomics",),
     12: ("pfge",),
     13: ("integration",),
+    14: ("resistance_emergence",),
+    15: ("gwas",),
+    16: ("protein_lm",),
 }
 
 # Short display names for the webapp's icon grid -- PHASE_LABELS
@@ -68,6 +74,9 @@ PHASE_SHORT_LABELS = {
     11: "Pangenomics",
     12: "PFGE",
     13: "Integration",
+    14: "Resistance Emergence",
+    15: "GWAS",
+    16: "Protein LM",
 }
 
 # One icon per stage, picked to match what it actually does.
@@ -85,6 +94,9 @@ PHASE_ICONS = {
     11: "🧩",  # Pangenomics -- gene-family composition, pieces fitting together
     12: "⚡",  # PFGE -- Pulsed-Field Gel Electrophoresis, literally electric pulses
     13: "🔗",  # Integration -- linking every layer together
+    14: "🔁",  # Resistance emergence -- repeated (convergent) origins on the tree
+    15: "🎯",  # GWAS -- pinpointing associated genes
+    16: "🤖",  # Protein language model -- AI scoring of mutations
 }
 
 PHASE_STATUS_ICON = {"done": "✅", "running": "🟡", "pending": "⬜"}
@@ -100,4 +112,7 @@ PHASE_STATUS_ICON = {"done": "✅", "running": "🟡", "pending": "⬜"}
 PHASE_HARD_PREREQUISITES = {
     9: 8,   # Phylogenomics <- Variant Calling
     11: 1,  # Pangenomics <- Annotation
+    14: 9,  # Resistance emergence <- Phylogenomics (tree)
+    15: 9,  # GWAS <- Phylogenomics (tree); unitigs come from the assemblies
+    16: 2,  # Protein LM <- AMR Genomics (mutation catalog genes)
 }

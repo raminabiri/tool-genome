@@ -1,3 +1,4 @@
+import gzip
 from pathlib import Path
 
 from modules.genome_comparison.snippy_screen import (
@@ -5,7 +6,10 @@ from modules.genome_comparison.snippy_screen import (
     execute_snippy,
     parse_snps_tab,
     parse_snps_txt,
+    SNIPPY_GZIP_FILES,
     plan_snippy,
+    prune_snippy_output,
+    unpacked_core_inputs,
     write_variant_summary,
 )
 
@@ -112,3 +116,35 @@ def test_write_variant_summary(tmp_path: Path):
     assert "VariantTotal" in lines[0]
     assert lines[1].split("\t")[0] == "G001"
     assert lines[1].endswith("47927")
+
+
+def test_prune_snippy_output_keeps_only_needed_files(tmp_path: Path):
+    out = tmp_path / "g1"
+    (out / "reference" / "genomes").mkdir(parents=True)
+    (out / "reference" / "genomes" / "ref.fa").write_text(">r\nA\n")
+    for name in ("snps.txt", "snps.log", *SNIPPY_GZIP_FILES, "snps.bam", "snps.raw.vcf", "fake_reads.fq"):
+        (out / name).write_text(f"{name} content\n")
+    (out / "ref.fa").symlink_to(out / "reference" / "genomes" / "ref.fa")
+
+    prune_snippy_output(out)
+
+    assert {path.name for path in out.iterdir()} == {
+        "snps.txt", "snps.log", "snps.vcf.gz", "snps.tab.gz", "snps.aligned.fa.gz",
+    }
+    assert gzip.decompress((out / "snps.vcf.gz").read_bytes()) == b"snps.vcf content\n"
+
+
+def test_unpacked_core_inputs_is_temporary(tmp_path: Path):
+    out = tmp_path / "g1"
+    out.mkdir()
+    for name in SNIPPY_GZIP_FILES:
+        (out / f"{name}.gz").write_bytes(gzip.compress(f"{name} content\n".encode()))
+
+    with unpacked_core_inputs((out,)):
+        assert (out / "snps.vcf").read_text() == "snps.vcf content\n"
+        assert (out / "snps.aligned.fa").read_text() == "snps.aligned.fa content\n"
+        assert not (out / "snps.tab").exists()
+
+    assert not (out / "snps.vcf").exists()
+    assert not (out / "snps.aligned.fa").exists()
+    assert (out / "snps.vcf.gz").is_file()

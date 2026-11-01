@@ -30,11 +30,14 @@ class SnippyCorePlan:
 
 
 def plan_snippy_core(reference: Path, genome_dirs: tuple[Path, ...], config: SnippyCoreConfig) -> SnippyCorePlan:
+    # Absolute paths: snippy-core runs with cwd=output_dir (see
+    # execute_snippy_core), so relative ones no longer resolve and it
+    # exits 2 ("... failed").
     command = [
         "snippy-core",
-        "--ref", str(reference),
+        "--ref", str(reference.resolve()),
         "--prefix", config.prefix,
-        *[str(d) for d in genome_dirs],
+        *[str(d.resolve()) for d in genome_dirs],
     ]
     if config.conda_env:
         command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]

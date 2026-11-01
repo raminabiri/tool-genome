@@ -1408,9 +1408,15 @@ def test_runner_phylogeny_use_snp_sites_reduces_alignment_and_sets_fconst(
         (plan.output_dir / f"{plan.prefix}.aln").write_text(
             ">g2\nATGCGCATGCGCATGCGC\n>Reference\nATGCGCATGCGCATGCGC\n", encoding="utf-8"
         )
+        (plan.output_dir / f"{plan.prefix}.full.aln").write_text(
+            ">g2\nATGCGCATGCGCATGCGC\n>Reference\nATGCGCATGCGCATGCGC\n", encoding="utf-8"
+        )
         return SnippyCoreResult(executed=True, returncode=0, stderr="")
 
+    seen_snp_sites_inputs = []
+
     def fake_execute_snp_sites(plan, timeout=None):
+        seen_snp_sites_inputs.append(plan.snp_command[-1])
         plan.snp_alignment_file.parent.mkdir(parents=True, exist_ok=True)
         plan.snp_alignment_file.write_text(">g2\nAT\n>Reference\nAT\n", encoding="utf-8")
         plan.constant_sites_file.write_text("5,4,4,5\n", encoding="utf-8")
@@ -1441,6 +1447,8 @@ def test_runner_phylogeny_use_snp_sites_reduces_alignment_and_sets_fconst(
     assert result.phylogeny_built is True
     assert len(seen_iqtree_alignments) == 1
     assert seen_iqtree_alignments[0].name == "core.snp_sites.aln"
+    # core.aln is SNP-only already; invariant-site counts must come from core.full.aln.
+    assert Path(seen_snp_sites_inputs[0]).name == "core.full.aln"
     assert (project / "output" / "variants" / "core" / "core.snp_sites.aln").is_file()
 
 

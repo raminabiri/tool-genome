@@ -56,21 +56,26 @@ class StepReuse:
         )
         return done
 
-    def run(self, output_file: Path, execute: Callable[[], Any]) -> int:
+    def run(self, output_file: Path, execute: Callable[[], Any], ledger_dir: Path | None = None) -> int:
         """Return the step's returncode: 0 without running when an earlier
-        completed result is reused, else whatever `execute()` returns."""
-        directory = output_file.parent
+        completed result is reused, else whatever `execute()` returns.
+
+        `ledger_dir` keeps one ledger for tools that write a directory per
+        genome (snippy): entries are then paths relative to it, e.g.
+        `GENOME/snps.txt`, instead of a ledger inside every genome dir."""
+        directory = ledger_dir if ledger_dir is not None else output_file.parent
+        entry = output_file.relative_to(directory).as_posix()
         # Load (or bootstrap) the ledger BEFORE anything is appended to
         # it, so a pre-ledger directory's earlier results are not lost.
         done = self._ledger(directory) if self.enabled else None
-        if done is not None and output_file.is_file() and output_file.name in done:
+        if done is not None and output_file.is_file() and entry in done:
             self.reused += 1
             return 0
         returncode = execute().returncode
         if returncode == 0 and output_file.is_file():
             directory.mkdir(parents=True, exist_ok=True)
             with (directory / LEDGER_NAME).open("a", encoding="utf-8") as handle:
-                handle.write(f"{output_file.name}\n")
+                handle.write(f"{entry}\n")
             if done is not None:
-                done.add(output_file.name)
+                done.add(entry)
         return returncode

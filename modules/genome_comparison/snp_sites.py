@@ -72,12 +72,28 @@ class SnpSitesResult:
     stderr: str
 
 
+def _done_marker(plan: SnpSitesPlan) -> Path:
+    return plan.snp_alignment_file.with_suffix(".done")
+
+
 def execute_snp_sites(plan: SnpSitesPlan, timeout: int | None = None) -> SnpSitesResult:
     plan.snp_alignment_file.parent.mkdir(parents=True, exist_ok=True)
+    # Reuse a finished run for the same input: rewriting the SNP alignment
+    # makes it newer than IQ-TREE's checkpoint, which then restarts the
+    # whole tree search with -redo instead of resuming (lost ~29 h once).
+    marker = _done_marker(plan)
+    if (
+        marker.is_file() and plan.snp_alignment_file.is_file() and plan.constant_sites_file.is_file()
+        and plan.alignment.is_file() and marker.stat().st_mtime > plan.alignment.stat().st_mtime
+    ):
+        return SnpSitesResult(executed=False, snp_returncode=0, constant_sites_returncode=0, stderr="")
+    marker.unlink(missing_ok=True)
     snp_completed = subprocess.run(plan.snp_command, capture_output=True, text=True, timeout=timeout)
     constant_completed = subprocess.run(
         plan.constant_sites_command, capture_output=True, text=True, timeout=timeout
     )
+    if snp_completed.returncode == 0 and constant_completed.returncode == 0:
+        marker.touch()
     return SnpSitesResult(
         executed=True,
         snp_returncode=snp_completed.returncode,

@@ -31,6 +31,24 @@ class IQTreeConfig:
     # -fconst flag. None (default) omits -fconst entirely, for a normal
     # (non-SNP-only) alignment.
     constant_site_pattern: str | None = None
+    # IQ-TREE's own -mem cap (e.g. "24G"). Above it IQ-TREE recomputes partial
+    # likelihoods instead of storing them: slower, but large alignments fit
+    # in RAM. None (default) lets IQ-TREE use whatever it needs.
+    memory_limit: str | None = None
+    # Fixed substitution model (e.g. "GTR+G4") passed as -m. None (default)
+    # lets ModelFinder choose; on very large alignments ModelFinder's initial
+    # fast tree ignores -mem and can exhaust RAM, so a fixed model is the way
+    # to keep -mem effective.
+    model: str | None = None
+    # UFBoot convergence threshold passed as -bcor: the correlation of split
+    # frequencies between two halves of the bootstrap trees that ends the
+    # search. IQ-TREE's own default is 0.99; on ~1,500 recombining genomes
+    # that took days past the point where the tree itself stopped
+    # improving. None (default) keeps IQ-TREE's default.
+    bootstrap_convergence: float | None = None
+    # Hard cap on tree-search iterations, passed as -nm (IQ-TREE default
+    # 1000): a time budget. None (default) keeps IQ-TREE's default.
+    max_iterations: int | None = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +73,14 @@ def plan_iqtree(alignment: Path, config: IQTreeConfig) -> IQTreePlan:
         command.extend(["--seed", str(config.seed)])
     if config.constant_site_pattern is not None:
         command.extend(["-fconst", config.constant_site_pattern])
+    if config.memory_limit is not None:
+        command.extend(["-mem", config.memory_limit])
+    if config.model is not None:
+        command.extend(["-m", config.model])
+    if config.bootstrap_replicates is not None and config.bootstrap_convergence is not None:
+        command.extend(["-bcor", str(config.bootstrap_convergence)])
+    if config.max_iterations is not None:
+        command.extend(["-nm", str(config.max_iterations)])
     if config.conda_env:
         command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return IQTreePlan(
@@ -72,6 +98,18 @@ class IQTreeResult:
 FINISHED_CHECKPOINT_MESSAGE = "indicates that a previous run successfully finished"
 
 
+def _logged_iqtree_args(log_path: Path) -> list[str] | None:
+    """Arguments of the run that wrote the checkpoint, from the last
+    `Command:` line of IQ-TREE's own log (None if there is none)."""
+    if not log_path.is_file():
+        return None
+    logged = None
+    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("Command: "):
+            logged = line[len("Command: "):].split()
+    return logged[1:] if logged else None
+
+
 def execute_iqtree(plan: IQTreePlan, timeout: int | None = None) -> IQTreeResult:
     plan.output_dir.mkdir(parents=True, exist_ok=True)
     command = plan.command
@@ -86,6 +124,13 @@ def execute_iqtree(plan: IQTreePlan, timeout: int | None = None) -> IQTreeResult
     )
     if resuming:
         command = tuple(part for part in command if part != "-redo")
+        # Resume with the checkpoint's own arguments: if the command line
+        # differs (e.g. a newer -bcor default), IQ-TREE keeps only the
+        # initial tree and redoes the whole search and bootstrap -- days
+        # lost on a large run.
+        logged = _logged_iqtree_args(plan.output_dir / f"{plan.prefix}.log")
+        if logged and "iqtree" in command:
+            command = (*command[:command.index("iqtree") + 1], *logged)
     completed = subprocess.run(
         command, capture_output=True, text=True, timeout=timeout, cwd=plan.output_dir,
     )
@@ -110,5 +155,9 @@ def parse_best_fit_model(iqtree_report: Path | None) -> str | None:
         return None
     for line in iqtree_report.read_text(encoding="utf-8").splitlines():
         if line.startswith("Best-fit model according to"):
+            return line.split(":", 1)[1].strip()
+    # Fixed -m runs have no ModelFinder line; the report states the model used.
+    for line in iqtree_report.read_text(encoding="utf-8").splitlines():
+        if line.startswith("Model of substitution:"):
             return line.split(":", 1)[1].strip()
     return None

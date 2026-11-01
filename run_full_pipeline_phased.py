@@ -102,14 +102,30 @@ from modules.qc.duplicates import select_non_redundant_genome_ids  # noqa: E402
 from modules.qc.input_manager import GenomeInputManager  # noqa: E402
 from modules.annotation.modes import AnnotationMode, load_annotation_mode  # noqa: E402
 from modules.amr.amrfinder_support import resolve_amrfinder_database, resolve_amrfinder_organism  # noqa: E402
-from modules.amr.point_mutations import catalog_dir_for  # noqa: E402
+from modules.amr.point_mutations import catalog_dir_for, load_catalog  # noqa: E402
 from modules.epidemiology.resistance_trends import run_resistance_trends  # noqa: E402
+from modules.epidemiology.resistance_emergence import run_resistance_emergence  # noqa: E402
+from modules.gwas.pyseer_screen import run_pyseer_gwas  # noqa: E402
+from modules.ml_prediction.protein_lm import run_protein_lm  # noqa: E402
 from modules.epidemiology.sample_metadata import write_project_epi_metadata  # noqa: E402
 
 PROJECTS_ROOT = ROOT / "projects"
 TA_PFAM_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db" / "pfam.h3m"
 
 GENOMEPIPE_TOOLS_ENV = "genomepipe_tools"
+# Pilots on this machine (H. pylori, strict, 12 threads): 200 genomes 26 min,
+# 400 genomes 81 min / 9.7 GiB anon peak (near the end) -- time ~n^1.66,
+# memory ~n^0.9, so 1,525 genomes in one run would need ~32 GiB (> 22G cap).
+# Two batches (~763, est. 17.5-20 GiB, ~4 h each) + panaroo-merge: one merge
+# keeps the result closest to a single run (user choice 2026-10-30; a merge
+# of 2 x 100 already lost ~10% of rare genes vs one run of the same 200).
+PANAROO_BATCH_SIZE = 765
+# panaroo-merge of 2 x 763 at -t 12 was OOM-killed at 27G + 4.9G swap
+# (2026-10-31); each merge worker holds its own graph copy.
+PANAROO_MERGE_THREADS = 4
+# ...and it still OOM'd at 27G + 20G swap (2026-11-01): Panaroo cannot build
+# ~1,500 genomes here, batched or not. PPanGGOLiN: 100 genomes 37 s / 0.95 GB.
+PANGENOME_TOOL = "ppanggolin"
 # 14 real cores on this machine (Intel Core Ultra 5 245K) -- leave a
 # couple free for the OS and whatever else is running.
 CPUS = 12
@@ -449,6 +465,7 @@ def stage_variants(
         variants_conda_env="snippy_env",
         reference_genome_id=reference_genome_id,
         variants_core_genome_ids=complete_ids,
+        reuse_existing_outputs=True,
     )
     _print_result("Variants", result)
 
@@ -465,8 +482,15 @@ def stage_phylogeny(config: Path, complete_ids: tuple[str, ...]) -> None:
         reuse_existing_variants=True,
         execute_phylogeny=True,
         phylogeny_use_snp_sites=True,
+        # snp-sites lives only in snippy_env; runner builds SnpSitesConfig from this.
+        variants_conda_env="snippy_env",
         phylogeny_conda_env="iqtree_env",
-        phylogeny_threads=CPUS,
+        # ~1,500 genomes x ~300k SNP sites needs ~49 GB unrestricted (OOM on
+        # 30 GB). ModelFinder's fast tree ignores -mem, so the model is fixed;
+        # -mem 12G with 12 threads still passed 22 GB, hence 6G and 4 threads.
+        phylogeny_model="GTR+G4",
+        phylogeny_memory_limit="6G",
+        phylogeny_threads=4,
         # No lineage_distance_threshold / cluster_distance_threshold default
         # exists across bacteria (see README) -- set explicitly if wanted.
     )
@@ -495,9 +519,7 @@ def stage_plasmid_hgt(config: Path, full_ids: tuple[str, ...]) -> None:
 
 def stage_pangenomics(config: Path, complete_ids: tuple[str, ...]) -> None:
     print(
-        f"--- Pangenomics (Panaroo) on the {len(complete_ids)}-genome "
-        "Complete-Genome subset -- UNVERIFIED AT THIS SCALE on this machine's 30GB "
-        "RAM. Consider a smaller genome_ids subset instead before answering yes. ---"
+        f"--- Pangenomics ({PANGENOME_TOOL}) on the {len(complete_ids)}-genome Complete-Genome subset ---"
     )
     result = run_existing_project(
         config,
@@ -506,6 +528,9 @@ def stage_pangenomics(config: Path, complete_ids: tuple[str, ...]) -> None:
         annotation_tool=_annotation_mode(config).tool,
         execute_pangenomics=True,
         pangenomics_conda_env="panaroo_env",
+        pangenomics_batch_size=PANAROO_BATCH_SIZE,
+        pangenomics_merge_threads=PANAROO_MERGE_THREADS,
+        pangenomics_tool=PANGENOME_TOOL,
         cpus=CPUS,
     )
     _print_result("Pangenomics", result)
@@ -558,7 +583,42 @@ PHASE_LABELS = {
     11: "Pangenomics (Panaroo)",
     12: "PFGE Simulation",
     13: "Integrated Multi-layer Analysis",
+    14: "Resistance Emergence & Spread",
+    15: "Population-aware GWAS (pyseer)",
+    16: "Protein Language Model (ESM-2)",
 }
+
+
+def stage_resistance_emergence(config: Path, full_ids: tuple[str, ...]) -> None:
+    """Independent origins vs clonal spread of each resistance determinant
+    on the tree, plus the optional country-level antibiotic-consumption link
+    (modules/epidemiology/resistance_emergence.py). Reads output on disk."""
+    refresh_epi_metadata(config, full_ids)
+    summary = run_resistance_emergence(config.parents[1])
+    print(f"Resistance emergence: {summary.determinants} determinant(s) on the tree -- "
+          f"{summary.clonal} clonal spread, {summary.repeated} repeated emergence; "
+          f"consumption association rows: {summary.consumption_classes}; output: {summary.output_dir}")
+
+
+def stage_gwas(config: Path) -> None:
+    """pyseer LMM: Panaroo genes x genotypic resistance per drug class,
+    corrected with the tree (modules/gwas/pyseer_screen.py)."""
+    summary = run_pyseer_gwas(config.parents[1], conda_env="pyseer_env", cpus=CPUS)
+    print(f"GWAS: {summary.phenotypes} phenotype(s) tested, {summary.hits} significant gene(s); "
+          f"output: {summary.output_dir}")
+
+
+def stage_protein_lm(config: Path, full_ids: tuple[str, ...]) -> None:
+    """ESM-2 scores for missense changes in the mutation catalog's
+    loss-of-function genes (modules/ml_prediction/protein_lm.py)."""
+    catalog_dir = catalog_dir_for(_project_organism(config))
+    if catalog_dir is None:
+        print("Protein LM: no mutation catalog for this organism -- nothing to score.")
+        return
+    summary = run_protein_lm(config.parents[1], load_catalog(catalog_dir), full_ids,
+                             blast_conda_env=GENOMEPIPE_TOOLS_ENV, esm_conda_env="esm_env")
+    print(f"Protein LM: {summary.genomes} genome(s), genes {', '.join(summary.genes)}; "
+          f"{summary.missense_lof} damaging-missense call(s); output: {summary.output_dir}")
 
 
 def _build_phase_functions(
@@ -578,6 +638,9 @@ def _build_phase_functions(
         11: lambda: stage_pangenomics(config, complete_ids),
         12: lambda: stage_pfge(config, full_ids),
         13: lambda: stage_integration(config, full_ids),
+        14: lambda: stage_resistance_emergence(config, full_ids),
+        15: lambda: stage_gwas(config),
+        16: lambda: stage_protein_lm(config, full_ids),
     }
 
 
@@ -617,6 +680,23 @@ def find_running_pipeline_pid() -> int | None:
     current_pid = os.getpid()
     other_pids = [int(p) for p in output.split() if p.strip().isdigit() and int(p) != current_pid]
     return other_pids[0] if other_pids else None
+
+
+def running_pipeline_phase(pid: int) -> int | None:
+    """The phase a running --phase/--phases process is working on, read from
+    its real command line. Single-job phases (9 IQ-TREE, 11 Panaroo, ...) log
+    no per-genome X/Y progress lines, so the log alone cannot tell the
+    dashboard which phase is live. For --phases, returns the first listed one
+    (best effort -- the log still wins once a later phase logs progress)."""
+    try:
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+    except OSError:
+        return None
+    for flag in ("--phase", "--phases"):
+        if flag in argv and argv.index(flag) + 1 < len(argv):
+            first = argv[argv.index(flag) + 1].split(",")[0].strip()
+            return int(first) if first.isdigit() else None
+    return None
 
 
 def stop_running_pipeline() -> tuple[bool, str]:

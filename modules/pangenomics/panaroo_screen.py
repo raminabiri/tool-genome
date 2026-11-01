@@ -11,8 +11,10 @@ overridden.
 
 from __future__ import annotations
 
+import math
+import random
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from modules.utils.conda_exec import resolve_conda_executable
 
@@ -23,6 +25,13 @@ class PanarooConfig:
     conda_env: str | None = None
     clean_mode: str = "strict"
     threads: int = 1
+    # panaroo-merge forks one worker per thread, each with its own copy of
+    # the graphs; fewer threads cut peak memory. None = same as threads.
+    merge_threads: int | None = None
+    # Drop CDS Panaroo cannot parse (e.g. internal stops in one annotation)
+    # instead of aborting the whole run on them -- one bad gene among
+    # ~1,500 genomes otherwise costs the entire run.
+    remove_invalid_genes: bool = True
 
 
 @dataclass(frozen=True)
@@ -40,6 +49,8 @@ def plan_panaroo(gff_paths: tuple[Path, ...], config: PanarooConfig) -> PanarooP
         "--clean-mode", config.clean_mode,
         "-t", str(config.threads),
     ]
+    if config.remove_invalid_genes:
+        command.append("--remove-invalid-genes")
     if config.conda_env:
         command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
     return PanarooPlan(gff_paths=gff_paths, output_dir=config.output_root, command=tuple(command))
@@ -60,3 +71,85 @@ def execute_panaroo(plan: PanarooPlan, timeout: int | None = None) -> PanarooRes
         returncode=completed.returncode,
         stderr=completed.stderr[-4000:],
     )
+
+
+# ------------------------------------------------------------------ batched runs
+#
+# Panaroo's time and memory grow faster than linearly with genome count (on
+# this machine: 100 H. pylori genomes 9 min / ~3 GB, 200 genomes 26 min /
+# ~7 GB), and a run cannot resume. For large sets the genomes are split into
+# batches run independently, then combined with `panaroo-merge` (Panaroo's
+# own tool for merging independent runs; it writes the same output files).
+# Each finished batch is kept, so an interrupted run redoes one batch only.
+
+BATCH_DONE = ".panaroo_done"
+BATCH_MANIFEST = "manifest.tsv"
+
+
+def split_batches(gff_paths: tuple[Path, ...], batch_size: int, seed: int = 1) -> list[tuple[Path, ...]]:
+    """Near-equal batches of at most `batch_size`, shuffled with a fixed seed
+    so each batch mixes studies/lineages (accessions sort by submitter)."""
+    shuffled = sorted(gff_paths)
+    random.Random(seed).shuffle(shuffled)
+    count = math.ceil(len(shuffled) / batch_size)
+    return [tuple(shuffled[i::count]) for i in range(count)]
+
+
+def _load_or_write_manifest(root: Path, batches: list[tuple[Path, ...]]) -> list[tuple[Path, ...]]:
+    """Reuse an earlier split when it covers the same genomes, so finished
+    batches stay valid after an interruption."""
+    manifest = root / BATCH_MANIFEST
+    wanted = {p for batch in batches for p in batch}
+    if manifest.is_file():
+        previous: dict[int, list[Path]] = {}
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            index, path = line.split("\t", 1)
+            previous.setdefault(int(index), []).append(Path(path))
+        if {p for paths in previous.values() for p in paths} == wanted:
+            return [tuple(previous[i]) for i in sorted(previous)]
+    root.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("".join(f"{i}\t{p}\n" for i, batch in enumerate(batches) for p in batch), encoding="utf-8")
+    for stale in root.glob(f"batch_*/{BATCH_DONE}"):
+        stale.unlink()
+    return batches
+
+
+def plan_panaroo_merge(batch_dirs: list[Path], config: PanarooConfig) -> tuple[str, ...]:
+    command = [
+        "panaroo-merge", "-d", *[str(d) for d in batch_dirs],
+        "-o", str(config.output_root), "-t", str(config.merge_threads or config.threads),
+    ]
+    if config.conda_env:
+        command = [resolve_conda_executable(), "run", "-n", config.conda_env, "--no-capture-output", *command]
+    return tuple(command)
+
+
+def execute_panaroo_batched(
+    gff_paths: tuple[Path, ...], config: PanarooConfig, batch_size: int, log=None,
+) -> PanarooResult:
+    """One Panaroo run per batch (skipping batches already done), then
+    panaroo-merge into config.output_root. Sets small enough for a single
+    batch run directly."""
+    if len(gff_paths) <= batch_size:
+        return execute_panaroo(plan_panaroo(gff_paths, config))
+    root = config.output_root / "batches"
+    batches = _load_or_write_manifest(root, split_batches(gff_paths, batch_size))
+    batch_dirs = []
+    for index, batch in enumerate(batches):
+        batch_dir = root / f"batch_{index:02d}"
+        batch_dirs.append(batch_dir)
+        if (batch_dir / BATCH_DONE).is_file():
+            if log:
+                log(f"Pangenomics: batch {index + 1}/{len(batches)} already done, reusing")
+            continue
+        if log:
+            log(f"Pangenomics: batch {index + 1}/{len(batches)} ({len(batch)} genomes)...")
+        result = execute_panaroo(plan_panaroo(batch, replace(config, output_root=batch_dir)))
+        if result.returncode != 0:
+            return result
+        (batch_dir / BATCH_DONE).write_text("", encoding="utf-8")
+    if log:
+        log(f"Pangenomics: merging {len(batch_dirs)} batches with panaroo-merge...")
+    config.output_root.mkdir(parents=True, exist_ok=True)
+    completed = subprocess.run(plan_panaroo_merge(batch_dirs, config), capture_output=True, text=True)
+    return PanarooResult(executed=True, returncode=completed.returncode, stderr=completed.stderr[-4000:])

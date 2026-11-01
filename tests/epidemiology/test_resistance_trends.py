@@ -114,3 +114,21 @@ def test_run_resistance_trends_end_to_end(tmp_path: Path):
     assert prevalence[0].startswith("drug_class\tcountry\tyear\tn\tresistant\tprevalence")
     trends = (tmp_path / "resistance_trends" / "trends.tsv").read_text().splitlines()
     assert trends[1].startswith("MACROLIDE\tALL\t600\t21\t2000\t2020")
+
+
+def test_position_sites_take_observed_allele_so_amrfinder_duplicates_merge():
+    from modules.epidemiology.resistance_trends import resistance_by_genome
+    hits = [{"genome_id": "g1", "gene_symbol": "gyrA_N87K", "element_type": "AMR", "drug_class": "QUINOLONE",
+             "method": "POINTX"}]
+    calls = [
+        {"genome_id": "g1", "site_id": "gyrA_N87", "status": "resistant", "observed": "K",
+         "drug_class": "QUINOLONE", "evidence": "established"},
+        {"genome_id": "g2", "site_id": "gyrA_N87", "status": "resistant", "observed": "N,T",
+         "drug_class": "QUINOLONE", "evidence": "established"},
+        {"genome_id": "g3", "site_id": "rrl_A2143G", "status": "resistant", "observed": "G",
+         "drug_class": "MACROLIDE", "evidence": "established"},
+    ]
+    result = resistance_by_genome(hits, calls)
+    assert result["g1"]["QUINOLONE"] == {"gyrA_N87K"}
+    assert result["g2"]["QUINOLONE"] == {"gyrA_N87T"}
+    assert result["g3"]["MACROLIDE"] == {"rrl_A2143G"}

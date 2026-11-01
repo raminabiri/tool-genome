@@ -43,6 +43,33 @@ def test_plan_iqtree_without_bootstrap(tmp_path: Path):
     assert "-B" not in plan.command
 
 
+def test_plan_iqtree_adds_memory_limit(tmp_path: Path):
+    plan = plan_iqtree(tmp_path / "core.aln", IQTreeConfig(output_root=tmp_path / "tree", memory_limit="24G"))
+
+    index = plan.command.index("-mem")
+    assert plan.command[index + 1] == "24G"
+
+
+def test_plan_iqtree_adds_fixed_model(tmp_path: Path):
+    plan = plan_iqtree(tmp_path / "core.aln", IQTreeConfig(output_root=tmp_path / "tree", model="GTR+G4"))
+
+    index = plan.command.index("-m")
+    assert plan.command[index + 1] == "GTR+G4"
+
+
+def test_parse_best_fit_model_falls_back_to_fixed_model(tmp_path: Path):
+    report = tmp_path / "tree.iqtree"
+    report.write_text("SUBSTITUTION PROCESS\n\nModel of substitution: GTR+G4\n", encoding="utf-8")
+
+    assert parse_best_fit_model(report) == "GTR+G4"
+
+
+def test_plan_iqtree_omits_memory_limit_by_default(tmp_path: Path):
+    plan = plan_iqtree(tmp_path / "core.aln", IQTreeConfig(output_root=tmp_path / "tree"))
+
+    assert "-mem" not in plan.command
+
+
 def test_plan_iqtree_adds_fconst_for_snp_only_alignment(tmp_path: Path):
     config = IQTreeConfig(output_root=tmp_path / "tree", constant_site_pattern="123,456,456,123")
     plan = plan_iqtree(tmp_path / "core.snp_sites.aln", config)
@@ -104,6 +131,28 @@ def test_execute_iqtree_resumes_from_newer_checkpoint(tmp_path: Path):
     assert "-redo" not in (plan.output_dir / "args.txt").read_text().split()
 
 
+def test_execute_iqtree_resumes_with_the_checkpoints_own_arguments(tmp_path: Path):
+    """A changed command line (here a newer -bcor default) makes IQ-TREE drop
+    the checkpoint's search and bootstrap state, so a resume must rerun the
+    logged command, not the newly planned one."""
+    plan = _fake_iqtree_plan(tmp_path, "exit 0\n")
+    # The fake tool stands in for a wrapper (like `conda run`) before "iqtree".
+    plan = plan.__class__(
+        alignment=plan.alignment, output_dir=plan.output_dir, prefix=plan.prefix,
+        command=(plan.command[0], "iqtree", *plan.command[1:], "-bcor", "0.95"),
+    )
+    plan.output_dir.mkdir(parents=True)
+    (plan.output_dir / f"{plan.prefix}.ckp.gz").write_text("x")
+    (plan.output_dir / f"{plan.prefix}.log").write_text(
+        "Command: iqtree -s old.aln --prefix tree -T 4 -B 1000\nIteration 10\n"
+    )
+
+    execute_iqtree(plan)
+    assert (plan.output_dir / "args.txt").read_text().split() == [
+        "iqtree", "-s", "old.aln", "--prefix", "tree", "-T", "4", "-B", "1000",
+    ]
+
+
 def test_execute_iqtree_redoes_when_alignment_is_newer(tmp_path: Path):
     import os
 
@@ -140,3 +189,18 @@ def test_parse_best_fit_model_real_report(tmp_path: Path):
 
 def test_parse_best_fit_model_missing_file_returns_none():
     assert parse_best_fit_model(None) is None
+
+
+def test_plan_iqtree_adds_bootstrap_convergence_and_iteration_cap(tmp_path: Path):
+    config = IQTreeConfig(output_root=tmp_path / "tree", bootstrap_convergence=0.95, max_iterations=510)
+    plan = plan_iqtree(tmp_path / "core.aln", config)
+
+    assert plan.command[plan.command.index("-bcor") + 1] == "0.95"
+    assert plan.command[plan.command.index("-nm") + 1] == "510"
+
+
+def test_plan_iqtree_omits_bcor_without_bootstrap(tmp_path: Path):
+    config = IQTreeConfig(output_root=tmp_path / "tree", bootstrap_replicates=None, bootstrap_convergence=0.95)
+    plan = plan_iqtree(tmp_path / "core.aln", config)
+
+    assert "-bcor" not in plan.command and "-nm" not in plan.command

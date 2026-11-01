@@ -85,3 +85,27 @@ def test_first_new_result_does_not_hide_pre_ledger_files(tmp_path):
     run_g1, g1_calls = _tool(directory / "g1.vfdb.tsv")
     StepReuse(True).run(directory / "g1.vfdb.tsv", run_g1)
     assert g1_calls == []
+
+
+def test_shared_ledger_dir_for_per_genome_output_dirs(tmp_path):
+    root = tmp_path / "snippy"
+    out = root / "g1" / "snps.txt"
+    execute, calls = _tool(out)
+    assert StepReuse(True).run(out, execute, ledger_dir=root) == 0
+    assert (root / LEDGER_NAME).read_text() == "g1/snps.txt\n"
+    assert not (root / "g1" / LEDGER_NAME).exists()
+    reuse = StepReuse(True)
+    assert reuse.run(out, execute, ledger_dir=root) == 0
+    assert len(calls) == 1
+    assert reuse.reused == 1
+
+
+def test_shared_ledger_ignores_unlisted_genome_dir(tmp_path):
+    # A genome dir left by a killed run has files but no ledger entry.
+    root = tmp_path / "snippy"
+    out = root / "g1" / "snps.txt"
+    out.parent.mkdir(parents=True)
+    out.write_text("partial\n")
+    execute, calls = _tool(out)
+    StepReuse(True).run(out, execute, ledger_dir=root)
+    assert len(calls) == 1

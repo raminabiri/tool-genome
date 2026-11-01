@@ -69,3 +69,46 @@ def test_parse_constant_sites_real_format(tmp_path: Path):
 
 def test_parse_constant_sites_missing_file_returns_none(tmp_path: Path):
     assert parse_constant_sites(tmp_path / "does_not_exist.txt") is None
+
+
+def test_execute_snp_sites_reuses_finished_output_for_same_input(tmp_path: Path):
+    """Real bug: phase 9 re-ran snp-sites after a reboot, so the SNP
+    alignment became newer than IQ-TREE's checkpoint and IQ-TREE restarted
+    from scratch with -redo instead of resuming."""
+    alignment = tmp_path / "core.full.aln"
+    alignment.write_text(">a\nACGT\n")
+    plan = plan_snp_sites(alignment, SnpSitesConfig(output_root=tmp_path / "core"))
+    writes_outputs = plan.__class__(
+        alignment=plan.alignment,
+        snp_alignment_file=plan.snp_alignment_file,
+        constant_sites_file=plan.constant_sites_file,
+        snp_command=("touch", str(plan.snp_alignment_file)),
+        constant_sites_command=("touch", str(plan.constant_sites_file)),
+    )
+
+    assert execute_snp_sites(writes_outputs).executed is True
+    snp_mtime = plan.snp_alignment_file.stat().st_mtime_ns
+
+    second = execute_snp_sites(writes_outputs)
+    assert second.executed is False
+    assert second.snp_returncode == 0
+    assert plan.snp_alignment_file.stat().st_mtime_ns == snp_mtime
+
+
+def test_execute_snp_sites_reruns_when_input_changed(tmp_path: Path):
+    import os
+    alignment = tmp_path / "core.full.aln"
+    alignment.write_text(">a\nACGT\n")
+    plan = plan_snp_sites(alignment, SnpSitesConfig(output_root=tmp_path / "core"))
+    fake = plan.__class__(
+        alignment=plan.alignment,
+        snp_alignment_file=plan.snp_alignment_file,
+        constant_sites_file=plan.constant_sites_file,
+        snp_command=("touch", str(plan.snp_alignment_file)),
+        constant_sites_command=("touch", str(plan.constant_sites_file)),
+    )
+    execute_snp_sites(fake)
+    marker_time = plan.snp_alignment_file.with_suffix(".done").stat().st_mtime
+    os.utime(alignment, (marker_time + 10, marker_time + 10))
+
+    assert execute_snp_sites(fake).executed is True

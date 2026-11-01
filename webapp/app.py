@@ -23,9 +23,11 @@ from __future__ import annotations
 import csv
 import io
 import re
+import os
 import secrets
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -42,6 +44,7 @@ from run_full_pipeline_phased import (  # noqa: E402
     _suggest_reference_candidates,
     compute_or_load_genome_selection,
     find_running_pipeline_pid,
+    running_pipeline_phase,
     stop_running_pipeline,
 )
 from modules.annotation.modes import ANNOTATION_MODES, load_annotation_mode, save_annotation_mode  # noqa: E402
@@ -68,6 +71,14 @@ from modules.ml_prediction.ml_report import (  # noqa: E402
 from modules.project_report import collect_report_data, write_narrative_report  # noqa: E402
 from modules.qc.input_manager import GenomeInputManager  # noqa: E402
 from get_genomes import find_running_download_pid  # noqa: E402
+from modules.epidemiology.resistance_emergence import CONSUMPTION_FILE  # noqa: E402
+from launcher import (  # noqa: E402
+    PHASE_MEMORY_MAX,
+    PHASE_UNIT_PREFIX,
+    clear_record,
+    launch_pipeline,
+    user_systemd_env,
+)
 
 PASSWORD_FILE = Path(__file__).resolve().parent / "password.txt"
 PIPELINE_SCRIPT = ROOT / "run_full_pipeline_phased.py"
@@ -200,7 +211,9 @@ def phase_progress(project_root: Path) -> dict[int, dict]:
     question from "running", answered by find_running_pipeline_pid()."""
     output_root = project_root / "output"
     log_path = output_root / "logs" / "pipeline.log"
-    process_alive = find_running_pipeline_pid() is not None
+    running_pid = find_running_pipeline_pid()
+    process_alive = running_pid is not None
+    command_phase = running_pipeline_phase(running_pid) if running_pid is not None else None
 
     done: dict[int, bool] = {
         phase_number: (output_root / marker).is_file()
@@ -223,9 +236,17 @@ def phase_progress(project_root: Path) -> dict[int, dict]:
             if stage_name == "Mobile elements" and done.get(6):
                 log_phase = 10
 
+    # A live single-job phase (e.g. 9) logs no X/Y line, so the last progress
+    # line belongs to an earlier phase; the process's own --phase wins then.
+    if command_phase is not None and command_phase != log_phase and command_phase in PHASE_OUTPUT_MARKERS:
+        log_phase = command_phase
+        progress_counts = None
+
     result: dict[int, dict] = {}
     for phase_number in PHASE_OUTPUT_MARKERS:
-        is_live_here = process_alive and phase_number == log_phase and progress_counts is not None
+        is_live_here = process_alive and phase_number == log_phase and (
+            progress_counts is not None or phase_number == command_phase
+        )
         if is_live_here:
             # A real, currently-alive process working on this exact phase
             # takes priority over an existing "done" marker -- the marker
@@ -236,7 +257,7 @@ def phase_progress(project_root: Path) -> dict[int, dict]:
             # now. Showing "done" here would hide genuinely-in-progress
             # work and make the Running Status panel say "nothing in
             # progress" while a real bakta process is running.
-            current, total = progress_counts
+            current, total = progress_counts if progress_counts is not None else (None, None)
             result[phase_number] = {"status": "running", "current": current, "total": total, "live": True}
         elif done[phase_number]:
             result[phase_number] = {"status": "done", "current": None, "total": None, "live": False}
@@ -255,6 +276,243 @@ def phase_statuses(project_root: Path) -> dict[int, str]:
     """Thin wrapper over phase_progress() for callers that only need the
     plain status string."""
     return {phase_number: info["status"] for phase_number, info in phase_progress(project_root).items()}
+
+
+PHYLOGENY_SERVICE = "gp-phase9"
+_IQTREE_LNL = re.compile(r"^\d+\. Current log-likelihood: (-?[\d.]+)")
+_IQTREE_ITERATION = re.compile(r"^Iteration (\d+) / LogL: (-?[\d.]+) / Time: (\S+)(?: \((\S+) left\))?")
+_IQTREE_BETTER = re.compile(r"^BETTER TREE FOUND at iteration (\d+): (-?[\d.]+)")
+_IQTREE_RUN_START = re.compile(r"^Time:\s+(\w{3} \w{3} +\d+ [\d:]+ \d{4})$")
+_IQTREE_NNI_START = re.compile(r"^Do NNI search on (\d+) best initial trees")
+# Wall-clock durations IQ-TREE logs for its sequential steps; summed from the
+# run's start time they give when the NNI step began (the log has no clock).
+_IQTREE_DURATIONS = (
+    re.compile(r"^Parameters optimization took .*\(([\d.]+) sec\)"),
+    re.compile(r"^Computing ML distances took ([\d.]+) sec"),
+    re.compile(r"^Generating \d+ parsimony trees\.\.\. ([\d.]+) second"),
+    re.compile(r"^Computing log-likelihood of \d+ initial trees \.\.\. ([\d.]+) second"),
+)
+IQTREE_MIN_UNSUCCESSFUL_ITERATIONS = 100  # IQ-TREE default -nstop
+IQTREE_MAX_ITERATIONS = 1000  # IQ-TREE default -nm
+# (marker substring, human-readable step); the LAST marker seen wins.
+_IQTREE_STEPS = (
+    ("Initial log-likelihood", "1/5 Estimating model parameters"),
+    ("Current log-likelihood", "1/5 Estimating model parameters"),
+    ("Computing ML distances", "2/5 Computing ML distances"),
+    ("INITIALIZING CANDIDATE TREE SET", "3/5 Building candidate trees (parsimony)"),
+    ("Do NNI search on", "4/5 NNI search on best initial trees"),
+    ("OPTIMIZING CANDIDATE TREE SET", "5/5 Tree search + ultrafast bootstrap"),
+    ("FINALIZING TREE SEARCH", "Finalizing tree"),
+    ("Total wall-clock time used", "Finished"),
+)
+
+
+def iqtree_log_status(log_lines: list[str]) -> dict:
+    """Summarize an IQ-TREE log: current step, latest log-likelihood, the
+    best tree's score, and tree-search iteration / time left if reached.
+    Phase 9 runs one long job and logs no X/Y line to pipeline.log, so this
+    is the only live progress the dashboard can show for it."""
+    status: dict = {"step": None, "lnl": None, "best_lnl": None, "iteration": None,
+                    "elapsed": None, "left": None, "last_line": None,
+                    "run_started": None, "logged_seconds": 0.0,
+                    "nni_trees": None, "nni_started_seconds": None, "nni_done": 0}
+    for line in log_lines:
+        line = line.strip()
+        if not line:
+            continue
+        status["last_line"] = line
+        for marker, step in _IQTREE_STEPS:
+            if marker in line:
+                status["step"] = step
+        if match := _IQTREE_RUN_START.match(line):
+            # A resumed run appends a fresh header; only its own timings count.
+            status["run_started"] = datetime.strptime(" ".join(match.group(1).split()), "%a %b %d %H:%M:%S %Y")
+            status.update(logged_seconds=0.0, nni_trees=None, nni_started_seconds=None, nni_done=0)
+            continue
+        if match := _IQTREE_NNI_START.match(line):
+            status["nni_trees"] = int(match.group(1))
+            status["nni_started_seconds"] = status["logged_seconds"]
+        for pattern in _IQTREE_DURATIONS:
+            if match := pattern.match(line):
+                status["logged_seconds"] += float(match.group(1))
+        if match := _IQTREE_LNL.match(line):
+            status["lnl"] = float(match.group(1))
+        elif line.startswith("Optimal log-likelihood:"):
+            status["lnl"] = float(line.split(":", 1)[1])
+        elif match := _IQTREE_ITERATION.match(line):
+            status["iteration"] = int(match.group(1))
+            status["lnl"] = float(match.group(2))
+            status["elapsed"], status["left"] = match.group(3), match.group(4)
+            if match.group(4):
+                status["step"] = "5/5 Tree search + ultrafast bootstrap"
+        elif match := _IQTREE_BETTER.match(line):
+            status["best_lnl"] = float(match.group(2))
+        if status["nni_trees"] and (match := _IQTREE_ITERATION.match(line) or _IQTREE_BETTER.match(line)):
+            status["nni_done"] = max(status["nni_done"], min(int(match.group(1)), status["nni_trees"]))
+    return status
+
+
+def _format_hours(seconds: float) -> str:
+    hours, minutes = divmod(round(seconds / 60), 60)
+    return f"{hours} h {minutes:02d} min" if hours else f"{minutes} min"
+
+
+def iqtree_nni_progress(status: dict, now: datetime, log_modified: datetime) -> dict | None:
+    """Estimated progress of the NNI step on the initial trees (step 4):
+    trees done/total, seconds per tree and seconds left, or None without
+    timing yet. Time per tree runs from when the step began (run start +
+    logged step durations; the log has no clock) to the log's last write
+    (the latest "BETTER TREE FOUND" line). Only improvements are logged, so
+    the logged count is a lower bound and elapsed time extends it."""
+    trees = status["nni_trees"]
+    if not (trees and status["run_started"] and status["nni_started_seconds"] is not None and status["nni_done"]):
+        return None
+    nni_started = status["run_started"].timestamp() + status["nni_started_seconds"]
+    per_tree = max(log_modified.timestamp() - nni_started, 1.0) / status["nni_done"]
+    done = min(trees, max(status["nni_done"], int((now.timestamp() - nni_started) // per_tree)))
+    return {"done": done, "trees": trees, "per_tree": per_tree, "left": (trees - done) * per_tree}
+
+
+def iqtree_remaining_work(status: dict, now: datetime, log_modified: datetime) -> list[tuple[str, str]]:
+    """(step, what is left) rows for the IQ-TREE steps not finished yet.
+    IQ-TREE itself prints a time-left estimate only in the tree search
+    (step 5); before that the pace comes from iqtree_nni_progress."""
+    step = status["step"] or ""
+    if step.startswith("Finished"):
+        return []
+    rows: list[tuple[str, str]] = []
+    nni = iqtree_nni_progress(status, now, log_modified)
+    per_tree = nni["per_tree"] if nni else None
+
+    if step.startswith(("1/5", "2/5", "3/5")):
+        rows.append((step, "running (IQ-TREE prints no estimate for this step)"))
+    if not step.startswith(("5/5", "Finalizing")):
+        if nni:
+            rows.append(("4/5 NNI search on best initial trees",
+                         f"~{nni['done']}/{nni['trees']} trees done, ~{_format_hours(nni['left'])} left "
+                         f"(~{_format_hours(per_tree)} per tree)"))
+        else:
+            rows.append(("4/5 NNI search on best initial trees", f"{status['nni_trees'] or 20} trees; no timing yet"))
+    if not step.startswith("Finalizing"):
+        if status["left"]:
+            search = f"IQ-TREE estimates {status['left']} left (if it stops at the earliest point)"
+        elif per_tree:
+            search = (f"at least {IQTREE_MIN_UNSUCCESSFUL_ITERATIONS} more iterations, "
+                      f"roughly ≥ {_format_hours(IQTREE_MIN_UNSUCCESSFUL_ITERATIONS * per_tree)} at the current pace")
+        else:
+            search = f"at least {IQTREE_MIN_UNSUCCESSFUL_ITERATIONS} iterations; no timing yet"
+        rows.append(("5/5 Tree search + ultrafast bootstrap",
+                     f"{search}; stops after {IQTREE_MIN_UNSUCCESSFUL_ITERATIONS} iterations without a better tree "
+                     f"and UFBoot convergence, at most {IQTREE_MAX_ITERATIONS}"))
+    rows.append(("Finalizing tree", "final branch-length/model optimization, usually under an hour"))
+    return rows
+
+
+def service_memory(unit: str) -> dict | None:
+    """Current/peak/limit memory (bytes) of a `systemd-run --user` unit, or
+    None if the unit is unknown or not active."""
+    try:
+        output = subprocess.run(
+            ["systemctl", "--user", "show", unit, "-p", "ActiveState",
+             "-p", "MemoryCurrent", "-p", "MemoryPeak", "-p", "MemoryMax"],
+            capture_output=True, text=True, timeout=5, env=user_systemd_env(),
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    fields = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    if fields.get("ActiveState") != "active":
+        return None
+    def _bytes(key: str) -> int | None:
+        value = fields.get(key, "")
+        return int(value) if value.isdigit() else None
+    return {"current": _bytes("MemoryCurrent"), "peak": _bytes("MemoryPeak"), "max": _bytes("MemoryMax")}
+
+
+def _render_phylogeny_live(project_root: Path) -> None:
+    log_path = project_root / "output" / "phylogeny" / "tree.log"
+    if not log_path.is_file():
+        st.info("IQ-TREE has not written tree.log yet.")
+        return
+    status = iqtree_log_status(log_path.read_text(encoding="utf-8", errors="replace").splitlines())
+    now, log_modified = datetime.now(), datetime.fromtimestamp(log_path.stat().st_mtime)
+    nni = iqtree_nni_progress(status, now, log_modified) if (status["step"] or "").startswith("4/5") else None
+    st.subheader(f"IQ-TREE: {status['step'] or 'starting'}")
+    cols = st.columns(3)
+    cols[0].metric("Log-likelihood", f"{status['lnl']:,.1f}" if status["lnl"] is not None else "–")
+    if nni:
+        cols[1].metric("Initial trees (est.)", f"~{nni['done']}/{nni['trees']}")
+        cols[2].metric("Step 4 time left (est.)", f"~{_format_hours(nni['left'])}",
+                       help="Dashboard estimate; IQ-TREE prints its own only during the tree search (step 5).")
+    else:
+        cols[1].metric("Iteration", status["iteration"] if status["iteration"] is not None else "–")
+        cols[2].metric("Time left (IQ-TREE est.)", status["left"] or "–")
+    if status["best_lnl"] is not None:
+        st.caption(f"Best tree so far: {status['best_lnl']:,.1f}")
+    remaining = iqtree_remaining_work(status, now, log_modified)
+    if remaining:
+        st.markdown("**Remaining work**")
+        st.table(pd.DataFrame(remaining, columns=["Step", "Left"]))
+
+    unit = next((u for u in (PHYLOGENY_SERVICE, f"{PHASE_UNIT_PREFIX}s") if service_memory(u)), PHYLOGENY_SERVICE)
+    memory = service_memory(unit)
+    if memory and memory["current"] is not None and memory["max"]:
+        gib = 1024 ** 3
+        fraction = memory["current"] / memory["max"]
+        peak = f", peak {memory['peak'] / gib:.1f}" if memory["peak"] else ""
+        st.progress(min(fraction, 1.0), text=(
+            f"Memory ({unit}): {memory['current'] / gib:.1f}{peak} "
+            f"of {memory['max'] / gib:.0f} GiB limit"
+        ))
+        if memory["peak"] and memory["peak"] / memory["max"] > 0.95:
+            st.warning("Peak memory came within 5% of the limit; the cgroup peak includes page cache, but an OOM kill is possible.")
+    quiet_minutes = (now - log_modified).total_seconds() / 60
+    st.caption(
+        f"tree.log last written {quiet_minutes:.0f} min ago -- IQ-TREE only writes when an "
+        f"iteration finishes (often 30+ min apart on this dataset), so a quiet log is normal "
+        f"while the process is alive."
+    )
+    st.caption(f"Last IQ-TREE line: {status['last_line'] or '(empty)'}")
+
+
+LIVE_LOG_LINES = 8
+
+
+def _unit_anon_memory(unit: str) -> int | None:
+    """Program memory (cgroup `anon`, i.e. without reclaimable file cache)
+    of a `systemd-run --user` unit, read straight from cgroupfs."""
+    uid = os.getuid()
+    stat = Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}.service/memory.stat")
+    try:
+        for line in stat.read_text().splitlines():
+            key, _, value = line.partition(" ")
+            if key == "anon":
+                return int(value)
+    except OSError:
+        return None
+    return None
+
+
+def _render_live_run(project_root: Path, phase_number: int, show_log: bool = True) -> None:
+    """Last pipeline.log lines and memory for a running single-job phase
+    (e.g. Panaroo batches), which log no X/Y progress of their own."""
+    gib = 1024 ** 3
+    for unit in (f"{PHASE_UNIT_PREFIX}{phase_number}", f"{PHASE_UNIT_PREFIX}s"):
+        memory = service_memory(unit)
+        if memory and memory["current"] is not None and memory["max"]:
+            anon = _unit_anon_memory(unit)
+            used = anon if anon is not None else memory["current"]
+            st.progress(min(used / memory["max"], 1.0), text=(
+                f"Memory ({unit}): {used / gib:.1f} of {memory['max'] / gib:.0f} GiB limit"
+                + (f" (program; {memory['current'] / gib:.1f} GiB incl. file cache)" if anon is not None else "")
+            ))
+            break
+    log_path = project_root / "output" / "logs" / "pipeline.log"
+    if show_log and log_path.is_file():
+        with log_path.open("rb") as handle:
+            handle.seek(max(0, log_path.stat().st_size - 20_000))
+            tail = handle.read().decode("utf-8", errors="replace").splitlines()[-LIVE_LOG_LINES:]
+        st.caption("Latest pipeline log lines")
+        st.code("\n".join(tail) or "(empty)", language=None)
 
 
 def _reference_file(project_root: Path) -> Path:
@@ -278,49 +536,41 @@ def _crash_log_path(project_name: str) -> Path:
     return PROJECTS_ROOT / slugify_project_name(project_name) / "output" / "logs" / "pipeline_crash.log"
 
 
-def _run_phase(project_name: str, phase_number: int, reference_genome_id: str | None) -> None:
-    command = [
-        sys.executable, str(PIPELINE_SCRIPT),
-        "--project", project_name,
-        "--phase", str(phase_number),
-    ]
-    if reference_genome_id:
-        command.extend(["--reference", reference_genome_id])
-    crash_log = _crash_log_path(project_name)
-    crash_log.parent.mkdir(parents=True, exist_ok=True)
-    with crash_log.open("ab") as log_file:
-        subprocess.Popen(
-            command,
-            cwd=str(ROOT),
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
+def _launch_pipeline(project_name: str, pipeline_args: list[str], unit: str) -> bool:
+    """Capped, restartable, reboot-resumable launch -- see webapp/launcher.py."""
+    return launch_pipeline(
+        project_name, PROJECTS_ROOT / slugify_project_name(project_name), pipeline_args, unit,
+        _crash_log_path(project_name),
+    )
+
+
+def _report_launch(capped: bool) -> None:
+    if capped:
+        st.success(f"Started (memory cap {PHASE_MEMORY_MAX}) -- see Working for live progress.")
+    else:
+        st.warning(
+            "Started WITHOUT a memory cap or auto-resume (user systemd not reachable -- log in, or "
+            "`sudo loginctl enable-linger $USER`); restarting the dashboard will stop this run."
         )
 
 
-def _run_phases(project_name: str, phase_numbers: list[int], reference_genome_id: str | None) -> None:
+def _run_phase(project_name: str, phase_number: int, reference_genome_id: str | None) -> bool:
+    args = ["--phase", str(phase_number)]
+    if reference_genome_id:
+        args.extend(["--reference", reference_genome_id])
+    return _launch_pipeline(project_name, args, f"{PHASE_UNIT_PREFIX}{phase_number}")
+
+
+def _run_phases(project_name: str, phase_numbers: list[int], reference_genome_id: str | None) -> bool:
     """Same as _run_phase, for a caller-checked SUBSET of phases (the
     home page's per-phase checkboxes) -- one subprocess runs all of
     them in order, so the user doesn't have to click Continue once per
     phase; modules.core.qc_cache keeps the shared QC re-validation
     pass fast for every phase after the first in the batch."""
-    command = [
-        sys.executable, str(PIPELINE_SCRIPT),
-        "--project", project_name,
-        "--phases", ",".join(str(n) for n in phase_numbers),
-    ]
+    args = ["--phases", ",".join(str(n) for n in phase_numbers)]
     if reference_genome_id:
-        command.extend(["--reference", reference_genome_id])
-    crash_log = _crash_log_path(project_name)
-    crash_log.parent.mkdir(parents=True, exist_ok=True)
-    with crash_log.open("ab") as log_file:
-        subprocess.Popen(
-            command,
-            cwd=str(ROOT),
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        args.extend(["--reference", reference_genome_id])
+    return _launch_pipeline(project_name, args, f"{PHASE_UNIT_PREFIX}s")
 
 
 def _icon_link(icon: str, label: str, view: str, warning: str | None = None) -> None:
@@ -545,12 +795,16 @@ def _render_icon_grid(items: list[tuple[str, str, str] | tuple[str, str, str, st
                 _icon_link(icon, label, view, warning)
 
 
+IDLE_REFRESH_MS = 30_000
+
+
 def _autorefresh_while_live(active: bool, key: str, interval_ms: int = 4000) -> None:
     """Soft-reruns the page every interval_ms while a stage is actively running,
     so progress numbers (e.g. 156/9480) update on their own instead of needing
-    a manual browser refresh. Off while idle -- nothing to catch mid-change."""
-    if active:
-        st_autorefresh(interval=interval_ms, key=key)
+    a manual browser refresh. While idle it still reruns, slower: a page
+    opened during a gap (e.g. between a stop and a relaunch) otherwise kept
+    saying "Nothing in progress" until F5."""
+    st_autorefresh(interval=interval_ms if active else IDLE_REFRESH_MS, key=key)
 
 
 def _render_project_and_status_row(candidates: list[tuple[str, Path, int]]) -> str:
@@ -616,7 +870,8 @@ def _render_project_and_status_row(candidates: list[tuple[str, Path, int]]) -> s
         st.markdown(_label.format("Running Status"), unsafe_allow_html=True)
         if live_stage is not None:
             info = progress[live_stage]
-            status_text = f"🟡 {PHASE_LABELS[live_stage]} — {info['current']}/{info['total']} (running now)"
+            counts = f" — {info['current']}/{info['total']}" if info["current"] is not None else ""
+            status_text = f"🟡 {PHASE_LABELS[live_stage]}{counts} (running now)"
         elif qc_progress is not None:
             current, total = qc_progress
             status_text = (
@@ -637,8 +892,7 @@ def _render_project_and_status_row(candidates: list[tuple[str, Path, int]]) -> s
     if interrupted_stage is not None:
         saved_reference = _load_saved_reference(project_root) if interrupted_stage == 8 else None
         if st.button("▶ Project Continue", type="primary"):
-            _run_phase(project_name, interrupted_stage, saved_reference)
-            st.success("Resumed -- see Working for live progress.")
+            _report_launch(_run_phase(project_name, interrupted_stage, saved_reference))
             st.rerun()
 
     if live_stage is not None or qc_progress is not None:
@@ -651,6 +905,8 @@ def _render_project_and_status_row(candidates: list[tuple[str, Path, int]]) -> s
             confirm_col, cancel_col = st.columns(2)
             with confirm_col:
                 if st.button("⏹ Confirm Stop", type="primary"):
+                    # Before the kill: a deliberate stop must not be auto-resumed.
+                    clear_record(project_root)
                     stopped, message = stop_running_pipeline()
                     st.session_state["confirm_stop"] = False
                     (st.success if stopped else st.error)(message)
@@ -715,8 +971,7 @@ def render_home(project_name: str, project_root: Path) -> None:
         # over this one missing piece, drop 8 from this run silently and
         # still run everything else that was selected.
         phases_to_run = [p for p in selected_phases if p != 8 or saved_reference]
-        _run_phases(project_name, phases_to_run, saved_reference)
-        st.success("Started -- see Working for live progress.")
+        _report_launch(_run_phases(project_name, phases_to_run, saved_reference))
         st.rerun()
     if running_pid is not None:
         st.caption(f"Disabled -- another run is already in progress (PID {running_pid}).")
@@ -738,6 +993,30 @@ def render_home(project_name: str, project_root: Path) -> None:
 
     st.divider()
     _render_icon_grid([("⏳", "Working", "working"), ("⚙️", "Settings", "settings"), ("📖", "Help", "help")])
+
+
+def _render_consumption_input(project_root: Path) -> None:
+    """Optional input for Resistance Emergence's ecological link: per-country
+    antibiotic consumption (e.g. WHO GLASS / ECDC, DDD per 1000 inhabitants
+    per day), saved as input/antibiotic_consumption.tsv."""
+    st.divider()
+    st.subheader("Antibiotic consumption (optional)")
+    target = project_root / "input" / CONSUMPTION_FILE
+    template = project_root / "output" / "resistance_emergence" / "consumption_template.tsv"
+    st.caption(
+        "Tab-separated: country, drug_class, consumption[, unit] -- country names as in this "
+        "project's metadata, drug classes as in the AMR output (e.g. MACROLIDE). Without it, "
+        "the ecological link is skipped and a template listing your countries is written."
+    )
+    if target.is_file():
+        st.success(f"Using {target.name} ({len(target.read_text(encoding='utf-8').splitlines()) - 1} rows).")
+    if template.is_file():
+        st.download_button("⬇ Template for this project", template.read_bytes(), file_name="antibiotic_consumption.tsv")
+    uploaded = st.file_uploader("Upload consumption table (.tsv)", type=["tsv", "txt"], key="consumption_upload")
+    if uploaded is not None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(uploaded.getvalue())
+        st.success(f"Saved to {target} -- used on the next run of this phase.")
 
 
 def render_phase_page(phase_number: int, project_name: str, project_root: Path) -> None:
@@ -763,6 +1042,10 @@ def render_phase_page(phase_number: int, project_name: str, project_root: Path) 
 
     if info["live"]:
         st.info("This phase is currently running live. See Working for progress.")
+        if phase_number == 9:
+            _render_phylogeny_live(project_root)
+        else:
+            _render_live_run(project_root, phase_number)
     elif running_pid is not None:
         st.warning(f"Another phase is currently running (PID {running_pid}). Please wait.")
     elif needs_reference and not saved_reference:
@@ -773,8 +1056,7 @@ def render_phase_page(phase_number: int, project_name: str, project_root: Path) 
             f"produce an empty or skipped result, not a real error, but not useful output either."
         )
         if st.button(f"▶ Run anyway (not recommended)", key=f"force_run_{phase_number}"):
-            _run_phase(project_name, phase_number, saved_reference)
-            st.success("Started -- see Working for live progress.")
+            _report_launch(_run_phase(project_name, phase_number, saved_reference))
             st.rerun()
     else:
         if status == "running":
@@ -786,9 +1068,11 @@ def render_phase_page(phase_number: int, project_name: str, project_root: Path) 
         else:
             button_label = f"▶ Run {PHASE_LABELS[phase_number]}"
         if st.button(button_label):
-            _run_phase(project_name, phase_number, saved_reference)
-            st.success("Started -- see Working for live progress.")
+            _report_launch(_run_phase(project_name, phase_number, saved_reference))
             st.rerun()
+
+    if phase_number == 14:
+        _render_consumption_input(project_root)
 
     st.divider()
     _render_results(project_root / "output", PHASE_OUTPUT_DIRS[phase_number])
@@ -821,7 +1105,16 @@ def render_working(project_root: Path) -> None:
     lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     progress = _latest_progress(lines)
 
-    if progress:
+    phases = phase_progress(project_root)
+    live = next((n for n, info in phases.items() if info["live"]), None)
+    if live == 9:
+        _render_phylogeny_live(project_root)
+    elif live is not None and phases[live]["current"] is None:
+        # Single-job phase (e.g. Panaroo): the log's last X/Y line belongs to
+        # an earlier, finished phase -- don't present it as the current one.
+        st.subheader(f"Current stage: {PHASE_LABELS[live]}")
+        _render_live_run(project_root, live, show_log=False)
+    elif progress:
         stage, current, total = progress
         st.subheader(f"Current stage: {stage}")
         st.progress(current / total, text=f"{current} of {total}  ({current / total * 100:.1f}%)")

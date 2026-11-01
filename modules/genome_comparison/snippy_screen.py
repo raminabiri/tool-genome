@@ -29,9 +29,13 @@ defaults exactly; nothing invented.
 
 from __future__ import annotations
 
+import gzip
+import shutil
 import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterator
 from modules.utils.conda_exec import resolve_conda_executable
 
 
@@ -95,6 +99,62 @@ def execute_snippy(plan: SnippyPlan, timeout: int | None = None) -> SnippyResult
         returncode=completed.returncode,
         stderr=completed.stderr[-4000:],
     )
+
+
+# What later steps read from a snippy output dir: snps.txt (summary),
+# snps.tab (annotated calls), snps.vcf + snps.aligned.fa (snippy-core),
+# snps.log (provenance). Everything else -- the BAM of fake reads, raw/
+# filtered/subs VCFs, consensus FASTAs, the per-genome reference/ copy
+# with its SnpEff database -- is ~80 MB per genome that nothing reads,
+# i.e. ~770 GB for a 9,480-genome project. The three big kept files are
+# gzipped too (~53 MB -> ~5 MB per genome with a GenBank reference,
+# whose SnpEff annotations make snps.vcf ~42 MB).
+SNIPPY_KEEP_FILES = frozenset({"snps.txt", "snps.log"})
+SNIPPY_GZIP_FILES = ("snps.vcf", "snps.tab", "snps.aligned.fa")
+# snippy-core reads only these, and only uncompressed.
+SNIPPY_CORE_INPUTS = ("snps.vcf", "snps.aligned.fa")
+
+
+def prune_snippy_output(output_dir: Path) -> None:
+    """Gzip SNIPPY_GZIP_FILES and delete everything else in a finished
+    snippy output dir except SNIPPY_KEEP_FILES."""
+    for name in SNIPPY_GZIP_FILES:
+        source = output_dir / name
+        if not source.is_file():
+            continue
+        partial = output_dir / f"{name}.gz.partial"
+        with source.open("rb") as raw, gzip.open(partial, "wb", compresslevel=6) as packed:
+            shutil.copyfileobj(raw, packed)
+        partial.replace(output_dir / f"{name}.gz")
+    kept = SNIPPY_KEEP_FILES | {f"{name}.gz" for name in SNIPPY_GZIP_FILES}
+    for path in output_dir.iterdir():
+        if path.name in kept:
+            continue
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+
+
+@contextmanager
+def unpacked_core_inputs(genome_dirs: tuple[Path, ...]) -> Iterator[None]:
+    """Temporarily gunzip SNIPPY_CORE_INPUTS in each dir for snippy-core;
+    the plain copies made here are deleted again afterwards (also on error)."""
+    created: list[Path] = []
+    try:
+        for directory in genome_dirs:
+            for name in SNIPPY_CORE_INPUTS:
+                plain = directory / name
+                packed = directory / f"{name}.gz"
+                if plain.is_file() or not packed.is_file():
+                    continue
+                created.append(plain)
+                with gzip.open(packed, "rb") as source, plain.open("wb") as target:
+                    shutil.copyfileobj(source, target)
+        yield
+    finally:
+        for path in created:
+            path.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)

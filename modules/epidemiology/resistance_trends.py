@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import csv
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +42,19 @@ from scipy.stats import norm
 
 DEFAULT_EVIDENCE_LEVELS = ("established",)
 EXCLUDED_ELEMENT_TYPES = {"STRESS", "VIRULENCE"}
+# Catalog site named by position only (gyrA_N87): ref residue + position.
+POSITION_SITE = re.compile(r"^(?P<prefix>.+_)(?P<ref>[A-Z])(?P<pos>\d+)$")
+
+
+def _point_determinants(site_id: str, observed: str) -> list[str]:
+    """A position-only catalog site becomes one determinant per observed
+    non-reference residue (gyrA_N87 + "K" -> gyrA_N87K), the same name
+    AMRFinder gives that mutation -- so one mutation found by both tools is
+    counted once. Full-allele sites (rrl_A2143G) and others are kept."""
+    match = POSITION_SITE.match(site_id)
+    alleles = [a.strip() for a in observed.split(",") if a.strip()] if match else []
+    alleles = [a for a in alleles if a != match["ref"]] if match else []
+    return [f"{site_id}{a}" for a in alleles] or [site_id]
 MIN_GENOMES = 30
 MIN_YEARS = 4
 Z95 = 1.959963984540054
@@ -80,7 +94,8 @@ def resistance_by_genome(
 
     for call in point_calls:
         if call.get("status") == "resistant" and call.get("evidence", "") in evidence_levels:
-            add(call["genome_id"], call.get("drug_class", ""), call.get("site_id", ""))
+            for determinant in _point_determinants(call.get("site_id", ""), call.get("observed", "")):
+                add(call["genome_id"], call.get("drug_class", ""), determinant)
     return result
 
 

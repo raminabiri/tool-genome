@@ -91,3 +91,89 @@ def test_phase_progress_live_run_overrides_a_stale_done_marker(tmp_path, monkeyp
     assert progress[1]["status"] == "running"
     assert progress[1]["live"] is True
     assert progress[1]["current"] == 7710
+
+
+def test_phase_progress_shows_live_single_job_phase_from_its_command_line(tmp_path, monkeypatch):
+    """Real bug: phase 9 (one IQ-TREE job) logs no X/Y progress line, so the
+    dashboard showed the last logged phase (Variant calling 9479/9479) as
+    "running now" and phase 9 as "Pending". The process's own --phase wins."""
+    project_root = tmp_path / "demo"
+    log_path = project_root / "output" / "logs" / "pipeline.log"
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text(_line("Variant calling", 9479, 9479) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(app, "find_running_pipeline_pid", lambda: 12345)
+    monkeypatch.setattr(app, "running_pipeline_phase", lambda pid: 9)
+
+    progress = app.phase_progress(project_root)
+
+    assert progress[9]["status"] == "running"
+    assert progress[9]["live"] is True
+    assert progress[9]["current"] is None
+    assert progress[8]["live"] is False
+
+
+def test_running_pipeline_phase_is_none_for_a_process_without_phase_flag():
+    import os
+
+    assert app.running_pipeline_phase(os.getpid()) is None
+
+
+def test_iqtree_log_status_model_estimation_then_candidate_set():
+    lines = [
+        "1. Current log-likelihood: -56101326.693",
+        "12. Current log-likelihood: -56101233.199",
+        "Optimal log-likelihood: -56101233.184",
+        "Computing ML distances based on estimated model parameters...",
+        "|             INITIALIZING CANDIDATE TREE SET                      |",
+        "Generating 98 parsimony trees... ",
+    ]
+    status = app.iqtree_log_status(lines)
+    assert status["step"] == "3/5 Building candidate trees (parsimony)"
+    assert status["lnl"] == -56101233.184
+    assert status["iteration"] is None
+    assert status["last_line"] == "Generating 98 parsimony trees..."
+
+
+def test_iqtree_log_status_tree_search_iteration():
+    lines = [
+        "BETTER TREE FOUND at iteration 3: -56000000.5",
+        "Iteration 10 / LogL: -56000100.2 / Time: 3h:1m:2s (12h:5m:3s left)",
+    ]
+    status = app.iqtree_log_status(lines)
+    assert status["step"] == "5/5 Tree search + ultrafast bootstrap"
+    assert status["iteration"] == 10
+    assert status["lnl"] == -56000100.2
+    assert status["best_lnl"] == -56000000.5
+    assert (status["elapsed"], status["left"]) == ("3h:1m:2s", "12h:5m:3s")
+
+
+def test_iqtree_remaining_work_estimates_initial_nni_from_logged_durations():
+    from datetime import datetime
+
+    lines = [
+        "Time:    Wed Oct 21 00:56:21 2026",
+        "Parameters optimization took 7 rounds (1800.0 sec)",
+        "|             INITIALIZING CANDIDATE TREE SET                      |",
+        "Generating 98 parsimony trees... 1800.0 second",
+        "Do NNI search on 20 best initial trees",
+        "BETTER TREE FOUND at iteration 2: -56058755.512",
+    ]
+    status = app.iqtree_log_status(lines)
+    assert status["step"] == "4/5 NNI search on best initial trees"
+    assert (status["nni_trees"], status["nni_done"], status["nni_started_seconds"]) == (20, 2, 3600.0)
+    # NNI began 01:56:21; tree 2 logged 02:56:21 -> 30 min per tree.
+    rows = app.iqtree_remaining_work(status, datetime(2026, 10, 21, 3, 26, 21), datetime(2026, 10, 21, 2, 56, 21))
+    assert rows[0] == ("4/5 NNI search on best initial trees", "~3/20 trees done, ~8 h 30 min left (~30 min per tree)")
+    assert rows[1][0] == "5/5 Tree search + ultrafast bootstrap" and "≥ 50 h 00 min" in rows[1][1]
+
+
+def test_iqtree_remaining_work_uses_iqtree_estimate_during_tree_search():
+    from datetime import datetime
+
+    lines = ["|               OPTIMIZING CANDIDATE TREE SET                      |",
+             "Iteration 30 / LogL: -56000100.2 / Time: 3h:1m:2s (12h:5m:3s left)"]
+    status = app.iqtree_log_status(lines)
+    rows = app.iqtree_remaining_work(status, datetime.now(), datetime.now())
+    assert [step for step, _ in rows] == ["5/5 Tree search + ultrafast bootstrap", "Finalizing tree"]
+    assert "12h:5m:3s left" in rows[0][1]

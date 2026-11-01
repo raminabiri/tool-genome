@@ -1,128 +1,177 @@
-# PROGRESS (updated 2026-10-12 20:35)
+# PROGRESS (handoff 2026-10-30 17:15)
 
 ## 1. Current goal
-Finish the `helicobacter_pylori` 13-phase run (9,480 genomes) with CORRECT
-AMR data (point mutations + time/place) for a publishable resistance-trend
-analysis. Everything new must be organism-agnostic (user requirement: other
-bacteria too; H. pylori is only the first catalog).
+Finish `helicobacter_pylori` (9,480 genomes) for a Nature Communications
+paper: one story = global emergence/spread of AMR in H. pylori. Axes:
+(1) convergent origins on the tree + country antibiotic consumption,
+(2) population-aware GWAS on the pangenome, (3) ESM-2 scoring of rdxA/frxA
+missense (metronidazole). No wet lab. Code stays organism-agnostic; every
+phase resumes after a stop/reboot; dashboard must work without Claude.
+NOW: phase 11 (Panaroo, 2 batches) running; then 13, then 14-16.
 
 ## 2. Done so far
-- Phase 1 Annotation complete: 9,480/9,480 `valid=True` (Bakta light).
-- Main run (PID 201804, `--phases 1,2,3,4,5,6,7,9,10,11,12,13`) is in phase 2,
-  genome ~8,900/9,480 at 18:50; phases 3-13 follow automatically.
-- Disk: user deleted ~90 GB on 2026-10-08 (db.tar.xz, light tar+parts, pip
-  cache, Bakta *.svg). Now 201 GB free (78%). Kept png, embl, json, conda pkgs.
-- `guide/` folder (Persian, numbered): 01 run, 02 disk, 03 genome maps,
-  04 bugs/fixes, 05 AMR + trends. Update it with every new issue/fix.
-- `scripts/rebuild_genome_maps.sh`: rebuilds svg/png offline from .json (~7 s/genome).
-- AMR fix + new generic modules (see 3). Tested on a 40-genome scratch copy:
-  AMRFinderPlus 0 failures; gyrA calls match AMRFinderPlus exactly.
-- 23S/16S numbering verified on 400 real genomes: ref rrl 2058/2059 = H. pylori
-  A2142/A2143 (motif GACGG[A]AAGAC); A2143G 15%, A2142G 2.5%; neighbours invariant.
-- Tests: 683 passed (24 new).
-- RUNNING (detached): `scripts/rerun_amr.py --project helicobacter_pylori
-  --wait-for-file projects/helicobacter_pylori/output/amr/amr_report.tsv`
-  (PID 1541444, log `output/logs/amr_rerun.log`). Waits for the main run's
-  phase 2 to finish, then re-runs phase 2 only (~12-14 h), then trends + report.
+- Phases 1-10 and 12 DONE. Phase 9: IQ-TREE GTR+G4, 1,526 taxa, 244,476
+  parsimony-informative sites, LogL -56,047,114.4, UFBoot converged at
+  it.510 (corr 0.991), finished 2026-10-30 02:32. PFGE: 2 enzymes, 18,664
+  pattern groups.
+- Phase 11 RUNNING since 2026-10-30 16:23 in user unit `gp-phase11`
+  (MemoryMax 22G), batch 1/2 (763 genomes); at 16:59 anon 5.7 GiB.
+  Est. ~4 h/batch + merge, ~9-10 h total. Log: output/logs/pipeline.log.
+- Panaroo pilots (scratchpad, strict, -t 12): 100 g 519 s; 200 g 1,547 s;
+  400 g 4,873 s, peak anon 9.70 GiB near the END. Time ~n^1.66, memory
+  ~n^0.9 -> 1,525 in one run ~32 GiB (> cap). Merge test on same 200
+  genomes: 2x100+merge 2,162 s vs single 1,547 s; merged core 1213/shell
+  402/cloud 1699/total 3363 vs single 1181/447/1904/3585.
+- Phases 14-16 BUILT + tested, NOT RUN (user: only after Panaroo).
+  Envs: pyseer_env (pyseer 1.4.2), esm_env (torch 2.15 CPU, fair-esm 2.0.0;
+  ESM weights download on first run, ~2.5 GB).
+- Consumption table: projects/helicobacter_pylori/input/antibiotic_consumption.tsv
+  (+ _by_year): Klein et al. 2024 PNAS Dataset S1 (IQVIA, 67 countries,
+  2016-2023) / World Bank population -> DDD/1000/day. 33 of 54 countries
+  with >= 20 genomes (6,779 genomes); no Iran/Bhutan/Bangladesh; no
+  metronidazole class. Sanity: macrolide Sweden 0.63, Japan 3.3, Turkey 4.1.
+- Dashboard (system service `genomepipe-webapp`, port 8501): launches via
+  webapp/launcher.py (systemd-run --user, MemoryMax 22G, Restart=on-failure
+  x3, OOMPolicy=continue, run record output/logs/active_run.json cleared on
+  clean exit or Stop); always autorefreshes (4 s live / 30 s idle); live
+  phase pages show memory (anon) + last log lines; IQ-TREE panel.
+  All 16 pages render (Streamlit AppTest, no exceptions). Linger=yes.
+- Metadata: tree genomes country 94% / year 47%; all 9,480: 92% / 69%.
+- Dereplication useless for H. pylori: 1,519 unique -> 1,383 at <=1000 SNPs.
+- Tests: 739 passed (`.venv/bin/python -m pytest -q`).
+- Git: branch `agent/phase-2-6-integrated`, pushed to 01e9d3f; everything
+  below is UNCOMMITTED.
 
-- 2026-10-12: RESUME for phases 3-7 (+10): per-genome outputs were saved
-  but always recomputed, so a reboot restarted phase 3 at genome 1 (~2000
-  done were redone). NEW `modules/utils/step_reuse.py` (`StepReuse`, ledger
-  `_completed.txt` per output dir, pre-ledger dirs bootstrapped from files
-  on disk except the newest = possibly partial). `runner.py` param
-  `reuse_existing_outputs`; set True in stage_virulence/TA/defense/
-  mobile_elements/typing/plasmid_hgt. Tests 689 passed (6 new,
-  `tests/utils/test_step_reuse.py`). guide/04 item 11.
-- `rerun_amr.py` (PID 1541444) died 2026-10-09 22:57 at 4420/9480; the
-  user's later phase 2-13 run (new code) finished phase 2. Phase 3 is now
-  running from the dashboard (PID 12548, `--phase 3`, OLD code) - user
-  must stop + restart it from the dashboard to get the resume.
-
-- 2026-10-12: Resume verified live (phase 3 jumped to ~2200 in minutes).
-- IslandPath fix: Dimob closes its .ptt after contig 1 (GenomeUtils.pm),
-  so drafts were analysed on contig 1 only (774/2003 empty, rest partial;
-  old "612443..26349" was a junction-spanning island). Wrapper now merges
-  contigs (Biopython) -> runs Dimob -> maps back; new `*.islands.tsv`
-  (island_id, contig, start, end, end_contig, length); old `*.islands.txt`
-  are wrong and ignored. Verified on 3 real genomes (draft 0->3, 1->5,
-  complete 1->1 identical). pathogenicity_islands.tsv has contig columns.
-- IQ-TREE resume: `execute_iqtree` drops -redo when ckp.gz newer than the
-  alignment; "previous run successfully finished" + treefile -> rc 0.
-- Tests 696 passed. Committed + pushed on agent/phase-2-6-integrated
-  projects/ fully untracked (user: only code/pipeline in git, never any organism metadata or results); catalog reference_genes.fna now tracked.
-- No resume possible inside single whole-collection jobs: phase 11
-  Panaroo, 12 PFGE, 13 Integration (rerun from start if stopped). Phase 8
-  snippy has no per-genome resume (not in this project's run list).
+- 2026-10-30 night: phase 11 batch 1 (763) OOM-killed twice at 22G
+  (18:40, 21:55). Attempt 3 started 22:18 with live override
+  `set-property --runtime MemoryMax=27G MemorySwapMax=6G` (Chrome closed).
+  Watcher unit `gp-phase11-watch` (scratchpad phase11_fallback.sh, log
+  phase11_fallback.log): on OOM it moves pangenomics/batches ->
+  batches_oom_763_HHMM, sets PANAROO_BATCH_SIZE=510, relaunches via
+  launcher with 27G. NOTE: manifest is reused when the genome SET matches,
+  so changing batch size alone does NOT re-split (must move manifest).
+- 2026-10-31: with 27G+6G swap BOTH batches finished (batch_00 02:53,
+  batch_01 07:28; peak 26.8G RAM + 4.1G swap). panaroo-merge (07:28) was
+  OOM-killed at 13:51 (peak 27G + swap 4.9G). Watcher stopped by hand
+  before it could move the finished batches. Unit gp-phase11 left hanging
+  (main python + orphan loky workers, 0.7G; capture_output pipe held by
+  orphans => subprocess.run hangs after OOM).
+- 14:40 merge retry: new PANAROO_MERGE_THREADS=4 (PanarooConfig.merge_threads,
+  runner pangenomics_merge_threads; test added, 740 passed). Relaunched via
+  launcher with 27G + runtime MemorySwapMax=6G; both batches reused.
+  If OOM again: try panaroo-merge --merge_paralogs (must go in Methods).
+- 11-01 06:47: merge at final clean stage (where it OOM'd before),
+  panaroo-merge main proc RSS 25 GiB (threads do NOT lower this peak).
+  User added temp swap /swap2.img 16G (not in fstab; remove later:
+  `sudo swapoff /swap2.img && sudo rm /swap2.img`); unit MemorySwapMax=20G.
+- 11-01 07:27: merge OOM AGAIN at 27G RAM + 20G swap (both at cap) =>
+  panaroo-merge of 2x763 needs > 47 GiB; dead end on this machine. Unit
+  hangs again (orphans). Proposed: phase 15 on unitigs (unitig-caller;
+  AMR in Hp is mostly point mutations), pangenome via PPanGGOLiN or
+  per-batch Panaroo -- awaiting user decision.
+- 11-01 14:37 (user: "do what you think best"): switched phase 11 to
+  PPanGGOLiN (new modules/pangenomics/ppanggolin_screen.py, runner
+  pangenomics_tool, PANGENOME_TOOL="ppanggolin"; env ppanggolin_env 2.3.2;
+  pilot 100 genomes 37 s / 0.95 GB; core 1,169 vs Panaroo ~1,180, cloud
+  larger). Phase 15 now unitig GWAS by default (unitig-caller 1.3.2 in
+  unitig_env; pyseer --kmers; prereq 15<-9). Runner logs non-zero
+  pangenome exit as ERROR (137 = likely OOM). 744 tests passed.
+  Phase 11 relaunched 14:37 (22G cap; anon ~8 GiB at clustering).
+  Panaroo batch outputs kept in pangenomics/batches (could delete later).
+- 11-01 14:58: PHASE 11 DONE (PPanGGOLiN, 1,526 genomes, 7.5 min). First
+  try OOM'd only in `all`'s forked flat-file writers (~9 GiB each); fixed:
+  `all --no_flat_files` + `write_pangenome -c 1` (745 tests). Result: core
+  1,155 / soft 82 / shell 404 / cloud 12,642 / total 14,283; unique 6,152
+  (likely many fragments from drafts -- check before interpreting).
+  PPanGGOLiN partitions: persistent 1,244 / shell 1,012 / cloud 12,027.
+  Leftover panaroo-merge temp dirs pangenomics/tmpd06zuhve, tmpglwl5aji.
+- 11-01 16:51: phases 13 + 14 DONE. Fixed Fisher OverflowError
+  (modules/utils/association.py: int sum; test vs scipy; 746 passed).
+  Phase 14: 19 determinants, 2 clonal / 16 repeated. rrl_A2143G 222
+  carriers, 172 gains, ratio 0.88 (repeated; largest clade 8).
+  Clonal: pbp1a_S543R (333, ratio 0.44, clade 123 Spain/Chile/Portugal/
+  Colombia -- maybe lineage marker, not AMR: review), gyrA_N87 (ratio 0.66,
+  clade 64 USA/Colombia). gyrA_D91/N87 position rows overlap allele rows.
+  Consumption (33 countries): BL rho 0.37 p 0.033, QUIN 0.35 p 0.045,
+  MAC 0.28 p 0.11, TET ~0; none survive 4-test Bonferroni; rho and OR
+  disagree in sign for MAC/QUIN (check); RIFAMYCIN rho empty.
+  Phase 13 cross-layer tests trivial (AMR/virulence in ~all genomes).
 
 ## 3. Files changed (uncommitted)
-- NEW `modules/amr/amrfinder_support.py`: DB resolve (explicit > env
-  `GENOMEPIPE_AMRFINDER_DB` > Bakta-light bundle > full Bakta > conda default);
-  organism -> AMRFinderPlus name (species, then genus, else None) via taxgroup.tsv.
-- NEW `modules/amr/point_mutations.py`: catalog-driven blastn screen
-  (substitution / region / loss_of_function), multi-copy aware, per-genome
-  resumable call files, ref-base validation on catalog load.
-- NEW `modules/amr/mutation_catalogs/Helicobacter_pylori/{catalog.tsv,
-  reference_genes.fna,README.md}` (ref 26695, GCF_000008525.1).
-- NEW `modules/epidemiology/sample_metadata.py` (user sample_metadata.tsv >
-  biosample_metadata.tsv; GCA<->GCF twin; date ranges <=3 y; years <1950 dropped).
-- NEW `modules/epidemiology/resistance_trends.py` (Wilson CI, IRLS logistic,
-  ALL / ALL_adjusted (country FE) / per country, projection with CI).
-- `modules/epidemiology/metadata.py`: `country` field + column.
-- `modules/core/runner.py`: params `amr_mutation_catalog`, `reuse_existing_amr`;
-  WARNING on AMRFinderPlus failure; result fields `amr_failed`,
-  `point_mutation_hits_found`; writes `amr/point_mutation_calls.tsv`.
-- `run_full_pipeline_phased.py`: `stage_amr` passes organism/DB/catalog/reuse,
-  then `stage_resistance_trends`; `refresh_epi_metadata` before integration.
-- `modules/core/cli.py`: same AMR resolution for the interactive path.
-- NEW `run_resistance_trends.py`, `scripts/rerun_amr.py`,
-  `scripts/build_mutation_reference.py`, `scripts/rebuild_genome_maps.sh`.
-- Tests: NEW `tests/amr/test_amrfinder_support.py`, `test_point_mutations.py`,
-  `tests/epidemiology/test_sample_metadata.py`, `test_resistance_trends.py`;
-  `tests/epidemiology/test_epi_metadata.py` (country column).
-- `guide/*` (new), `PROGRESS.md`.
+- New: webapp/launcher.py, webapp/genomepipe-resume.service,
+  modules/epidemiology/resistance_emergence.py (phase 14),
+  modules/gwas/pyseer_screen.py (15), modules/ml_prediction/protein_lm.py +
+  esm_score.py (16), scripts/ufboot_from_checkpoint.py,
+  scripts/build_consumption_table.py; tests for each (epidemiology, gwas,
+  ml_prediction, webapp/test_phase_launch).
+- webapp/app.py: launcher wiring, live-run panel, IQ-TREE panel, consumption
+  upload on phase 14 page, Working page stage fix, autorefresh.
+- run_full_pipeline_phased.py: phases 14-16 (labels, stages, builder),
+  PANAROO_BATCH_SIZE=765, phylogeny settings.
+- modules/core/pipeline_phases.py (16 phases, prereqs 14<-9, 15<-11, 16<-2),
+  modules/docx_report.py (Persian labels), modules/core/runner.py
+  (pangenomics_batch_size, phylogeny_bootstrap_convergence=0.95,
+  phylogeny_max_iterations, snp-sites, -mem/-m).
+- modules/pangenomics/panaroo_screen.py: --remove-invalid-genes,
+  execute_panaroo_batched (fixed-seed shuffle, manifest.tsv, per-batch
+  .panaroo_done, panaroo-merge).
+- modules/phylogenomics/iqtree_screen.py: -bcor/-nm, resume drops -redo and
+  reruns the args of the last `Command:` line in tree.log.
+- Phase 8/9 earlier: step_reuse.py (ledger_dir), snippy_{screen,core}.py,
+  snp_sites.py (.done marker). Tests updated for 16 phases.
 
 ## 4. Key decisions and rejected approaches
-- Generic catalog engine instead of H. pylori code: user wants all bacteria.
-- Own blastn catalog instead of RGI: RGI not installed; AMRFinderPlus lacks
-  H. pylori 23S/16S/rdxA/frxA; catalog runs offline.
-- Evidence levels: `established` counted in trends; `candidate` (rpoB region,
-  rdxA/frxA LoF) only with `--include-candidate`. Reason: frxA "L39*" in ~55%
-  and rpoB V538I look like natural polymorphisms.
-- abricate/CARD hits excluded from trends: gene presence (e.g. hp1181 efflux,
-  found in every genome) is not resistance.
-- Re-run phase 2 in a separate process after the main run's phase 2 instead
-  of stopping the main run: no lost progress; the two never write amr/ at once.
-- No statsmodels (not installed): own IRLS logistic + scipy normal p-values.
-- Keep png (paper figures), embl (ENA submission), json (map rebuild).
-- Bakta light for the remaining annotation (full DB I/O-bound, ~5 min/genome).
-- Keep `tools/bakta_db/extracted/` (84 GB): full mode + TA phase `pfam.h3m`.
+- Git holds ONLY code + pipeline assets (user rule; never projects/).
+- Panaroo: 2 batches (user choice over my 3-batch advice: closer to a single
+  run; accepts losing ~8 h if OOM). Rejected: single run (~32 GiB, OOM near
+  end, no resume); 4 batches (more merge loss); all 9,480 drafts in 700-batches
+  (~2 days + unknown merge, fragmented genes inflate cloud).
+- UFBoot -bcor 0.95 default for NEW projects (0.99 cost days); current tree
+  kept 0.99. Rejected: changing args mid-run (IQ-TREE then keeps only the
+  initial tree; tested), stopping early (UFBoot written only at the end).
+- IQ-TREE over FastTree; fixed GTR+G4 (ModelFinder ignores -mem, ~49 GB).
+- MemoryMax=22G (OS/desktop ~6 GB). OOMPolicy=continue: no 3x 4-h retries.
+- Phase 14 parsimony: midpoint root, root susceptible, 200 shuffles;
+  pattern = clonal spread (p<0.05, ratio<0.5) / repeated (ratio>=0.8).
+- Phase 16: wild-type-marginal ESM LLR, threshold -7 (heuristic, unvalidated).
+- Consumption: PNAS 2024 by-class data over WHO GLASS (dashboard only).
+- One Nature Comms paper with all three axes + a separate software paper;
+  no salami slicing. Manuscript: do not start without go-ahead.
 
 ## 5. Known bugs
-- Main run's own phase 2 output is still the OLD broken one (process loaded
-  old code): no AMRFinderPlus results, only abricate. Fixed by the re-run.
-- `annotation_qc_pass=0, annotation_qc_fail=9480` in every reuse-path phase
-  summary (pre-existing, seen in pipeline.log); real outputs look fine. Unexplained.
-- frxA_LoF "L39*" in ~55% of genomes -> probably not resistance; catalog row
-  needs expert review (also rpoB RRDR region row).
-- Re-run and main-run phases 3+ both rewrite shared summary files
-  (qc_report.tsv, annotation_summary.tsv) - identical content, small race risk.
-- Environmental: GNOME suspend, "Happ" VPN flapping, ollama load, full disk
-  (`OSError: [Errno 28] No space left on device` in `modules/qc/qc_report.py`
-  line 49, 2026-10-07) can kill runs.
+- Boot resume service not enabled (`systemctl --user is-enabled
+  genomepipe-resume.service` -> `not-found`); classifier blocked
+  "[Unauthorized Persistence]". User must run:
+  `cp webapp/genomepipe-resume.service ~/.config/systemd/user/ &&
+   systemctl --user daemon-reload && systemctl --user enable genomepipe-resume.service`
+- Launch success/warning message is erased by the immediate st.rerun().
+- `find_running_pipeline_pid` / `pkill -f` match any cmdline containing the
+  pattern; a `pkill -f` killed its own Monitor shell (exit 144).
+- fconst sanity: invariant-site GC 29% vs reference 38.5%; check `snp-sites -C`.
+- `annotation_qc_pass=0, annotation_qc_fail=9480` in reuse-path summaries.
+- frxA_LoF "L39*" in ~55% of genomes; frxA/rdxA/rpoB catalog rows need review.
+- MLST 7,468/9,480 `ST=-`; 51.6% of islands span a contig junction. Unverified.
+- Past IQ-TREE OOM: `ERROR: Not enough memory, allocation of 48860895872
+  bytes failed (bad_alloc)`; kernel `Out of memory: Killed process (iqtree)`.
+- Environmental: reboots/power loss, `OSError: [Errno 28] No space left on
+  device` (qc_report.py:49) once; disk now 206 GB free.
 
-## 6. Next steps (priority order)
-0. Running phase 3 (PID 22936, started 20:38) uses OLD IslandPath code:
-   user must stop + restart phase 3 once more; VFDB results are reused,
-   IslandPath is recomputed for all 9480 (~4 s each, ~11 h total).
-0b. Optionally delete old `virulence/islandpath/*.islands.txt`.
-1. Check `tail output/logs/amr_rerun.log` and `grep FAILED` in it; confirm it
-   started after main phase 2 and finishes (`Resistance trends:` line).
-2. Review `output/resistance_trends/trends.tsv` + `prevalence_by_year.tsv` and
-   `amr/point_mutation_calls.tsv` (A2143G ~15%, gyrA ~19%/8% expected).
-3. Investigate `annotation_qc_fail=9480` in reuse path (`runner.py`, annotation QC).
-5. Expert review of `Helicobacter_pylori/catalog.tsv`; decide frxA/rpoB rows.
-6. Add sampling-bias weights (1/cluster size from phylogeny, phase 9) to
-   `run_resistance_trends(weights=...)` once the tree exists.
-7. Add a catalog for a second organism (e.g. Campylobacter) to prove genericity.
-8. Update bilingual README (fa/en) for AMR catalog + trends features.
-9. Manuscript-writing feature: deferred; do not start without go-ahead.
+- OOM'd Panaroo (returncode 137) is logged as "finished" with zeros, not
+  as a failure.
+- Dashboard (pre-18:35) showed only 13 phases: service needs restart after
+  changes to imported modules (Streamlit reloads only app.py).
+- MLST `ST=-` is mostly biology (novel alleles 4,190; partial 2,669;
+  new combos 290; missing 319). Proposed: PopPUNK/fastbaps populations,
+  MLST reason column -- awaiting go-ahead.
+
+## 6. Next steps (priority order, one session each)
+1. (phase 11 done) User sudo: remove /swap2.img; restart genomepipe-webapp.
+2. Review phase 14: pbp1a_S543R lineage vs AMR, gyrA position-vs-allele
+   double counting, rho/OR sign disagreement, empty RIFAMYCIN rho.
+3. Phase 15 GWAS (pyseer) -- check hits against the tree for lineage effects.
+4. Phase 16 ESM (first run downloads weights); compare missense-LoF calls
+   with any published metronidazole MIC data.
+5. Commit + push all code (code only), then Docker packaging plan for students.
+6. Fix data issues before writing: ST=-, frxA L39*, junction islands,
+   annotation_qc counters, fconst GC.
+7. Show launch notice after rerun; pgrep false positives.

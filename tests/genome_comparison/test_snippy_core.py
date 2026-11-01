@@ -30,6 +30,16 @@ def test_plan_snippy_core_builds_command(tmp_path: Path):
     assert str(dirs[1]) in plan.command
 
 
+def test_plan_snippy_core_uses_absolute_paths(tmp_path: Path, monkeypatch):
+    # snippy-core runs with cwd=output_dir, so relative paths broke it (rc 2).
+    monkeypatch.chdir(tmp_path)
+    config = SnippyCoreConfig(output_root=Path("core"))
+    plan = plan_snippy_core(Path("ref.gbff"), (Path("snippy/G001"),), config)
+
+    assert str(tmp_path / "ref.gbff") in plan.command
+    assert str(tmp_path / "snippy" / "G001") in plan.command
+
+
 def test_plan_snippy_core_wraps_conda_env(tmp_path: Path):
     config = SnippyCoreConfig(output_root=tmp_path / "core", conda_env="snippy_env")
     plan = plan_snippy_core(tmp_path / "ref.fna", (tmp_path / "G001",), config)
