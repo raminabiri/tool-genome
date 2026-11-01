@@ -39,8 +39,7 @@ NOW: phase 11 (Panaroo, 2 batches) running; then 13, then 14-16.
 - Metadata: tree genomes country 94% / year 47%; all 9,480: 92% / 69%.
 - Dereplication useless for H. pylori: 1,519 unique -> 1,383 at <=1000 SNPs.
 - Tests: 739 passed (`.venv/bin/python -m pytest -q`).
-- Git: branch `agent/phase-2-6-integrated`, pushed to 01e9d3f; everything
-  below is UNCOMMITTED.
+- Git: branch `agent/phase-2-6-integrated`, pushed to 01e9d3f; see 11-01 notes for latest commit.
 
 - 2026-10-30 night: phase 11 batch 1 (763) OOM-killed twice at 22G
   (18:40, 21:55). Attempt 3 started 22:18 with live override
@@ -96,6 +95,17 @@ NOW: phase 11 (Panaroo, 2 batches) running; then 13, then 14-16.
   MAC 0.28 p 0.11, TET ~0; none survive 4-test Bonferroni; rho and OR
   disagree in sign for MAC/QUIN (check); RIFAMYCIN rho empty.
   Phase 13 cross-layer tests trivial (AMR/virulence in ~all genomes).
+- 11-01 17:08: phase 14 fixes + rerun. Position-only catalog sites now
+  named by observed allele (gyrA_N87+K -> gyrA_N87K) so AMRFinder POINTX and
+  catalog calls merge (resistance_trends._point_determinants). Consumption:
+  OR 95% CI columns, "no variation" note (RIFAMYCIN: 0 resistant), weighting
+  caveat. Now 20 determinants, 2 clonal (pbp1a_S543R, catA1). gyrA_N87T
+  ratio 0.55, clade 22 USA. MACROLIDE OR 0.84 (0.78-0.90) vs rho +0.28:
+  China (1,304 genomes, 36% resistant, consumption 0.52 DID -- implausibly
+  low, likely IQVIA hospital-only panel). Without China: MAC rho 0.38
+  p 0.031; QUIN 0.39 p 0.028; BL 0.31 p 0.083. Decision needed on China.
+- Committed e1f8c32 + pushed (branch agent/phase-2-6-integrated). GitHub repo
+  renamed to tool-genome; origin URL updated.
 
 ## 3. Files changed (uncommitted)
 - New: webapp/launcher.py, webapp/genomepipe-resume.service,
@@ -166,8 +176,8 @@ NOW: phase 11 (Panaroo, 2 batches) running; then 13, then 14-16.
 
 ## 6. Next steps (priority order, one session each)
 1. (phase 11 done) User sudo: remove /swap2.img; restart genomepipe-webapp.
-2. Review phase 14: pbp1a_S543R lineage vs AMR, gyrA position-vs-allele
-   double counting, rho/OR sign disagreement, empty RIFAMYCIN rho.
+2. Phase 14 open: pbp1a_S543R lineage marker vs AMR (NCBI AMRFinder POINTX
+   row); China consumption (exclude / sensitivity?).
 3. Phase 15 GWAS (pyseer) -- check hits against the tree for lineage effects.
 4. Phase 16 ESM (first run downloads weights); compare missense-LoF calls
    with any published metronidazole MIC data.
