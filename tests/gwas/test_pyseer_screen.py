@@ -119,6 +119,8 @@ def test_finished_class_is_not_rerun_but_still_summarised(tmp_path: Path, monkey
         raise AssertionError("pyseer must not rerun a finished class")
     monkeypatch.setattr(gwas, "pyseer_command", refuse)
 
-    summary = gwas.run_pyseer_gwas(tmp_path, conda_env=None, min_cases=2)
+    lines = []
+    summary = gwas.run_pyseer_gwas(tmp_path, conda_env=None, min_cases=2, log=lines.append)
     assert summary.hits == 1
     assert "MACROLIDE\tACGT" in (gwas_dir / "significant_hits.tsv").read_text()
+    assert lines == ["GWAS: 1/1 MACROLIDE already done, reusing"]

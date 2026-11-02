@@ -177,3 +177,15 @@ def test_iqtree_remaining_work_uses_iqtree_estimate_during_tree_search():
     rows = app.iqtree_remaining_work(status, datetime.now(), datetime.now())
     assert [step for step, _ in rows] == ["5/5 Tree search + ultrafast bootstrap", "Finalizing tree"]
     assert "12h:5m:3s left" in rows[0][1]
+
+
+def test_gwas_class_progress_counts_markers_against_phenotype_columns(tmp_path):
+    from webapp.app import gwas_class_progress
+    gwas = tmp_path / "output" / "gwas"
+    gwas.mkdir(parents=True)
+    assert gwas_class_progress(tmp_path) is None
+    (gwas / "phenotypes.tsv").write_text("samples\tMACROLIDE\tQUINOLONE\tTETRACYCLINE\n")
+    assert gwas_class_progress(tmp_path) == (0, 3)
+    (gwas / "MACROLIDE.done").write_text("")
+    (gwas / "QUINOLONE.done").write_text("")
+    assert gwas_class_progress(tmp_path) == (2, 3)

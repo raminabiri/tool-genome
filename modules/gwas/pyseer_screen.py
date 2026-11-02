@@ -216,6 +216,7 @@ def run_pyseer_gwas(
     evidence_levels: tuple[str, ...] = DEFAULT_EVIDENCE_LEVELS,
     variants: str = "unitigs",
     unitig_conda_env: str | None = "unitig_env",
+    log=None,
 ) -> GwasSummary:
     """variants: "unitigs" (assemblies in output/standardized) or "genes"
     (output/pangenomics/gene_presence_absence.Rtab)."""
@@ -240,6 +241,8 @@ def run_pyseer_gwas(
         samples = sorted(g for g in tree_names if (assembly_dir / f"{g}.fna").is_file())
         if not samples:
             raise FileNotFoundError(f"no tree genome has an assembly in {assembly_dir} -- run Standardization first")
+        if log and not (out / "unitigs.pyseer").is_file():
+            log(f"GWAS: calling unitigs over {len(samples)} assemblies...")
         variant_file = call_unitigs(samples, assembly_dir, out, cpus, unitig_conda_env)
     names, matrix = similarity_matrix(tree)
     keep = [i for i, n in enumerate(names) if n in set(samples)]
@@ -257,7 +260,7 @@ def run_pyseer_gwas(
 
     annotations = read_annotations(output_root / "pangenomics" / "gene_presence_absence.csv")
     summaries, hits = [], []
-    for cls in classes:
+    for index, cls in enumerate(classes, 1):
         cases = sum(1 for g in samples if cls in resistance.get(g, {}))
         controls = len(samples) - cases
         if min(cases, controls) < min_cases:
@@ -270,7 +273,12 @@ def run_pyseer_gwas(
         # the class it was on. The marker is written after a clean exit, so a
         # half-written result is never mistaken for a finished one.
         done = out / f"{cls}{CLASS_DONE}"
-        if not done.is_file():
+        if done.is_file():
+            if log:
+                log(f"GWAS: {index}/{len(classes)} {cls} already done, reusing")
+        else:
+            if log:
+                log(f"GWAS: {index}/{len(classes)} {cls} ({cases} cases, {controls} controls)...")
             with result.open("w", encoding="utf-8") as handle:
                 completed = subprocess.run(
                     pyseer_command(phenotypes, cls, variant_file, out / "similarity.tsv",

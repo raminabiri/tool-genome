@@ -608,7 +608,8 @@ def stage_resistance_emergence(config: Path, full_ids: tuple[str, ...]) -> None:
 def stage_gwas(config: Path) -> None:
     """pyseer LMM: Panaroo genes x genotypic resistance per drug class,
     corrected with the tree (modules/gwas/pyseer_screen.py)."""
-    summary = run_pyseer_gwas(config.parents[1], conda_env="pyseer_env", cpus=CPUS)
+    summary = run_pyseer_gwas(config.parents[1], conda_env="pyseer_env", cpus=CPUS,
+                              log=lambda message: print(message, flush=True))
     print(f"GWAS: {summary.phenotypes} phenotype(s) tested, {summary.hits} significant gene(s); "
           f"output: {summary.output_dir}")
 

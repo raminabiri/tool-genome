@@ -59,6 +59,7 @@ from modules.core.pipeline_phases import (  # noqa: E402
 )
 from modules.core.qc_cache import cache_path as qc_cache_path_for, load_qc_cache  # noqa: E402
 from modules.docx_report import write_docx_report  # noqa: E402
+from modules.gwas.pyseer_screen import CLASS_DONE  # noqa: E402
 from modules.download.biosample_metadata import load_biosample_metadata_as_epi_raw  # noqa: E402
 from modules.download.manifest import load_manifest, summarize_by_source  # noqa: E402
 from modules.ml_prediction.classifier import MODEL_BUILDERS, train_and_evaluate  # noqa: E402
@@ -492,10 +493,28 @@ def _unit_anon_memory(unit: str) -> int | None:
     return None
 
 
+def gwas_class_progress(project_root: Path) -> tuple[int, int] | None:
+    """(finished, total) drug classes of a GWAS run, from the per-class
+    markers pyseer_screen writes -- pyseer itself reports no progress and
+    one class takes hours. None before the phenotypes file exists."""
+    gwas = project_root / "output" / "gwas"
+    phenotypes = gwas / "phenotypes.tsv"
+    if not phenotypes.is_file():
+        return None
+    with phenotypes.open(encoding="utf-8") as handle:
+        total = len(handle.readline().rstrip("\n").split("\t")) - 1
+    return len(list(gwas.glob(f"*{CLASS_DONE}"))), max(total, 0)
+
+
 def _render_live_run(project_root: Path, phase_number: int, show_log: bool = True) -> None:
-    """Last pipeline.log lines and memory for a running single-job phase
-    (e.g. Panaroo batches), which log no X/Y progress of their own."""
+    """Memory, and for GWAS the finished drug classes, for a running
+    single-job phase that logs no X/Y progress of its own."""
     gib = 1024 ** 3
+    if phase_number == 15:
+        progress = gwas_class_progress(project_root)
+        if progress is not None and progress[1]:
+            done, total = progress
+            st.progress(done / total, text=f"GWAS: {done} of {total} drug class(es) finished")
     for unit in (f"{PHASE_UNIT_PREFIX}{phase_number}", f"{PHASE_UNIT_PREFIX}s"):
         memory = service_memory(unit)
         if memory and memory["current"] is not None and memory["max"]:
