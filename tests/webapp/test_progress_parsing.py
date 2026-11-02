@@ -179,13 +179,24 @@ def test_iqtree_remaining_work_uses_iqtree_estimate_during_tree_search():
     assert "12h:5m:3s left" in rows[0][1]
 
 
-def test_gwas_class_progress_counts_markers_against_phenotype_columns(tmp_path):
+def test_gwas_class_progress_counts_only_the_classes_pyseer_runs(tmp_path):
     from webapp.app import gwas_class_progress
     gwas = tmp_path / "output" / "gwas"
     gwas.mkdir(parents=True)
     assert gwas_class_progress(tmp_path) is None
-    (gwas / "phenotypes.tsv").write_text("samples\tMACROLIDE\tQUINOLONE\tTETRACYCLINE\n")
-    assert gwas_class_progress(tmp_path) == (0, 3)
+    # RARE has 3 cases, below MIN_CASES, so pyseer skips it and it never
+    # gets a marker -- it must not count towards the total either.
+    rows = ["samples\tMACROLIDE\tQUINOLONE\tRARE"]
+    for index in range(60):
+        rows.append("\t".join([
+            f"g{index}",
+            "1" if index < 25 else "0",
+            "1" if index < 25 else "0",
+            "1" if index < 3 else "0",
+        ]))
+    (gwas / "phenotypes.tsv").write_text("\n".join(rows) + "\n")
+    assert gwas_class_progress(tmp_path) == (0, 2)
     (gwas / "MACROLIDE.done").write_text("")
+    assert gwas_class_progress(tmp_path) == (1, 2)
     (gwas / "QUINOLONE.done").write_text("")
-    assert gwas_class_progress(tmp_path) == (2, 3)
+    assert gwas_class_progress(tmp_path) == (2, 2)

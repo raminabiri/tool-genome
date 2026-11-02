@@ -265,6 +265,8 @@ def run_pyseer_gwas(
         controls = len(samples) - cases
         if min(cases, controls) < min_cases:
             summaries.append(PhenotypeSummary(cls, cases, controls, 0, "", 0, f"skipped: < {min_cases} cases or controls"))
+            if log:
+                log(f"GWAS: {index}/{len(classes)} {cls} skipped ({cases} cases, {controls} controls)")
             continue
         patterns = out / f"{cls}.patterns.txt"
         result = out / f"{cls}.pyseer.tsv"

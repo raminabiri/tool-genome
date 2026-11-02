@@ -59,7 +59,7 @@ from modules.core.pipeline_phases import (  # noqa: E402
 )
 from modules.core.qc_cache import cache_path as qc_cache_path_for, load_qc_cache  # noqa: E402
 from modules.docx_report import write_docx_report  # noqa: E402
-from modules.gwas.pyseer_screen import CLASS_DONE  # noqa: E402
+from modules.gwas.pyseer_screen import CLASS_DONE, MIN_CASES  # noqa: E402
 from modules.download.biosample_metadata import load_biosample_metadata_as_epi_raw  # noqa: E402
 from modules.download.manifest import load_manifest, summarize_by_source  # noqa: E402
 from modules.ml_prediction.classifier import MODEL_BUILDERS, train_and_evaluate  # noqa: E402
@@ -496,14 +496,28 @@ def _unit_anon_memory(unit: str) -> int | None:
 def gwas_class_progress(project_root: Path) -> tuple[int, int] | None:
     """(finished, total) drug classes of a GWAS run, from the per-class
     markers pyseer_screen writes -- pyseer itself reports no progress and
-    one class takes hours. None before the phenotypes file exists."""
+    one class takes hours. The total counts only the classes pyseer runs:
+    a class with fewer than MIN_CASES cases or controls is skipped and
+    never gets a marker (H. pylori: 2 of 6). None before the phenotypes
+    file exists."""
     gwas = project_root / "output" / "gwas"
     phenotypes = gwas / "phenotypes.tsv"
     if not phenotypes.is_file():
         return None
     with phenotypes.open(encoding="utf-8") as handle:
-        total = len(handle.readline().rstrip("\n").split("\t")) - 1
-    return len(list(gwas.glob(f"*{CLASS_DONE}"))), max(total, 0)
+        header = handle.readline().rstrip("\n").split("\t")[1:]
+        cases = [0] * len(header)
+        controls = [0] * len(header)
+        for line in handle:
+            for index, value in enumerate(line.rstrip("\n").split("\t")[1:]):
+                if index >= len(header):
+                    break
+                if value == "1":
+                    cases[index] += 1
+                elif value == "0":
+                    controls[index] += 1
+    total = sum(1 for index in range(len(header)) if min(cases[index], controls[index]) >= MIN_CASES)
+    return len(list(gwas.glob(f"*{CLASS_DONE}"))), total
 
 
 def _render_live_run(project_root: Path, phase_number: int, show_log: bool = True) -> None:
