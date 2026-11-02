@@ -18,6 +18,7 @@ Outputs (output/gwas/):
     phenotypes.tsv                 genome x drug class (0/1)
     similarity.tsv                 phylogenetic similarity matrix
     unitigs.pyseer                 unitig-caller calls, sample names = genome ids
+    <DRUG_CLASS>.done              marker: that class's pyseer run finished
     gene_presence_absence.Rtab     (genes mode) pangenome's, names = genome ids
     <DRUG_CLASS>.pyseer.tsv        full pyseer output per phenotype
     significant_hits.tsv           all phenotypes, hits below threshold,
@@ -47,6 +48,7 @@ MIN_CASES = 20
 ALPHA = 0.05
 PANAROO_SAMPLE_PREFIX = "genome_"
 ASSEMBLY_SUFFIXES = (".fna", ".fasta", ".fa")
+CLASS_DONE = ".done"
 
 
 def similarity_matrix(tree: Tree) -> tuple[list[str], np.ndarray]:
@@ -263,16 +265,23 @@ def run_pyseer_gwas(
             continue
         patterns = out / f"{cls}.patterns.txt"
         result = out / f"{cls}.pyseer.tsv"
-        with result.open("w", encoding="utf-8") as handle:
-            completed = subprocess.run(
-                pyseer_command(phenotypes, cls, variant_file, out / "similarity.tsv",
-                               patterns, cpus, conda_env, kmers=variants != "genes"),
-                stdout=handle, stderr=subprocess.PIPE, text=True,
-            )
-        if completed.returncode != 0:
-            summaries.append(PhenotypeSummary(cls, cases, controls, 0, "", 0,
-                                              f"pyseer failed: {completed.stderr.strip()[-300:]}"))
-            continue
+        # One pyseer run per class takes hours over millions of unitigs, so a
+        # finished class is marked and kept: an interrupted phase redoes only
+        # the class it was on. The marker is written after a clean exit, so a
+        # half-written result is never mistaken for a finished one.
+        done = out / f"{cls}{CLASS_DONE}"
+        if not done.is_file():
+            with result.open("w", encoding="utf-8") as handle:
+                completed = subprocess.run(
+                    pyseer_command(phenotypes, cls, variant_file, out / "similarity.tsv",
+                                   patterns, cpus, conda_env, kmers=variants != "genes"),
+                    stdout=handle, stderr=subprocess.PIPE, text=True,
+                )
+            if completed.returncode != 0:
+                summaries.append(PhenotypeSummary(cls, cases, controls, 0, "", 0,
+                                                  f"pyseer failed: {completed.stderr.strip()[-300:]}"))
+                continue
+            done.write_text("", encoding="utf-8")
         n_patterns, threshold = bonferroni_threshold(patterns)
         found = 0
         for row in _read_tsv(result):

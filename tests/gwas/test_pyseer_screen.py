@@ -93,3 +93,32 @@ def test_unitig_mode_calls_assemblies_of_tree_genomes_and_passes_kmers(tmp_path:
     gwas.run_pyseer_gwas(tmp_path, conda_env=None, min_cases=1)
     assert (out / "gwas" / "unitigs.pyseer").read_text() == "ACGT | g0:1 g1:1\n"
     assert seen == {"variants": out / "gwas" / "unitigs.pyseer", "kmers": True}
+
+
+def test_finished_class_is_not_rerun_but_still_summarised(tmp_path: Path, monkeypatch):
+    out = tmp_path / "output"
+    (out / "phylogeny").mkdir(parents=True)
+    (out / "phylogeny" / "tree.treefile").write_text("((g0:1,g1:1):1,(g2:1,g3:1):1);")
+    (out / "standardized").mkdir()
+    for n in ("g0", "g1", "g2", "g3"):
+        (out / "standardized" / f"{n}.fna").write_text(">c\nACGT\n")
+    (out / "amr").mkdir()
+    (out / "amr" / "amr_hits.tsv").write_text("genome_id\tmethod\telement_type\tdrug_class\tgene_symbol\n")
+    (out / "amr" / "point_mutation_calls.tsv").write_text(
+        "genome_id\tsite_id\tstatus\tdrug_class\tevidence\n"
+        + "".join(f"{n}\trrl_A2143G\tresistant\tMACROLIDE\testablished\n" for n in ("g0", "g1")))
+    gwas_dir = out / "gwas"
+    gwas_dir.mkdir()
+    (gwas_dir / "unitigs.pyseer").write_text("ACGT | g0:1 g1:1\n")
+    (gwas_dir / "MACROLIDE.patterns.txt").write_text("p1\n")
+    (gwas_dir / "MACROLIDE.pyseer.tsv").write_text(
+        "variant\taf\tfilter-pvalue\tlrt-pvalue\tbeta\nACGT\t0.5\t1e-5\t1e-6\t2.1\n")
+    (gwas_dir / f"MACROLIDE{gwas.CLASS_DONE}").write_text("")
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("pyseer must not rerun a finished class")
+    monkeypatch.setattr(gwas, "pyseer_command", refuse)
+
+    summary = gwas.run_pyseer_gwas(tmp_path, conda_env=None, min_cases=2)
+    assert summary.hits == 1
+    assert "MACROLIDE\tACGT" in (gwas_dir / "significant_hits.tsv").read_text()
