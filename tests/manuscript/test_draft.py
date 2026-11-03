@@ -3,6 +3,7 @@ from pathlib import Path
 
 from modules.manuscript.draft import (
     CHECKLIST_FILE,
+    esm_cutoff_sensitivity,
     MANUSCRIPT_FILE,
     MARK,
     NUMBERS_FILE,
@@ -147,3 +148,50 @@ def test_loss_of_function_profile_ranks_sites_by_resistant_calls(tmp_path):
 def test_sampling_years_reads_whichever_date_column_exists():
     assert sampling_years([{"collection_date": "2014-05-02"}, {"decimal_year": "1998.5"},
                            {"year": "2001"}, {"collection_date": ""}]) == ["1998", "2001", "2014"]
+
+
+def _esm_project(tmp_path: Path, damaging: int, total: int) -> Path:
+    """A project whose ESM scores put `damaging` of `total` intact genomes
+    below the -7 cut-off, all of them between -10 and -7."""
+    root = _minimal_project(tmp_path)
+    rows = []
+    for index in range(total):
+        worst = "-8.5" if index < damaging else "-2.0"
+        rows.append([f"g{index}", "rdxA", "intact", "intact", "1", "False", "T58A", worst, worst, "T58A",
+                     "missense" if index < damaging else "no"])
+    _tsv(root / "output" / "protein_lm" / "genome_gene_scores.tsv",
+         ["genome_id", "gene", "status", "detail", "n_substitutions", "has_indel", "substitutions",
+          "llr_sum", "llr_min", "worst", "predicted_lof"], rows)
+    _tsv(root / "output" / "protein_lm" / "gene_summary.tsv",
+         ["gene", "genomes", "missing", "truncation", "missense_lof", "no_lof"],
+         [["rdxA", str(total), "0", "0", str(damaging), str(total - damaging)]])
+    return root
+
+
+def test_esm_cutoff_sensitivity_counts_each_cutoff_per_gene(tmp_path):
+    root = _esm_project(tmp_path, damaging=6, total=10)
+    sensitivity = esm_cutoff_sensitivity(root / "output" / "protein_lm" / "genome_gene_scores.tsv")
+    assert len(sensitivity) == 1
+    gene, intact, counts = sensitivity[0]
+    # Every damaging score is -8.5: below -7, above -10 and -14.
+    assert (gene, intact) == ("rdxA", 10)
+    assert counts == [(-7.0, 6), (-10.0, 0), (-14.0, 0)]
+    assert esm_cutoff_sensitivity(tmp_path / "missing.tsv") == []
+
+
+def test_a_cutoff_that_calls_most_genomes_damaging_is_flagged_as_critical(tmp_path):
+    root = _esm_project(tmp_path, damaging=6, total=10)
+    summary = run_manuscript_draft(root)
+    text = (summary.output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    assert "60% of intact genomes are called damaging at LLR < -7" in text
+    assert "only 0% at LLR < -10" in text
+    assert any(note["claim"].startswith("rdxA: most intact genomes")
+               for note in csv.DictReader((summary.output_dir / CHECKLIST_FILE).open(encoding="utf-8"),
+                                          delimiter="\t"))
+
+
+def test_a_cutoff_that_calls_a_minority_damaging_is_not_flagged(tmp_path):
+    root = _esm_project(tmp_path, damaging=3, total=10)
+    text = (run_manuscript_draft(root).output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    assert "called damaging at LLR < -7" not in text
+    assert "3 at LLR < -7 (30%)" in text

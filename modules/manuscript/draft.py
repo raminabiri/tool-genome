@@ -30,6 +30,8 @@ from datetime import date
 from pathlib import Path
 from statistics import median
 
+from modules.ml_prediction.protein_lm import LLR_THRESHOLD
+
 MARK = "⚑"  # flag
 LEVEL_MEANING = {
     1: "verify this number or version against the source file",
@@ -190,6 +192,28 @@ def singleton_length_profile(matrix_csv: Path) -> dict[str, float] | None:
         "short_fraction": sum(1 for x in singles if 0 < x < 300) / len(singles),
         "hypothetical_fraction": hypothetical / len(singles),
     }
+
+
+def esm_cutoff_sensitivity(path: Path, threshold: float = LLR_THRESHOLD
+                           ) -> list[tuple[str, int, list[tuple[float, int]]]]:
+    """Per gene: how many intact genomes are called damaging, at the chosen
+    cut-off and at stricter ones.
+
+    Language-model scores pile up around the usual -7, so the count of
+    damaging calls can move several-fold between -7 and -10. A draft that
+    quotes one cut-off hides that the threshold, not the biology, decides
+    the headline number.
+    """
+    cutoffs = [threshold, threshold - 3, threshold - 7]
+    per_gene: dict[str, list[float]] = {}
+    for row in _rows(path):
+        if row.get("status") != "intact":
+            continue
+        worst = _float(row.get("llr_min"))
+        if worst is not None:
+            per_gene.setdefault(row.get("gene", ""), []).append(worst)
+    return [(gene, len(scores), [(c, sum(1 for s in scores if s < c)) for c in cutoffs])
+            for gene, scores in sorted(per_gene.items())]
 
 
 def island_contig_breaks(path: Path) -> tuple[int, int]:
@@ -590,10 +614,32 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
     protein_lm = _rows(out / "protein_lm" / "gene_summary.tsv")
     if protein_lm:
         draft.heading("Protein language model scores", 3)
-        draft.para("Per gene, the model scored the observed missense changes against the wild-type residue:")
+        draft.para("Per gene, across the screened genomes:")
         for row in protein_lm:
-            draft.bullet(" | ".join(f"{k} {v}" for k, v in row.items() if v))
+            gene = row.get("gene", "")
+            draft.bullet(
+                f"**{gene}**: "
+                f"{draft.number(f'esm_truncation_{gene}', row.get('truncation', ''), 'output/protein_lm/gene_summary.tsv')} "
+                f"with a truncation, "
+                f"{draft.number(f'esm_missense_lof_{gene}', row.get('missense_lof', ''), 'output/protein_lm/gene_summary.tsv')} "
+                f"intact but carrying a substitution scored as damaging, "
+                f"{row.get('no_lof', '')} intact with no damaging change, "
+                f"{row.get('missing', '')} where the gene could not be located")
         draft.blank()
+        sensitivity = esm_cutoff_sensitivity(out / "protein_lm" / "genome_gene_scores.tsv")
+        if sensitivity:
+            cut_note = draft.mark(2, "The damaging-missense cut-off decides the headline number",
+                                  "Report the counts at more than one cut-off, or justify this one against "
+                                  "measured MICs; the score distribution is dense around it.",
+                                  "output/protein_lm/genome_gene_scores.tsv")
+            draft.para(f"The call depends strongly on where the cut-off is put. {cut_note} Intact genomes "
+                       "called damaging:")
+            for gene, total, counts in sensitivity:
+                parts = ", ".join(
+                    f"{draft.number(f'esm_{gene}_at_{c:.0f}', count, 'output/protein_lm/genome_gene_scores.tsv')} "
+                    f"at LLR < {c:.0f} ({100 * count / total:.0f}%)" for c, count in counts)
+                draft.bullet(f"**{gene}** ({total} intact genomes with a substitution): {parts}")
+            draft.blank()
 
 
 def write_discussion(draft: Draft, organism: str, project_root: Path) -> None:
@@ -681,6 +727,18 @@ def write_limitations(draft: Draft, project_root: Path) -> None:
                               "wild type or as loss of function.", "output/amr/point_mutation_calls.tsv")
             draft.bullet(f"{site} could not be located in {missing} genomes, which are more fragmented than "
                          f"the rest. {note}")
+
+    for gene, total, counts in esm_cutoff_sensitivity(out / "protein_lm" / "genome_gene_scores.tsv"):
+        primary, strict = counts[0], counts[1]
+        if total and primary[1] / total > 0.4:
+            note = draft.mark(3, f"{gene}: most intact genomes called damaging by the model",
+                              "A prediction that calls the majority of genomes damaging cannot carry a "
+                              "resistance claim on its own. Either validate the cut-off against measured "
+                              "MICs or present the scores as a ranking, not as calls.",
+                              "output/protein_lm/genome_gene_scores.tsv")
+            draft.bullet(f"{gene}: {100 * primary[1] / total:.0f}% of intact genomes are called damaging at "
+                         f"LLR < {primary[0]:.0f}, but only {100 * strict[1] / total:.0f}% at "
+                         f"LLR < {strict[0]:.0f}, so the threshold drives the result. {note}")
 
     annotation_dirs = len(list((out / "annotation").glob("*/"))) if (out / "annotation").is_dir() else 0
     summary_rows = len(_rows(out / "annotation" / "annotation_summary.tsv"))
