@@ -34,13 +34,21 @@ LMM under-corrects -- check hits against the tree before interpreting.
 from __future__ import annotations
 
 import csv
+import hashlib
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from modules.epidemiology.resistance_emergence import Tree, midpoint_root, parse_newick
+from modules.epidemiology.resistance_emergence import (
+    EXCLUSIONS_FILE,
+    Tree,
+    drop_determinants,
+    midpoint_root,
+    parse_newick,
+    read_exclusions,
+)
 from modules.epidemiology.resistance_trends import DEFAULT_EVIDENCE_LEVELS, _read_tsv, resistance_by_genome, write_rows
 from modules.utils.conda_exec import resolve_conda_executable
 
@@ -208,6 +216,18 @@ class GwasSummary:
     output_dir: Path
 
 
+def phenotype_fingerprint(samples: list[str], resistance: dict[str, dict[str, set[str]]], cls: str) -> str:
+    """Fingerprint of one drug class's 0/1 column.
+
+    It is stored in that class's .done marker, so a phenotype that has
+    changed since the class was run -- a determinant added to the exclusion
+    list, a rerun of the AMR phase -- invalidates the marker instead of a
+    stale result being reused for hours-long work nobody repeats.
+    """
+    column = "".join("1" if cls in resistance.get(g, {}) else "0" for g in samples)
+    return hashlib.sha256(column.encode("ascii")).hexdigest()[:16]
+
+
 def run_pyseer_gwas(
     project_root: Path,
     conda_env: str | None = "pyseer_env",
@@ -251,6 +271,12 @@ def run_pyseer_gwas(
     amr = output_root / "amr"
     resistance = resistance_by_genome(_read_tsv(amr / "amr_hits.tsv"), _read_tsv(amr / "point_mutation_calls.tsv"),
                                       evidence_levels)
+    # The same exclusion list the emergence phase applies: a determinant the
+    # project rejected must not define a phenotype here either, or the GWAS
+    # rediscovers it and the two phases describe different phenotypes.
+    resistance, excluded = drop_determinants(resistance, read_exclusions(project_root / "input" / EXCLUSIONS_FILE))
+    if excluded and log:
+        log("GWAS: excluded from every phenotype: " + ", ".join(sorted(r.determinant for r in excluded)))
     classes = sorted({c for g in samples for c in resistance.get(g, {})})
     phenotypes = out / "phenotypes.tsv"
     with phenotypes.open("w", encoding="utf-8") as handle:
@@ -275,10 +301,15 @@ def run_pyseer_gwas(
         # the class it was on. The marker is written after a clean exit, so a
         # half-written result is never mistaken for a finished one.
         done = out / f"{cls}{CLASS_DONE}"
-        if done.is_file():
+        fingerprint = phenotype_fingerprint(samples, resistance, cls)
+        recorded = done.read_text(encoding="utf-8").strip() if done.is_file() else None
+        if recorded is not None and recorded in ("", fingerprint):
             if log:
-                log(f"GWAS: {index}/{len(classes)} {cls} already done, reusing")
+                log(f"GWAS: {index}/{len(classes)} {cls} already done, reusing"
+                    + ("" if recorded else " (marker predates phenotype fingerprints -- not verified)"))
         else:
+            if log and recorded:
+                log(f"GWAS: {index}/{len(classes)} {cls} phenotype changed since it was run -- redoing")
             if log:
                 log(f"GWAS: {index}/{len(classes)} {cls} ({cases} cases, {controls} controls)...")
             with result.open("w", encoding="utf-8") as handle:
@@ -291,7 +322,7 @@ def run_pyseer_gwas(
                 summaries.append(PhenotypeSummary(cls, cases, controls, 0, "", 0,
                                                   f"pyseer failed: {completed.stderr.strip()[-300:]}"))
                 continue
-            done.write_text("", encoding="utf-8")
+            done.write_text(fingerprint, encoding="utf-8")
         n_patterns, threshold = bonferroni_threshold(patterns)
         found = 0
         for row in _read_tsv(result):

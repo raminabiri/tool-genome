@@ -113,7 +113,9 @@ def test_finished_class_is_not_rerun_but_still_summarised(tmp_path: Path, monkey
     (gwas_dir / "MACROLIDE.patterns.txt").write_text("p1\n")
     (gwas_dir / "MACROLIDE.pyseer.tsv").write_text(
         "variant\taf\tfilter-pvalue\tlrt-pvalue\tbeta\nACGT\t0.5\t1e-5\t1e-6\t2.1\n")
-    (gwas_dir / f"MACROLIDE{gwas.CLASS_DONE}").write_text("")
+    resistance = {"g0": {"MACROLIDE": {"rrl_A2143G"}}, "g1": {"MACROLIDE": {"rrl_A2143G"}}}
+    fingerprint = gwas.phenotype_fingerprint(["g0", "g1", "g2", "g3"], resistance, "MACROLIDE")
+    (gwas_dir / f"MACROLIDE{gwas.CLASS_DONE}").write_text(fingerprint)
 
     def refuse(*args, **kwargs):
         raise AssertionError("pyseer must not rerun a finished class")
@@ -124,3 +126,70 @@ def test_finished_class_is_not_rerun_but_still_summarised(tmp_path: Path, monkey
     assert summary.hits == 1
     assert "MACROLIDE\tACGT" in (gwas_dir / "significant_hits.tsv").read_text()
     assert lines == ["GWAS: 1/1 MACROLIDE already done, reusing"]
+
+    # A marker from before fingerprints existed is still honoured, but the
+    # log says it could not be verified.
+    (gwas_dir / f"MACROLIDE{gwas.CLASS_DONE}").write_text("")
+    lines = []
+    gwas.run_pyseer_gwas(tmp_path, conda_env=None, min_cases=2, log=lines.append)
+    assert lines == ["GWAS: 1/1 MACROLIDE already done, reusing "
+                     "(marker predates phenotype fingerprints -- not verified)"]
+
+
+def test_a_changed_phenotype_invalidates_the_finished_marker(tmp_path: Path, monkeypatch):
+    out = tmp_path / "output"
+    (out / "phylogeny").mkdir(parents=True)
+    (out / "phylogeny" / "tree.treefile").write_text("((g0:1,g1:1):1,(g2:1,g3:1):1);")
+    (out / "standardized").mkdir()
+    for n in ("g0", "g1", "g2", "g3"):
+        (out / "standardized" / f"{n}.fna").write_text(">c\nACGT\n")
+    (out / "amr").mkdir()
+    (out / "amr" / "amr_hits.tsv").write_text("genome_id\tmethod\telement_type\tdrug_class\tgene_symbol\n")
+    (out / "amr" / "point_mutation_calls.tsv").write_text(
+        "genome_id\tsite_id\tstatus\tdrug_class\tevidence\n"
+        + "".join(f"{n}\trrl_A2143G\tresistant\tMACROLIDE\testablished\n" for n in ("g0", "g1"))
+        + "".join(f"{n}\trrl_A2142G\tresistant\tMACROLIDE\testablished\n" for n in ("g2",)))
+    gwas_dir = out / "gwas"
+    gwas_dir.mkdir()
+    (gwas_dir / "unitigs.pyseer").write_text("ACGT | g0:1 g1:1\n")
+    (gwas_dir / "MACROLIDE.patterns.txt").write_text("p1\n")
+    (gwas_dir / "MACROLIDE.pyseer.tsv").write_text(
+        "variant\taf\tfilter-pvalue\tlrt-pvalue\tbeta\nACGT\t0.5\t1e-5\t1e-6\t2.1\n")
+    # Marker from a run where only g0/g1 were cases; g2 is a case now.
+    stale = gwas.phenotype_fingerprint(
+        ["g0", "g1", "g2", "g3"],
+        {"g0": {"MACROLIDE": {"rrl_A2143G"}}, "g1": {"MACROLIDE": {"rrl_A2143G"}}}, "MACROLIDE")
+    (gwas_dir / f"MACROLIDE{gwas.CLASS_DONE}").write_text(stale)
+    monkeypatch.setattr(gwas, "pyseer_command", lambda *a, **k: ["true"])
+
+    lines = []
+    gwas.run_pyseer_gwas(tmp_path, conda_env=None, min_cases=1, log=lines.append)
+    assert lines[0] == "GWAS: 1/1 MACROLIDE phenotype changed since it was run -- redoing"
+    assert (gwas_dir / f"MACROLIDE{gwas.CLASS_DONE}").read_text() != stale
+
+
+def test_excluded_determinants_are_dropped_from_every_phenotype(tmp_path: Path, monkeypatch):
+    out = tmp_path / "output"
+    (out / "phylogeny").mkdir(parents=True)
+    (out / "phylogeny" / "tree.treefile").write_text("((g0:1,g1:1):1,(g2:1,g3:1):1);")
+    (out / "standardized").mkdir()
+    for n in ("g0", "g1", "g2", "g3"):
+        (out / "standardized" / f"{n}.fna").write_text(">c\nACGT\n")
+    (out / "amr").mkdir()
+    (out / "amr" / "amr_hits.tsv").write_text("genome_id\tmethod\telement_type\tdrug_class\tgene_symbol\n")
+    (out / "amr" / "point_mutation_calls.tsv").write_text(
+        "genome_id\tsite_id\tstatus\tdrug_class\tevidence\n"
+        + "".join(f"{n}\tpbp1a_S543R\tresistant\tBETA-LACTAM\testablished\n" for n in ("g0", "g1", "g2"))
+        + "g3\trrl_A2143G\tresistant\tMACROLIDE\testablished\n")
+    (out / "gwas").mkdir()
+    (out / "gwas" / "unitigs.pyseer").write_text("ACGT | g0:1 g1:1\n")
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "excluded_determinants.tsv").write_text(
+        "determinant\treason\npbp1a_S543R\tlineage polymorphism\n")
+    monkeypatch.setattr(gwas, "pyseer_command", lambda *a, **k: ["true"])
+
+    lines = []
+    gwas.run_pyseer_gwas(tmp_path, conda_env=None, min_cases=1, log=lines.append)
+    header = (out / "gwas" / "phenotypes.tsv").read_text().splitlines()[0]
+    assert "BETA-LACTAM" not in header and "MACROLIDE" in header
+    assert lines[0] == "GWAS: excluded from every phenotype: pbp1a_S543R"
