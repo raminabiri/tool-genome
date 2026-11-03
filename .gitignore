@@ -55,3 +55,6 @@ Thumbs.db
 
 # Manuscript drafts and figures (built from run results), not pipeline code.
 manuscripts/
+
+# Project handoff notes hold project results -- data, not pipeline code.
+PROGRESS.md
