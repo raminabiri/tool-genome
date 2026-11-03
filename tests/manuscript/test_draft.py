@@ -9,6 +9,7 @@ from modules.manuscript.draft import (
     NUMBERS_FILE,
     island_contig_breaks,
     lof_assembly_quality,
+    measured_vs_genotypic,
     loss_of_function_profile,
     run_manuscript_draft,
     sampling_years,
@@ -237,3 +238,48 @@ def test_a_truncation_tracking_fragmentation_is_critical_but_an_even_one_is_not(
     assert "assembly fragmentation does not explain it" in text
     # Still worth a look, but it is no longer a question of data quality.
     assert f"{MARK * 2} [" in text.split("frxA_LoF loss of function")[1][:400]
+
+
+def _measured_project(tmp_path: Path) -> Path:
+    """4 genomes with measured macrolide results; the pipeline calls a
+    determinant in g1 (measured resistant), g2 (measured susceptible) and
+    g4 (measured resistant), and misses g3 (measured resistant)."""
+    root = _minimal_project(tmp_path)
+    _tsv(root / "output" / "amr" / "amr_hits.tsv",
+         ["genome_id", "method", "element_type", "drug_class", "gene_symbol"], [])
+    _tsv(root / "output" / "amr" / "point_mutation_calls.tsv",
+         ["genome_id", "site_id", "status", "drug_class", "evidence", "observed"],
+         [[g, "rrl_A2143G", "resistant", "MACROLIDE", "established", "G"] for g in ("g1", "g2", "g4")])
+    (root / "input").mkdir(exist_ok=True)
+    _tsv(root / "input" / "measured_phenotypes.tsv",
+         ["genome_id", "drug_class", "phenotype", "source"],
+         [["g1", "MACROLIDE", "resistant", "agar dilution"],
+          ["g2", "MACROLIDE", "susceptible", "agar dilution"],
+          ["g3", "MACROLIDE", "Resistant", "agar dilution"],
+          ["g4", "MACROLIDE", "resistant", "agar dilution"],
+          ["g5", "MACROLIDE", "not tested", "agar dilution"]])
+    return root
+
+
+def test_measured_vs_genotypic_scores_each_drug_class(tmp_path):
+    root = _measured_project(tmp_path)
+    agreements = measured_vs_genotypic(root)
+    assert len(agreements) == 1
+    row = agreements[0]
+    # g5's "not tested" is not a phenotype and is dropped.
+    assert (row.drug_class, row.genomes, row.measured_resistant) == ("MACROLIDE", 4, 3)
+    assert (row.true_positive, row.false_positive, row.false_negative) == (2, 1, 1)
+    assert row.sensitivity == 2 / 3 and row.specificity == 0.0
+    assert measured_vs_genotypic(_minimal_project(tmp_path / "bare")) == []
+
+
+def test_a_measured_subset_turns_the_critical_caveat_into_a_number(tmp_path):
+    bare = run_manuscript_draft(_minimal_project(tmp_path / "bare"))
+    text = (bare.output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    assert "never measured" in text
+
+    scored = run_manuscript_draft(_measured_project(tmp_path / "scored"))
+    text = (scored.output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    assert "Genotypic calls against measured susceptibility" in text
+    assert "sensitivity 67%, specificity 0%" in text
+    assert "never measured" not in text

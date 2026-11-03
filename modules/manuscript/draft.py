@@ -30,6 +30,7 @@ from datetime import date
 from pathlib import Path
 from statistics import median
 
+from modules.epidemiology.resistance_trends import DEFAULT_EVIDENCE_LEVELS, resistance_by_genome
 from modules.ml_prediction.protein_lm import LLR_THRESHOLD
 
 MARK = "⚑"  # flag
@@ -38,6 +39,7 @@ LEVEL_MEANING = {
     2: "a methodological choice the author must own",
     3: "a claim the pipeline cannot support -- needs the literature or an experiment",
 }
+MEASURED_FILE = "measured_phenotypes.tsv"
 MANUSCRIPT_FILE = "manuscript.md"
 CHECKLIST_FILE = "review_checklist.tsv"
 NUMBERS_FILE = "numbers.tsv"
@@ -250,6 +252,65 @@ def lof_assembly_quality(point_calls: Path, qc_report: Path
                             _p90([v[0] for v in values]))
                    for status, values in statuses.items()}
             for site, statuses in groups.items()}
+
+
+@dataclass(frozen=True)
+class PhenotypeAgreement:
+    drug_class: str
+    genomes: int
+    measured_resistant: int
+    genotype_resistant: int
+    true_positive: int
+    false_positive: int
+    false_negative: int
+
+    @property
+    def sensitivity(self) -> float | None:
+        return self.true_positive / self.measured_resistant if self.measured_resistant else None
+
+    @property
+    def specificity(self) -> float | None:
+        negatives = self.genomes - self.measured_resistant
+        return (negatives - self.false_positive) / negatives if negatives else None
+
+
+def measured_vs_genotypic(project_root: Path,
+                          evidence_levels: tuple[str, ...] = DEFAULT_EVIDENCE_LEVELS
+                          ) -> list[PhenotypeAgreement]:
+    """Genotypic calls against measured susceptibility, where a project has
+    any.
+
+    A pipeline's resistance call is a prediction. If the project supplies
+    measured phenotypes for even a subset of its genomes --
+    input/measured_phenotypes.tsv with genome_id, drug_class and phenotype
+    ("resistant"/"susceptible", any case) -- then the prediction can be
+    scored on that subset instead of only caveated, per drug class.
+    """
+    measured_path = project_root / "input" / MEASURED_FILE
+    rows = _rows(measured_path)
+    if not rows:
+        return []
+    amr = project_root / "output" / "amr"
+    resistance = resistance_by_genome(_rows(amr / "amr_hits.tsv"),
+                                      _rows(amr / "point_mutation_calls.tsv"), evidence_levels)
+    per_class: dict[str, list[tuple[str, bool]]] = {}
+    for row in rows:
+        phenotype = (row.get("phenotype") or "").strip().lower()
+        drug_class = (row.get("drug_class") or "").strip().upper()
+        genome = (row.get("genome_id") or "").strip()
+        if not genome or not drug_class or phenotype not in ("resistant", "susceptible"):
+            continue
+        per_class.setdefault(drug_class, []).append((genome, phenotype == "resistant"))
+    agreements = []
+    for drug_class, entries in sorted(per_class.items()):
+        measured_resistant = sum(1 for _, resistant in entries if resistant)
+        called = {genome for genome, _ in entries if drug_class in resistance.get(genome, {})}
+        true_positive = sum(1 for genome, resistant in entries if resistant and genome in called)
+        false_positive = sum(1 for genome, resistant in entries if not resistant and genome in called)
+        agreements.append(PhenotypeAgreement(
+            drug_class, len(entries), measured_resistant, len(called), true_positive, false_positive,
+            measured_resistant - true_positive))
+    return agreements
 
 
 def island_contig_breaks(path: Path) -> tuple[int, int]:
@@ -507,6 +568,28 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
             draft.para(f"No genome carried an accepted determinant for: {', '.join(sorted(zero))}. These "
                        "classes have no variation and cannot enter any association test.")
 
+    agreements = measured_vs_genotypic(project_root)
+    if agreements:
+        draft.heading("Genotypic calls against measured susceptibility", 3)
+        note = draft.mark(2, "Scope of the phenotype comparison",
+                          "State which genomes carry measured phenotypes, which guideline's breakpoints were "
+                          "used and who measured them; a subset's agreement does not transfer to the rest of "
+                          "the collection.", f"input/{MEASURED_FILE}")
+        draft.para(f"Where measured susceptibility is available, the genotypic call can be scored rather "
+                   f"than only caveated. {note}")
+        for row in agreements:
+            sensitivity = f"{100 * row.sensitivity:.0f}%" if row.sensitivity is not None else "NA"
+            specificity = f"{100 * row.specificity:.0f}%" if row.specificity is not None else "NA"
+            draft.bullet(
+                f"**{row.drug_class}** ({row.genomes} genomes with a measured result): measured resistant "
+                f"{draft.number(f'measured_{row.drug_class}', row.measured_resistant, f'input/{MEASURED_FILE}')}, "
+                f"called resistant "
+                f"{draft.number(f'called_{row.drug_class}', row.genotype_resistant, 'output/amr/')}; "
+                f"sensitivity {sensitivity}, specificity {specificity} "
+                f"({row.false_positive} called without a measured resistance, "
+                f"{row.false_negative} measured resistant with no determinant)")
+        draft.blank()
+
     mlst = _rows(out / "typing" / "mlst_calls.tsv")
     if mlst:
         draft.heading("Sequence typing", 3)
@@ -713,11 +796,27 @@ def write_limitations(draft: Draft, project_root: Path) -> None:
                "the data, not boilerplate.")
 
     if _rows(out / "amr" / "amr_report.tsv"):
-        note = draft.mark(3, "Genotypic resistance is not measured resistance",
-                          "No MIC or disc-diffusion result supports any resistance call here. Either obtain "
-                          "phenotypic data for a subset or state throughout that every resistance figure is "
-                          "a genotype prediction.", "output/amr/")
-        draft.bullet(f"Resistance was inferred from determinants, never measured. {note}")
+        agreements = measured_vs_genotypic(project_root)
+        if agreements:
+            # A measured subset turns the caveat into a number: say how far
+            # the call is off, per class, instead of only that it might be.
+            note = draft.mark(2, "Genotypic calls scored only on the genomes with measured phenotypes",
+                              "Carry the per-class sensitivity and specificity into every statement about "
+                              "resistance, and say that the rest of the collection has no measured result.",
+                              f"input/{MEASURED_FILE}")
+            worst = max(agreements, key=lambda a: abs(a.genotype_resistant - a.measured_resistant))
+            draft.bullet(
+                f"Resistance was inferred from determinants. On the {worst.genomes} genomes with measured "
+                f"results the call is closest for some classes and far off for others -- {worst.drug_class} "
+                f"was called in {worst.genotype_resistant} against {worst.measured_resistant} measured. "
+                f"{note}")
+        else:
+            note = draft.mark(3, "Genotypic resistance is not measured resistance",
+                              "No MIC or disc-diffusion result supports any resistance call here. Either "
+                              "obtain phenotypic data for a subset -- a published collection whose genomes "
+                              "are already in this set is the cheapest route -- or state throughout that "
+                              "every resistance figure is a genotype prediction.", "output/amr/")
+            draft.bullet(f"Resistance was inferred from determinants, never measured. {note}")
 
     excluded = _rows(out / "resistance_emergence" / "excluded_determinants.tsv")
     phenotypes = out / "gwas" / "phenotypes.tsv"
