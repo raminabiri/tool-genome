@@ -216,6 +216,42 @@ def esm_cutoff_sensitivity(path: Path, threshold: float = LLR_THRESHOLD
             for gene, scores in sorted(per_gene.items())]
 
 
+def _p90(values: list[float]) -> float:
+    ordered = sorted(values)
+    return ordered[min(int(0.9 * len(ordered)), len(ordered) - 1)]
+
+
+def lof_assembly_quality(point_calls: Path, qc_report: Path
+                         ) -> dict[str, dict[str, tuple[int, float, float, float]]]:
+    """Per loss-of-function site, the assembly quality of each call group:
+    {site: {status: (genomes, median contigs, median N50, 90th-percentile
+    contigs)}}.
+
+    A truncation called mostly in fragmented assemblies is a calling
+    artefact; one spread evenly over good and bad assemblies is biology the
+    author has to explain. The medians answer that, and the 90th percentile
+    catches the other case -- a group whose middle looks normal while its
+    tail is shattered, which is what a gene "missing" from a draft assembly
+    looks like.
+    """
+    quality = {}
+    for row in _rows(qc_report):
+        contigs, n50 = _float(row.get("sequence_count")), _float(row.get("N50"))
+        if contigs is not None and n50 is not None:
+            quality[row.get("genome_id", "")] = (contigs, n50)
+    groups: dict[str, dict[str, list[tuple[float, float]]]] = {}
+    for row in _rows(point_calls):
+        site = row.get("site_id", "")
+        if not site.endswith("_LoF") or row.get("genome_id", "") not in quality:
+            continue
+        status = row.get("status", "")
+        groups.setdefault(site, {}).setdefault(status, []).append(quality[row["genome_id"]])
+    return {site: {status: (len(values), median([v[0] for v in values]), median([v[1] for v in values]),
+                            _p90([v[0] for v in values]))
+                   for status, values in statuses.items()}
+            for site, statuses in groups.items()}
+
+
 def island_contig_breaks(path: Path) -> tuple[int, int]:
     """(islands, islands whose start and end sit on different contigs)."""
     rows = _rows(path)
@@ -377,8 +413,11 @@ def write_methods(draft: Draft, organism: str, project_root: Path) -> None:
                                    "Methods and defended; an exclusion that changes a result must be reported "
                                    "as a sensitivity analysis.",
                                    "output/resistance_emergence/excluded_determinants.tsv")
-            names = ", ".join(sorted(r.get("determinant", "") for r in excluded))
-            draft.para(f"The following determinants were excluded from this analysis: {names}. {drop_note}")
+            draft.para(f"The following determinants were excluded from this analysis. {drop_note}")
+            for row in sorted(excluded, key=lambda r: r.get("determinant", "")):
+                reason = (row.get("reason") or "no reason recorded").rstrip(".")
+                draft.bullet(f"**{row.get('determinant', '')}**: {reason}.")
+            draft.blank()
 
     consumption = _rows(out / "resistance_emergence" / "consumption_association.tsv")
     if consumption:
@@ -602,9 +641,13 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
             draft.blank()
         lineage = _rows(out / "gwas" / "top_hits_lineage_test.tsv")
         if lineage:
+            name_note = draft.mark(1, "Gene names in the hit table are the project's own annotation",
+                                   "A gene can carry more than one product name across genomes, so check that "
+                                   "each label below is the gene you mean before quoting it.",
+                                   "output/gwas/hits_annotated.tsv")
             draft.para("The top hits were also tested on the tree with the same parsimony test used for the "
                        "catalogue determinants, to separate a repeatedly arising variant from one riding a "
-                       "single lineage:")
+                       f"single lineage. {name_note}")
             for row in lineage:
                 draft.bullet(f"{row.get('unitig_label', '')} ({row.get('drug_class', '')}): "
                              f"{row.get('carriers_in_tree', '')} carriers, {row.get('gains', '')} independent "
@@ -679,15 +722,20 @@ def write_limitations(draft: Draft, project_root: Path) -> None:
     excluded = _rows(out / "resistance_emergence" / "excluded_determinants.tsv")
     phenotypes = out / "gwas" / "phenotypes.tsv"
     if excluded and phenotypes.is_file():
-        note = draft.mark(3, "A determinant excluded from one analysis but kept in another",
-                          "The excluded determinants are dropped from the emergence analysis but the "
-                          "association study's phenotype is built from the full determinant set, so the two "
-                          "analyses do not describe the same phenotype. Rerun the association study with the "
-                          "same exclusions, or report the inconsistency.",
-                          "output/resistance_emergence/excluded_determinants.tsv")
-        names = ", ".join(sorted(r.get("determinant", "") for r in excluded))
-        draft.bullet(f"{names} excluded from the emergence analysis while the association phenotype still "
-                     f"includes every determinant. {note}")
+        # Each phase records the determinants it dropped; only a mismatch is
+        # a problem, and after the association study started applying the
+        # same list there is usually none.
+        gwas_excluded = {r.get("determinant", "") for r in _rows(out / "gwas" / "excluded_determinants.tsv")}
+        missing = sorted({r.get("determinant", "") for r in excluded} - gwas_excluded)
+        if missing:
+            note = draft.mark(3, "A determinant excluded from one analysis but kept in another",
+                              "These determinants are dropped from the emergence analysis but still define "
+                              "the association study's phenotype, so the two analyses do not describe the "
+                              "same phenotype. Rerun the association study with the same exclusions, or "
+                              "report the inconsistency.",
+                              "output/resistance_emergence/excluded_determinants.tsv")
+            draft.bullet(f"{', '.join(missing)} excluded from the emergence analysis but still inside the "
+                         f"association phenotype. {note}")
 
     profile = singleton_length_profile(out / "pangenomics" / "gene_presence_absence.csv")
     if profile and profile["short_fraction"] > 0.3:
@@ -708,25 +756,43 @@ def write_limitations(draft: Draft, project_root: Path) -> None:
         draft.bullet(f"{broken} of {islands} predicted genomic islands ({100 * broken / islands:.1f}%) start "
                      f"and end on different contigs. {note}")
 
-    lof = loss_of_function_profile(out / "amr" / "amr_point_calls.tsv")
-    if not lof:
-        lof = loss_of_function_profile(out / "amr" / "point_mutation_calls.tsv")
+    calls_path = out / "amr" / "point_mutation_calls.tsv"
+    lof = loss_of_function_profile(calls_path)
+    quality = lof_assembly_quality(calls_path, out / "qc" / "qc_report.tsv")
     genomes = len(_rows(out / "amr" / "amr_report.tsv")) or 1
     for site, resistant, missing in lof:
+        groups = quality.get(site, {})
+        called, intact = groups.get("resistant"), groups.get("wild_type")
         if resistant / genomes > 0.2:
-            note = draft.mark(3, f"{site} truncation called in a large share of genomes",
-                              "A truncation this common is either real biology of a dispensable gene or a "
-                              "systematic calling artefact. Check the calls against the alignment and the "
-                              "literature before treating them as resistance.",
-                              "output/amr/point_mutation_calls.tsv")
+            # Same assembly quality in both groups means fragmentation does
+            # not explain the call, which makes it a biological question.
+            artefact = bool(called and intact and called[1] > 1.5 * intact[1])
+            evidence = ""
+            if called and intact:
+                evidence = (f" The called genomes have a median of {called[1]:.0f} contigs ({called[3]:.0f} "
+                            f"at the 90th percentile, N50 {called[2]:,.0f} bp) against {intact[1]:.0f} "
+                            f"({intact[3]:.0f}, {intact[2]:,.0f} bp) for the intact ones, so assembly "
+                            f"fragmentation "
+                            + ("explains much of it" if artefact else "does not explain it") + ".")
+            note = draft.mark(3 if artefact else 2, f"{site} truncation called in a large share of genomes",
+                              "Check these calls against the literature for this gene: a dispensable gene can "
+                              "truly be truncated this often, but a resistance claim needs more than the call."
+                              if not artefact else
+                              "The call tracks assembly quality, so treat it as unreliable and recall it from "
+                              "better assemblies before using it.", "output/amr/point_mutation_calls.tsv")
             draft.bullet(f"{site} loss of function was called in {resistant} of {genomes} genomes "
-                         f"({100 * resistant / genomes:.1f}%). {note}")
+                         f"({100 * resistant / genomes:.1f}%).{evidence} {note}")
+        absent = groups.get("missing")
         if missing and missing / genomes > 0.01:
+            evidence = ""
+            if absent and intact:
+                evidence = (f" Their assemblies are the most broken in the set: median {absent[1]:.0f} "
+                            f"contigs and {absent[3]:.0f} at the 90th percentile, against {intact[1]:.0f} "
+                            f"and {intact[3]:.0f} where the gene was found.")
             note = draft.mark(2, f"{site} absent from fragmented assemblies",
-                              "Treat an absent gene in a fragmented assembly as missing data, not as "
-                              "wild type or as loss of function.", "output/amr/point_mutation_calls.tsv")
-            draft.bullet(f"{site} could not be located in {missing} genomes, which are more fragmented than "
-                         f"the rest. {note}")
+                              "Treat an absent gene in a fragmented assembly as missing data, not as wild "
+                              "type and not as loss of function.", "output/amr/point_mutation_calls.tsv")
+            draft.bullet(f"{site} could not be located in {missing} genomes.{evidence} {note}")
 
     for gene, total, counts in esm_cutoff_sensitivity(out / "protein_lm" / "genome_gene_scores.tsv"):
         primary, strict = counts[0], counts[1]

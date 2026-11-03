@@ -8,6 +8,7 @@ from modules.manuscript.draft import (
     MARK,
     NUMBERS_FILE,
     island_contig_breaks,
+    lof_assembly_quality,
     loss_of_function_profile,
     run_manuscript_draft,
     sampling_years,
@@ -195,3 +196,44 @@ def test_a_cutoff_that_calls_a_minority_damaging_is_not_flagged(tmp_path):
     text = (run_manuscript_draft(root).output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
     assert "called damaging at LLR < -7" not in text
     assert "3 at LLR < -7 (30%)" in text
+
+
+def _lof_project(tmp_path: Path, called_contigs: int) -> Path:
+    """40 genomes: 20 with a frxA truncation (whose assemblies have
+    `called_contigs` contigs), 20 intact with 50 contigs."""
+    root = _minimal_project(tmp_path)
+    qc, calls = [], []
+    for index in range(40):
+        truncated = index < 20
+        contigs = called_contigs if truncated else 50
+        qc.append([f"g{index}", "PASS", "300000", str(contigs)])
+        calls.append([f"g{index}", "frxA_LoF", "resistant" if truncated else "wild_type",
+                      "L39*" if truncated else "intact"])
+    _tsv(root / "output" / "qc" / "qc_report.tsv",
+         ["genome_id", "status", "N50", "sequence_count"], qc)
+    _tsv(root / "output" / "amr" / "point_mutation_calls.tsv",
+         ["genome_id", "site_id", "status", "observed"], calls)
+    _tsv(root / "output" / "amr" / "amr_report.tsv",
+         ["genome_id", "total_amr_genes", "drug_classes"], [[f"g{i}", "1", "MACROLIDE"] for i in range(40)])
+    return root
+
+
+def test_lof_assembly_quality_reports_each_group(tmp_path):
+    root = _lof_project(tmp_path, called_contigs=400)
+    quality = lof_assembly_quality(root / "output" / "amr" / "point_mutation_calls.tsv",
+                                   root / "output" / "qc" / "qc_report.tsv")
+    assert quality["frxA_LoF"]["resistant"] == (20, 400, 300000, 400)
+    assert quality["frxA_LoF"]["wild_type"] == (20, 50, 300000, 50)
+
+
+def test_a_truncation_tracking_fragmentation_is_critical_but_an_even_one_is_not(tmp_path):
+    fragmented = _lof_project(tmp_path / "bad", called_contigs=400)
+    text = (run_manuscript_draft(fragmented).output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    assert "assembly fragmentation explains much of it" in text
+    assert f"{MARK * 3} [" in text.split("frxA_LoF loss of function")[1][:400]
+
+    even = _lof_project(tmp_path / "good", called_contigs=52)
+    text = (run_manuscript_draft(even).output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    assert "assembly fragmentation does not explain it" in text
+    # Still worth a look, but it is no longer a question of data quality.
+    assert f"{MARK * 2} [" in text.split("frxA_LoF loss of function")[1][:400]
