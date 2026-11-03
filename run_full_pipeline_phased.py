@@ -106,6 +106,7 @@ from modules.amr.point_mutations import catalog_dir_for, load_catalog  # noqa: E
 from modules.epidemiology.resistance_trends import run_resistance_trends  # noqa: E402
 from modules.epidemiology.resistance_emergence import run_resistance_emergence  # noqa: E402
 from modules.gwas.pyseer_screen import run_pyseer_gwas  # noqa: E402
+from modules.manuscript.draft import run_manuscript_draft  # noqa: E402
 from modules.ml_prediction.protein_lm import run_protein_lm  # noqa: E402
 from modules.epidemiology.sample_metadata import write_project_epi_metadata  # noqa: E402
 
@@ -591,6 +592,7 @@ PHASE_LABELS = {
     14: "Resistance Emergence & Spread",
     15: "Population-aware GWAS (pyseer)",
     16: "Protein Language Model (ESM-2)",
+    17: "Manuscript Draft",
 }
 
 
@@ -627,6 +629,18 @@ def stage_protein_lm(config: Path, full_ids: tuple[str, ...]) -> None:
           f"{summary.missense_lof} damaging-missense call(s); output: {summary.output_dir}")
 
 
+def stage_manuscript(config: Path) -> None:
+    """The paper itself, as far as the data decides it: Methods, Results and
+    Limitations from the other stages' real output, with a review mark
+    (1-3) on every passage a human must settle
+    (modules/manuscript/draft.py)."""
+    summary = run_manuscript_draft(config.parents[1])
+    marks = summary.marks_by_level
+    print(f"Manuscript: {summary.headings} section heading(s), {summary.numbers} number(s) with sources, "
+          f"review marks: {marks[3]} critical, {marks[2]} methodological, {marks[1]} to verify; "
+          f"output: {summary.output_dir}")
+
+
 def _build_phase_functions(
     config: Path, full_ids: tuple[str, ...], complete_ids: tuple[str, ...], reference_genome_id: str | None
 ) -> dict[int, "callable[[], None]"]:
@@ -647,6 +661,7 @@ def _build_phase_functions(
         14: lambda: stage_resistance_emergence(config, full_ids),
         15: lambda: stage_gwas(config),
         16: lambda: stage_protein_lm(config, full_ids),
+        17: lambda: stage_manuscript(config),
     }
 
 

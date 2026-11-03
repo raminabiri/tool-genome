@@ -13,16 +13,20 @@ import launcher  # noqa: E402
 
 
 class _Done:
-    def __init__(self, returncode):
+    def __init__(self, returncode, stderr="", stdout=""):
         self.returncode = returncode
+        self.stderr = stderr
+        self.stdout = stdout
 
 
-def _patch(monkeypatch, env, systemd_rc):
+def _patch(monkeypatch, env, systemd_rc, stderr=""):
     calls = {"run": [], "popen": []}
     monkeypatch.setattr(launcher, "user_systemd_env", lambda: env)
     def fake_run(command, **kwargs):
         calls["run"].append(command)
-        return _Done(systemd_rc if command[0] == "systemd-run" else 0)
+        if command[0] != "systemd-run":
+            return _Done(0)
+        return _Done(systemd_rc, stderr=stderr)
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(subprocess, "Popen", lambda command, **kwargs: calls["popen"].append(command))
     return calls
@@ -49,11 +53,15 @@ def test_launch_uses_capped_restartable_unit_and_writes_record(monkeypatch, tmp_
 
 
 def test_failed_systemd_run_falls_back_without_record(monkeypatch, tmp_path):
-    calls = _patch(monkeypatch, env={"XDG_RUNTIME_DIR": "/run/user/1000"}, systemd_rc=1)
+    calls = _patch(monkeypatch, env={"XDG_RUNTIME_DIR": "/run/user/1000"}, systemd_rc=1,
+                   stderr="Failed to start transient service unit: Unit gp-phases.service already exists.")
     project, log = _project(tmp_path)
     assert launcher.launch_pipeline("hp", project, ["--phases", "9,11"], "gp-phases", log) is False
     assert calls["popen"][0][-2:] == ["--phases", "9,11"]
     assert not launcher.record_path(project).exists()
+    # The fallback child has no memory cap: the log must say so, with the reason.
+    warning = log.read_text(encoding="utf-8")
+    assert "WITHOUT a memory cap" in warning and "already exists" in warning
 
 
 def test_no_user_manager_launches_plain_child(monkeypatch, tmp_path):

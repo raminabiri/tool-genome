@@ -1,0 +1,785 @@
+"""Manuscript draft -- for ANY organism, from whatever output is on disk.
+
+Writes the parts of a paper that are decidable from the data: Methods
+(what was run, on what, with which parameters and thresholds) and Results
+(the numbers, with their source file). It does not write the parts that
+need a library and a judgement -- the biological interpretation, the
+literature context, the clinical claim -- and it never silently invents
+them: every sentence that a human must check carries a review mark.
+
+    one mark   verify a number or a tool version against the source file
+    two marks  a methodological choice the author must own (a threshold,
+               an exclusion, a model)
+    three marks  a claim this pipeline CANNOT support on its own
+               (causality, novelty, clinical relevance, literature)
+
+The marks are also written as a checklist (one row per mark, with what to
+check and where the number came from) and every number used in the text
+is written to numbers.tsv with its source file, so a reviewer can audit
+the draft without rerunning anything.
+
+Sections appear only when their input exists: a project that stopped
+after AMR gets a dataset + resistance paper, not empty headings.
+"""
+
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from statistics import median
+
+MARK = "⚑"  # flag
+LEVEL_MEANING = {
+    1: "verify this number or version against the source file",
+    2: "a methodological choice the author must own",
+    3: "a claim the pipeline cannot support -- needs the literature or an experiment",
+}
+MANUSCRIPT_FILE = "manuscript.md"
+CHECKLIST_FILE = "review_checklist.tsv"
+NUMBERS_FILE = "numbers.tsv"
+
+
+@dataclass(frozen=True)
+class ReviewNote:
+    marker_id: str
+    level: int
+    section: str
+    claim: str
+    what_to_check: str
+    source: str
+
+
+@dataclass(frozen=True)
+class NumberUsed:
+    key: str
+    value: str
+    source: str
+
+
+@dataclass
+class Draft:
+    """Accumulates the markdown, the review marks and the numbers used."""
+
+    lines: list[str] = field(default_factory=list)
+    notes: list[ReviewNote] = field(default_factory=list)
+    numbers: list[NumberUsed] = field(default_factory=list)
+    section: str = ""
+    _marks: int = 0
+
+    def heading(self, text: str, level: int = 2) -> None:
+        self.section = text
+        self.lines.extend(["", f"{'#' * level} {text}", ""])
+
+    def para(self, text: str) -> None:
+        self.lines.extend([text, ""])
+
+    def bullet(self, text: str) -> None:
+        self.lines.append(f"- {text}")
+
+    def blank(self) -> None:
+        self.lines.append("")
+
+    def mark(self, level: int, claim: str, what_to_check: str, source: str = "") -> str:
+        """Returns the inline mark and records it in the checklist."""
+        self._marks += 1
+        marker_id = f"R{self._marks:02d}"
+        self.notes.append(ReviewNote(marker_id, level, self.section, claim, what_to_check, source))
+        return f"{MARK * level} [{marker_id}]"
+
+    def number(self, key: str, value: object, source: str) -> str:
+        self.numbers.append(NumberUsed(key, str(value), source))
+        return str(value)
+
+
+# ----------------------------------------------------------------- readers
+
+
+def _rows(path: Path) -> list[dict[str, str]]:
+    if not path.is_file():
+        return []
+    with path.open(newline="", encoding="utf-8", errors="replace") as handle:
+        return list(csv.DictReader(handle, delimiter="\t"))
+
+
+def _int(value: str | None) -> int:
+    try:
+        return int(float(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(value: str | None) -> float | None:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def read_organism(project_root: Path) -> str:
+    config = project_root / "config" / "project.yaml"
+    if config.is_file():
+        for line in config.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.strip().startswith("organism:"):
+                return line.split(":", 1)[1].strip().strip("\"'").replace("_", " ")
+    return project_root.name.replace("_", " ")
+
+
+def sampling_years(epi_rows: list[dict[str, str]]) -> list[str]:
+    """Four-digit collection years, from whichever date column the project's
+    metadata actually carries (collection_date, decimal_year or year)."""
+    years = []
+    for row in epi_rows:
+        for key in ("year", "collection_date", "decimal_year"):
+            value = (row.get(key) or "").strip()
+            if len(value) >= 4 and value[:4].isdigit():
+                years.append(value[:4])
+                break
+    return sorted(years)
+
+
+def read_pangenome_bins(path: Path) -> dict[str, int]:
+    bins: dict[str, int] = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                bins[parts[0]] = _int(parts[2])
+    return bins
+
+
+def singleton_length_profile(matrix_csv: Path) -> dict[str, float] | None:
+    """Are the one-genome gene families real genes or assembly debris?
+
+    A draft assembly ends contigs mid-gene, and a gene predictor turns
+    each stub into its own ORF, so the cloud of a large draft-genome set
+    fills with short hypothetical singletons. Comparing their length and
+    annotation with the core's is the cheapest way to see it.
+    """
+    if not matrix_csv.is_file():
+        return None
+    with matrix_csv.open(newline="", encoding="utf-8", errors="replace") as handle:
+        reader = csv.reader(handle)
+        header = next(reader, None)
+        if not header or "No. isolates" not in header:
+            return None
+        i_iso = header.index("No. isolates")
+        i_len = next((j for j, h in enumerate(header) if "Avg group size nuc" in h), None)
+        i_ann = header.index("Annotation") if "Annotation" in header else None
+        singles: list[float] = []
+        core: list[float] = []
+        hypothetical = 0
+        total_genomes = 0
+        for row in reader:
+            isolates = _int(row[i_iso])
+            total_genomes = max(total_genomes, isolates)
+            length = _float(row[i_len]) if i_len is not None else None
+            if isolates == 1:
+                singles.append(length or 0.0)
+                if i_ann is not None and ("hypothetical" in row[i_ann].lower() or not row[i_ann].strip()):
+                    hypothetical += 1
+            elif length is not None and isolates >= 0.99 * total_genomes:
+                core.append(length)
+    if not singles:
+        return None
+    return {
+        "singletons": float(len(singles)),
+        "median_nt": median(singles),
+        "core_median_nt": median(core) if core else 0.0,
+        "short_fraction": sum(1 for x in singles if 0 < x < 300) / len(singles),
+        "hypothetical_fraction": hypothetical / len(singles),
+    }
+
+
+def island_contig_breaks(path: Path) -> tuple[int, int]:
+    """(islands, islands whose start and end sit on different contigs)."""
+    rows = _rows(path)
+    broken = sum(1 for r in rows if r.get("end_contig") and r.get("end_contig") != r.get("contig"))
+    return len(rows), broken
+
+
+def loss_of_function_profile(path: Path) -> list[tuple[str, int, int]]:
+    """Per loss-of-function site: (site, resistant calls, missing calls).
+
+    A truncation called in a large share of genomes is either real biology
+    or a systematic calling artefact; either way the author must look.
+    """
+    counts: dict[str, list[int]] = {}
+    for row in _rows(path):
+        site = row.get("site_id", "")
+        if not site.endswith("_LoF"):
+            continue
+        entry = counts.setdefault(site, [0, 0])
+        if row.get("status") == "resistant":
+            entry[0] += 1
+        elif row.get("status") == "missing":
+            entry[1] += 1
+    return sorted(((site, r, m) for site, (r, m) in counts.items()), key=lambda x: -x[1])
+
+
+# ----------------------------------------------------------------- sections
+
+
+def write_front_matter(draft: Draft, organism: str, project_root: Path) -> None:
+    qc = _rows(project_root / "output" / "qc" / "qc_report.tsv")
+    passed = sum(1 for r in qc if r.get("status", "").upper().startswith("PASS"))
+    epi = _rows(project_root / "output" / "epidemiology" / "epi_metadata.tsv")
+    countries = {r.get("country", "") for r in epi} - {""}
+    years = sampling_years(epi)
+    draft.lines.extend([
+        f"# Genomic epidemiology of antimicrobial resistance in *{organism}*",
+        "",
+        f"Draft generated by genomepipe on {date.today().isoformat()} from this project's own",
+        "output files. Review marks: "
+        f"{MARK} verify a number, {MARK * 2} a methodological choice, "
+        f"{MARK * 3} a claim the pipeline cannot support.",
+        "",
+    ])
+    draft.heading("Abstract")
+    title_note = draft.mark(3, "Framing of the study and its novelty",
+                            "Rewrite the framing and the claim of novelty against the current literature; "
+                            "the pipeline knows its own numbers, not the field.", "")
+    draft.para(f"**Background.** {title_note} Antimicrobial resistance in *{organism}* was examined in "
+               f"{draft.number('genomes_qc_pass', passed, 'output/qc/qc_report.tsv')} publicly available "
+               f"genome assemblies"
+               + (f" from {draft.number('countries', len(countries), 'output/epidemiology/epi_metadata.tsv')} "
+                  f"countries collected between {years[0]} and {years[-1]}" if countries and years else "")
+               + ".")
+    draft.para("**Methods, Results and Conclusions.** Filled from the sections below once the author has "
+               "checked them; the numbers in this abstract are regenerated from the same source files as "
+               "the Results section.")
+
+
+def write_methods(draft: Draft, organism: str, project_root: Path) -> None:
+    out = project_root / "output"
+    draft.heading("Methods")
+    version_note = draft.mark(1, "Tool versions", "Fill in the exact version of every tool from the "
+                              "environment that produced this run (conda list in each env).", "")
+    draft.para(f"All analyses were run with the genomepipe pipeline. {version_note} Versions below are "
+               "those recorded for this project; where a version is not recorded on disk it is left as a "
+               "placeholder.")
+
+    qc = _rows(out / "qc" / "qc_report.tsv")
+    if qc:
+        n50s = [v for v in (_float(r.get("N50")) for r in qc) if v]
+        failed = [r for r in qc if not r.get("status", "").upper().startswith("PASS")]
+        draft.heading("Genome selection and quality control", 3)
+        qc_note = draft.mark(2, "QC thresholds", "State the exact QC thresholds used (assembly length, "
+                             "contig count, N50) and justify them for this species.",
+                             "output/qc/qc_report.tsv")
+        draft.para(f"{draft.number('genomes_screened', len(qc), 'output/qc/qc_report.tsv')} assemblies were "
+                   f"screened; {draft.number('genomes_failed', len(failed), 'output/qc/qc_report.tsv')} "
+                   f"{'assembly' if len(failed) == 1 else 'assemblies'} failed quality control and "
+                   f"{'was' if len(failed) == 1 else 'were'} excluded. {qc_note} "
+                   f"Median N50 of the retained assemblies was "
+                   f"{draft.number('median_n50', f'{median(n50s):,.0f}' if n50s else 'NA', 'output/qc/qc_report.tsv')} bp. "
+                   "Near-identical assemblies were collapsed so that one genome per redundancy group entered "
+                   "the analyses.")
+
+    annotation_dirs = len(list((out / "annotation").glob("*/"))) if (out / "annotation").is_dir() else 0
+    if annotation_dirs:
+        draft.heading("Annotation", 3)
+        draft.para(f"Each assembly was annotated with Bakta. "
+                   f"{draft.number('annotated_genomes', annotation_dirs, 'output/annotation/')} genomes have "
+                   "an annotation directory on disk; gene predictions (GFF3 and protein FASTA) from this step "
+                   "feed the pangenome and the protein-level analyses.")
+
+    amr = _rows(out / "amr" / "amr_report.tsv")
+    if amr:
+        draft.heading("Resistance determinants", 3)
+        catalog_note = draft.mark(2, "Mutation catalogue and evidence levels",
+                                  "Confirm which catalogue entries were accepted (evidence level) and cite "
+                                  "the primary source of each resistance mutation used.",
+                                  "modules/amr/mutation_catalogs/")
+        draft.para(f"Acquired resistance genes were called with AMRFinderPlus, and resistance-conferring point "
+                   f"mutations with this pipeline's curated catalogue for the species. {catalog_note} "
+                   f"{draft.number('amr_screened', len(amr), 'output/amr/amr_report.tsv')} genomes were screened. "
+                   "A genome was called resistant to a drug class if it carried at least one accepted "
+                   "determinant for that class; this is a genotypic phenotype, not a measured MIC.")
+
+    variants = _rows(out / "variants" / "variant_summary.tsv")
+    core_stats = _rows(out / "variants" / "core_genome_stats.tsv")
+    if variants or core_stats:
+        draft.heading("Core-genome alignment", 3)
+        reference = Path(variants[0].get("reference", "")).stem if variants else ""
+        aligned = [v for v in (_float(r.get("aligned")) for r in core_stats) if v]
+        length = _float(core_stats[0].get("length")) if core_stats else None
+        draft.para("Reads-free variant calling against a single complete reference "
+                   f"({reference or 'see output/variants'}) with Snippy produced a core-genome alignment of "
+                   f"{draft.number('core_genomes', len(core_stats) or len(variants), 'output/variants/core_genome_stats.tsv')} "
+                   "genomes"
+                   + (f"; a median of {median(aligned):,.0f} bp of the {length:,.0f} bp reference aligned per "
+                      f"genome" if aligned and length else "") + ".")
+
+    tree = out / "phylogeny" / "tree.treefile"
+    if tree.is_file():
+        draft.heading("Phylogenomics", 3)
+        model_note = draft.mark(2, "Substitution model and support values",
+                                "Confirm the substitution model and the bootstrap settings actually used, and "
+                                "report them exactly (ModelFinder was not run).", "output/phylogeny/")
+        draft.para(f"A maximum-likelihood phylogeny was inferred with IQ-TREE from the core-genome SNP "
+                   f"alignment under a fixed GTR+G4 model with ultrafast bootstrap. {model_note} The tree was "
+                   "midpoint-rooted for all downstream ancestral-state work.")
+
+    bins = read_pangenome_bins(out / "pangenomics" / "summary_statistics.txt")
+    if bins:
+        draft.heading("Pangenome", 3)
+        tool_note = draft.mark(1, "Pangenome tool and parameters",
+                               "Confirm the clustering identity and coverage thresholds of the pangenome tool "
+                               "as run here.", "output/pangenomics/")
+        draft.para("Gene families were built with PPanGGOLiN (MMseqs2 clustering followed by graph "
+                   f"partitioning) and binned by carriage frequency. {tool_note} Counts are reported in the "
+                   "Results; families seen in a single genome are reported separately because in draft "
+                   "assemblies they are dominated by gene fragments (see Limitations).")
+
+    origins = _rows(out / "resistance_emergence" / "determinant_origins.tsv")
+    if origins:
+        draft.heading("Repeated emergence versus clonal spread", 3)
+        test_note = draft.mark(2, "Parsimony test and its null",
+                               "State the number of permutations, the rooting and the clonal cut-offs "
+                               "(gains ratio and p) used here, and justify them.",
+                               "output/resistance_emergence/determinant_origins.tsv")
+        draft.para("For each determinant carried by enough genomes, presence on the tree was reconstructed by "
+                   "Fitch parsimony and the number of independent gains compared with a null built by "
+                   f"shuffling carrier labels across the tips. {test_note} A determinant was called clonal "
+                   "when it arose in significantly fewer independent events than the null and the ratio of "
+                   "observed to expected gains stayed below the cut-off; otherwise it was called repeated "
+                   "emergence.")
+        excluded = _rows(out / "resistance_emergence" / "excluded_determinants.tsv")
+        if excluded:
+            drop_note = draft.mark(3, "Excluded determinants",
+                                   "Each excluded determinant needs its justification written into the "
+                                   "Methods and defended; an exclusion that changes a result must be reported "
+                                   "as a sensitivity analysis.",
+                                   "output/resistance_emergence/excluded_determinants.tsv")
+            names = ", ".join(sorted(r.get("determinant", "") for r in excluded))
+            draft.para(f"The following determinants were excluded from this analysis: {names}. {drop_note}")
+
+    consumption = _rows(out / "resistance_emergence" / "consumption_association.tsv")
+    if consumption:
+        draft.heading("Antibiotic consumption", 3)
+        eco_note = draft.mark(3, "Country-level consumption as an exposure",
+                              "Country-level consumption cannot be linked to an individual genome's "
+                              "resistance; state the ecological-inference limit and cite the consumption "
+                              "data source and its year coverage.",
+                              "input/antibiotic_consumption.tsv")
+        draft.para("National antibiotic consumption was matched to each genome's country of origin, and the "
+                   "association with genotypic resistance tested both across countries (Spearman correlation "
+                   "of country-level prevalence with consumption) and across genomes (logistic regression "
+                   f"with an odds ratio per unit of consumption). {eco_note} Multiple testing across drug "
+                   "classes was handled by Bonferroni correction.")
+
+    gwas = _rows(out / "gwas" / "gwas_summary.tsv")
+    if gwas:
+        draft.heading("Population-aware association study", 3)
+        pheno_note = draft.mark(2, "GWAS phenotype definition",
+                                "The phenotype is the pipeline's own genotypic resistance call, so any variant "
+                                "tagging a catalogue determinant is rediscovered by construction. Confirm "
+                                "which determinants define each phenotype and whether that is acceptable for "
+                                "the claim being made.", "output/gwas/phenotypes.tsv")
+        draft.para("Unitigs were called from the assemblies with unitig-caller and tested against each drug "
+                   "class with pyseer's linear mixed model, using a phylogenetic similarity matrix from the "
+                   "midpoint-rooted core tree to absorb population structure. Significance used a Bonferroni "
+                   f"threshold over the number of unique presence/absence patterns tested. {pheno_note}")
+
+    protein_lm = _rows(out / "protein_lm" / "gene_summary.tsv")
+    if protein_lm:
+        draft.heading("Protein language model scoring", 3)
+        esm_note = draft.mark(3, "Protein language model scores as evidence of function",
+                              "An ESM log-likelihood ratio is a computational prediction, not a measured "
+                              "effect; do not describe a low score as a resistance mutation without "
+                              "experimental or MIC support.", "output/protein_lm/gene_summary.tsv")
+        draft.para("Missense changes in the catalogue's loss-of-function genes were scored with ESM-2 as the "
+                   "log-likelihood ratio of the observed residue against the wild type, and changes below the "
+                   f"cut-off were flagged as likely damaging. {esm_note}")
+
+
+def write_results(draft: Draft, organism: str, project_root: Path) -> None:
+    out = project_root / "output"
+    draft.heading("Results")
+
+    epi = _rows(out / "epidemiology" / "epi_metadata.tsv")
+    if epi:
+        draft.heading("Dataset", 3)
+        countries: dict[str, int] = {}
+        years = sampling_years(epi)
+        for row in epi:
+            if row.get("country"):
+                countries[row["country"]] = countries.get(row["country"], 0) + 1
+        top = sorted(countries.items(), key=lambda kv: -kv[1])[:5]
+        draft.para(f"{draft.number('epi_genomes', len(epi), 'output/epidemiology/epi_metadata.tsv')} genomes "
+                   f"carried usable metadata, from "
+                   f"{draft.number('epi_countries', len(countries), 'output/epidemiology/epi_metadata.tsv')} "
+                   f"countries"
+                   + (f" and sampled between {min(years)} and {max(years)}" if years else "")
+                   + ". The most represented countries were "
+                   + ", ".join(f"{name} (n={count})" for name, count in top) + ".")
+        gap_note = draft.mark(2, "Sampling bias of public genome collections",
+                              "Public assemblies are not a random sample of the species: say so explicitly, "
+                              "and state how the country imbalance above was handled in every country-level "
+                              "analysis.", "output/epidemiology/epi_metadata.tsv")
+        draft.para(f"Sampling is uneven across countries and years. {gap_note}")
+
+    prevalence = _rows(out / "resistance_trends" / "prevalence_by_year.tsv")
+    if prevalence:
+        draft.heading("Resistance prevalence", 3)
+        # The table holds per-country rows AND the pipeline's own "ALL"
+        # aggregate per year; summing both counts every genome twice.
+        aggregate = [r for r in prevalence if r.get("country") == "ALL"]
+        totals: dict[str, list[int]] = {}
+        for row in (aggregate or prevalence):
+            entry = totals.setdefault(row.get("drug_class", ""), [0, 0])
+            entry[0] += _int(row.get("n"))
+            entry[1] += _int(row.get("resistant"))
+        draft.para("Genotypic resistance across the dated genomes was:")
+        for cls, (n, resistant) in sorted(totals.items(), key=lambda kv: -kv[1][1]):
+            if not n:
+                continue
+            draft.bullet(f"**{cls}**: {draft.number(f'prevalence_{cls}', f'{100 * resistant / n:.1f}%', 'output/resistance_trends/prevalence_by_year.tsv')} "
+                         f"({resistant}/{n} genomes)")
+        draft.blank()
+        zero = [cls for cls, (n, resistant) in totals.items() if n and not resistant]
+        if zero:
+            draft.para(f"No genome carried an accepted determinant for: {', '.join(sorted(zero))}. These "
+                       "classes have no variation and cannot enter any association test.")
+
+    mlst = _rows(out / "typing" / "mlst_calls.tsv")
+    if mlst:
+        draft.heading("Sequence typing", 3)
+        unresolved = sum(1 for r in mlst if r.get("st", "-") in ("-", "", "ND"))
+        note = draft.mark(2, "Unresolved sequence types",
+                          "Decide how the unresolved STs are presented: in a diverse, recombining species a "
+                          "high share of novel or partial alleles is expected, and should be reported as "
+                          "such rather than as a failure.", "output/typing/mlst_calls.tsv")
+        draft.para(f"MLST assigned a sequence type to "
+                   f"{draft.number('mlst_assigned', len(mlst) - unresolved, 'output/typing/mlst_calls.tsv')} of "
+                   f"{draft.number('mlst_total', len(mlst), 'output/typing/mlst_calls.tsv')} genomes; "
+                   f"{draft.number('mlst_unresolved', unresolved, 'output/typing/mlst_calls.tsv')} remained "
+                   f"unresolved. {note}")
+
+    lineages = _rows(out / "phylogeny" / "lineage_assignments.tsv")
+    if lineages:
+        draft.heading("Phylogenetic structure", 3)
+        n_lineages = len({r.get("lineage_id", "") for r in lineages} - {""})
+        n_clusters = len({r.get("cluster_id", "") for r in lineages} - {""})
+        taxa = draft.number("tree_taxa", len(lineages), "output/phylogeny/lineage_assignments.tsv")
+        if n_lineages or n_clusters:
+            draft.para(f"The core-genome tree contained {taxa} genomes, resolving into "
+                       f"{draft.number('lineages', n_lineages, 'output/phylogeny/lineage_assignments.tsv')} "
+                       f"lineages and "
+                       f"{draft.number('clusters', n_clusters, 'output/phylogeny/lineage_assignments.tsv')} "
+                       "clusters.")
+        else:
+            note = draft.mark(1, "Lineage assignment produced no values",
+                              "lineage_assignments.tsv has a row per genome but every lineage and cluster "
+                              "field is empty, so no population structure is reported. Rerun the assignment "
+                              "step or drop the claim.", "output/phylogeny/lineage_assignments.tsv")
+            draft.para(f"The core-genome tree contained {taxa} genomes. No lineage or cluster assignment is "
+                       f"available for them. {note}")
+
+    bins = read_pangenome_bins(out / "pangenomics" / "summary_statistics.txt")
+    if bins:
+        draft.heading("Pangenome", 3)
+        parts = ", ".join(f"{label.lower()} {draft.number(label, count, 'output/pangenomics/summary_statistics.txt')}"
+                          for label, count in bins.items() if label != "Total genes")
+        draft.para(f"The pangenome of the analysed genomes comprised {parts}.")
+        profile = singleton_length_profile(out / "pangenomics" / "gene_presence_absence.csv")
+        if profile:
+            frag_note = draft.mark(2, "Single-genome gene families",
+                                   "These families are short and mostly hypothetical, which is what contig-end "
+                                   "fragments look like. Either filter them by length before reporting any "
+                                   "cloud or pangenome-size number, or state the artefact explicitly.",
+                                   "output/pangenomics/gene_presence_absence.csv")
+            draft.para(f"{draft.number('singletons', int(profile['singletons']), 'output/pangenomics/gene_presence_absence.csv')} "
+                       "families were seen in a single genome. Their median length was "
+                       f"{draft.number('singleton_median_nt', f'{profile['median_nt']:.0f}', 'output/pangenomics/gene_presence_absence.csv')} bp "
+                       f"against {draft.number('core_median_nt', f'{profile['core_median_nt']:.0f}', 'output/pangenomics/gene_presence_absence.csv')} bp "
+                       f"for core families; {draft.number('singleton_short_pct', f'{100 * profile['short_fraction']:.1f}%', 'output/pangenomics/gene_presence_absence.csv')} "
+                       f"were shorter than 300 bp and "
+                       f"{draft.number('singleton_hypothetical_pct', f'{100 * profile['hypothetical_fraction']:.1f}%', 'output/pangenomics/gene_presence_absence.csv')} "
+                       f"were annotated as hypothetical. {frag_note}")
+
+    origins = _rows(out / "resistance_emergence" / "determinant_origins.tsv")
+    if origins:
+        draft.heading("Repeated emergence of resistance", 3)
+        clonal = [r for r in origins if r.get("pattern", "").startswith("clonal")]
+        repeated = [r for r in origins if r.get("pattern", "").startswith("repeated")]
+        draft.para(f"{draft.number('determinants_tested', len(origins), 'output/resistance_emergence/determinant_origins.tsv')} "
+                   "determinants were carried by enough genomes to test. Of these, "
+                   f"{draft.number('repeated_determinants', len(repeated), 'output/resistance_emergence/determinant_origins.tsv')} "
+                   "showed repeated independent emergence and "
+                   f"{draft.number('clonal_determinants', len(clonal), 'output/resistance_emergence/determinant_origins.tsv')} "
+                   f"{'was' if len(clonal) == 1 else 'were'} consistent with clonal spread.")
+        top = max(origins, key=lambda r: _int(r.get("carriers_in_tree")))
+        interp_note = draft.mark(3, "Biological reading of the convergence result",
+                                 "State what repeated emergence means for this species and this drug, and "
+                                 "whether the dominant determinant's independent gains are consistent with "
+                                 "published population genetics of the species.",
+                                 "output/resistance_emergence/determinant_origins.tsv")
+        draft.para(f"The most widely carried determinant, **{top.get('determinant', '')}** "
+                   f"({top.get('drug_class', '')}), was present in "
+                   f"{draft.number('top_determinant_carriers', top.get('carriers_in_tree', ''), 'output/resistance_emergence/determinant_origins.tsv')} "
+                   f"genomes and arose in "
+                   f"{draft.number('top_determinant_gains', top.get('gains', ''), 'output/resistance_emergence/determinant_origins.tsv')} "
+                   f"independent events (observed/expected gains "
+                   f"{draft.number('top_determinant_ratio', top.get('gains_ratio', ''), 'output/resistance_emergence/determinant_origins.tsv')}, "
+                   f"largest single clade {top.get('largest_clade', '')} genomes), i.e. it emerged repeatedly "
+                   f"rather than spreading from one ancestor. {interp_note}")
+
+    consumption = _rows(out / "resistance_emergence" / "consumption_association.tsv")
+    if consumption:
+        draft.heading("Antibiotic consumption and resistance", 3)
+        survivors = [r for r in consumption
+                     if (_float(r.get("spearman_p")) or 1) <= (_float(r.get("bonferroni_alpha")) or 0)]
+        draft.para(f"{draft.number('consumption_rows', len(consumption), 'output/resistance_emergence/consumption_association.tsv')} "
+                   "drug-class/subset combinations were tested against national consumption.")
+        if survivors:
+            for row in survivors:
+                draft.bullet(f"{row.get('drug_class', '')} ({row.get('subset', 'all')}): rho "
+                             f"{row.get('spearman_rho', '')}, p {row.get('spearman_p', '')}")
+            draft.blank()
+        else:
+            null_note = draft.mark(2, "No consumption association survives correction",
+                                   "Report this as a negative result with the power it had, rather than "
+                                   "quoting the uncorrected p values; decide whether the uncorrected trends "
+                                   "are reported at all.",
+                                   "output/resistance_emergence/consumption_association.tsv")
+            draft.para(f"No association survived Bonferroni correction. {null_note}")
+
+    gwas = _rows(out / "gwas" / "gwas_summary.tsv")
+    if gwas:
+        draft.heading("Variants associated beyond population structure", 3)
+        tested = [r for r in gwas if _int(r.get("patterns"))]
+        skipped = [r for r in gwas if not _int(r.get("patterns"))]
+        draft.para(f"{draft.number('gwas_classes_tested', len(tested), 'output/gwas/gwas_summary.tsv')} drug "
+                   f"classes had enough cases and controls to test"
+                   + (f"; {', '.join(r.get('phenotype', '') for r in skipped)} did not" if skipped else "")
+                   + ".")
+        for row in tested:
+            draft.bullet(f"**{row.get('phenotype', '')}**: {row.get('cases', '')} cases vs "
+                         f"{row.get('controls', '')} controls, "
+                         f"{draft.number('gwas_hits_' + row.get('phenotype', ''), row.get('hits', ''), 'output/gwas/gwas_summary.tsv')} "
+                         f"unitigs below the threshold of {row.get('threshold', '')}")
+        draft.blank()
+        annotated = _rows(out / "gwas" / "hits_annotated.tsv")
+        if annotated:
+            known = [r for r in annotated if r.get("known_site")]
+            sites: dict[str, int] = {}
+            for row in known:
+                sites[row["known_site"]] = sites.get(row["known_site"], 0) + 1
+            control_note = draft.mark(1, "Known-site recovery as a positive control",
+                                      "Check each recovered site against the catalogue coordinates quoted in "
+                                      "the Methods.", "output/gwas/hits_annotated.tsv")
+            draft.para("Mapping the significant unitigs back to the reference genes recovered the "
+                       f"established resistance sites, which serves as a positive control: {control_note}")
+            for site, count in sorted(sites.items(), key=lambda kv: -kv[1]):
+                draft.bullet(f"{site}: {draft.number('hits_' + site, count, 'output/gwas/hits_annotated.tsv')} unitigs")
+            draft.blank()
+        lineage = _rows(out / "gwas" / "top_hits_lineage_test.tsv")
+        if lineage:
+            draft.para("The top hits were also tested on the tree with the same parsimony test used for the "
+                       "catalogue determinants, to separate a repeatedly arising variant from one riding a "
+                       "single lineage:")
+            for row in lineage:
+                draft.bullet(f"{row.get('unitig_label', '')} ({row.get('drug_class', '')}): "
+                             f"{row.get('carriers_in_tree', '')} carriers, {row.get('gains', '')} independent "
+                             f"gains, ratio {row.get('gains_ratio', '')} -- {row.get('verdict', '')}")
+            draft.blank()
+
+    protein_lm = _rows(out / "protein_lm" / "gene_summary.tsv")
+    if protein_lm:
+        draft.heading("Protein language model scores", 3)
+        draft.para("Per gene, the model scored the observed missense changes against the wild-type residue:")
+        for row in protein_lm:
+            draft.bullet(" | ".join(f"{k} {v}" for k, v in row.items() if v))
+        draft.blank()
+
+
+def write_discussion(draft: Draft, organism: str, project_root: Path) -> None:
+    draft.heading("Discussion")
+    frame_note = draft.mark(3, "Discussion",
+                            "Written by the author: what these numbers mean for the species, how they sit "
+                            "against published work, and what follows for treatment or surveillance. The "
+                            "pipeline deliberately leaves this empty rather than guessing.", "")
+    draft.para(f"{frame_note} The findings to discuss, in the order the Results present them, are listed "
+               "below as prompts; replace each with the argument it deserves.")
+    for prompt in (
+        "What the resistance prevalence across this collection does and does not say about the species, "
+        "given that the phenotype is genotypic.",
+        "Whether repeated independent emergence or clonal spread dominates, and what that implies for "
+        "surveillance (watching selection pressure versus tracking a lineage).",
+        "Why the consumption association behaves as it does, including the countries whose consumption "
+        "figures are doubtful.",
+        "Which association hits are credible beyond the known sites, and what experiment would test them.",
+    ):
+        draft.bullet(prompt)
+    draft.blank()
+
+
+def write_limitations(draft: Draft, project_root: Path) -> None:
+    out = project_root / "output"
+    draft.heading("Limitations")
+    draft.para("These limitations were detected in this project's own output; each is a real property of "
+               "the data, not boilerplate.")
+
+    if _rows(out / "amr" / "amr_report.tsv"):
+        note = draft.mark(3, "Genotypic resistance is not measured resistance",
+                          "No MIC or disc-diffusion result supports any resistance call here. Either obtain "
+                          "phenotypic data for a subset or state throughout that every resistance figure is "
+                          "a genotype prediction.", "output/amr/")
+        draft.bullet(f"Resistance was inferred from determinants, never measured. {note}")
+
+    excluded = _rows(out / "resistance_emergence" / "excluded_determinants.tsv")
+    phenotypes = out / "gwas" / "phenotypes.tsv"
+    if excluded and phenotypes.is_file():
+        note = draft.mark(3, "A determinant excluded from one analysis but kept in another",
+                          "The excluded determinants are dropped from the emergence analysis but the "
+                          "association study's phenotype is built from the full determinant set, so the two "
+                          "analyses do not describe the same phenotype. Rerun the association study with the "
+                          "same exclusions, or report the inconsistency.",
+                          "output/resistance_emergence/excluded_determinants.tsv")
+        names = ", ".join(sorted(r.get("determinant", "") for r in excluded))
+        draft.bullet(f"{names} excluded from the emergence analysis while the association phenotype still "
+                     f"includes every determinant. {note}")
+
+    profile = singleton_length_profile(out / "pangenomics" / "gene_presence_absence.csv")
+    if profile and profile["short_fraction"] > 0.3:
+        note = draft.mark(2, "Pangenome inflated by assembly fragments",
+                          "Report the pangenome with a minimum gene length, or exclude single-genome "
+                          "families, and say which choice was made.",
+                          "output/pangenomics/gene_presence_absence.csv")
+        draft.bullet(f"{100 * profile['short_fraction']:.0f}% of the single-genome gene families are shorter "
+                     f"than 300 bp, so the cloud and total pangenome size are inflated by contig-end "
+                     f"fragments. {note}")
+
+    islands, broken = island_contig_breaks(out / "virulence" / "pathogenicity_islands.tsv")
+    if islands and broken / islands > 0.1:
+        note = draft.mark(2, "Island coordinates crossing contig boundaries",
+                          "Either restrict island calls to those contained in one contig or drop the island "
+                          "analysis from the paper; coordinates spanning a contig junction are not real "
+                          "intervals.", "output/virulence/pathogenicity_islands.tsv")
+        draft.bullet(f"{broken} of {islands} predicted genomic islands ({100 * broken / islands:.1f}%) start "
+                     f"and end on different contigs. {note}")
+
+    lof = loss_of_function_profile(out / "amr" / "amr_point_calls.tsv")
+    if not lof:
+        lof = loss_of_function_profile(out / "amr" / "point_mutation_calls.tsv")
+    genomes = len(_rows(out / "amr" / "amr_report.tsv")) or 1
+    for site, resistant, missing in lof:
+        if resistant / genomes > 0.2:
+            note = draft.mark(3, f"{site} truncation called in a large share of genomes",
+                              "A truncation this common is either real biology of a dispensable gene or a "
+                              "systematic calling artefact. Check the calls against the alignment and the "
+                              "literature before treating them as resistance.",
+                              "output/amr/point_mutation_calls.tsv")
+            draft.bullet(f"{site} loss of function was called in {resistant} of {genomes} genomes "
+                         f"({100 * resistant / genomes:.1f}%). {note}")
+        if missing and missing / genomes > 0.01:
+            note = draft.mark(2, f"{site} absent from fragmented assemblies",
+                              "Treat an absent gene in a fragmented assembly as missing data, not as "
+                              "wild type or as loss of function.", "output/amr/point_mutation_calls.tsv")
+            draft.bullet(f"{site} could not be located in {missing} genomes, which are more fragmented than "
+                         f"the rest. {note}")
+
+    annotation_dirs = len(list((out / "annotation").glob("*/"))) if (out / "annotation").is_dir() else 0
+    summary_rows = len(_rows(out / "annotation" / "annotation_summary.tsv"))
+    if annotation_dirs and summary_rows and summary_rows < annotation_dirs:
+        note = draft.mark(1, "Annotation summary covers fewer genomes than were annotated",
+                          "The per-genome annotation directories are the truth here; regenerate the summary "
+                          "before quoting any annotation count.", "output/annotation/")
+        draft.bullet(f"annotation_summary.tsv lists {summary_rows} genomes while {annotation_dirs} annotation "
+                     f"directories exist, so the summary was overwritten by a later partial run. {note}")
+
+    epi = _rows(out / "epidemiology" / "epi_metadata.tsv")
+    qc = _rows(out / "qc" / "qc_report.tsv")
+    if epi and qc and len(epi) < len(qc):
+        note = draft.mark(2, "Metadata coverage",
+                          "State how many genomes entered each metadata-dependent analysis, and whether the "
+                          "genomes without a country or a date differ systematically from the rest.",
+                          "output/epidemiology/epi_metadata.tsv")
+        draft.bullet(f"Only {len(epi)} of {len(qc)} genomes carry usable country/date metadata, so every "
+                     f"country- or year-level analysis uses a subset. {note}")
+    draft.blank()
+
+
+def write_back_matter(draft: Draft, project_root: Path) -> None:
+    draft.heading("Data and code availability")
+    note = draft.mark(2, "Accessions and deposition",
+                      "List the accession of every genome used (or the accession list as a supplementary "
+                      "file) and state where the pipeline's configuration for this project is deposited.", "")
+    draft.para(f"All genomes are public assemblies; the accession list is in this project's input manifest. "
+               f"{note} The pipeline source is versioned; project data and results are kept out of the code "
+               "repository.")
+    draft.heading("Tables and figures to prepare")
+    for item in (
+        "Table 1: the dataset -- genomes per country and per year.",
+        "Table 2: determinants on the tree, with carriers, independent gains and the clonal test.",
+        "Table 3: association results per drug class, with the known sites recovered.",
+        "Figure 1: the core-genome tree with determinant carriage mapped onto the tips.",
+        "Figure 2: country-level resistance against national consumption.",
+        "Figure 3: pangenome composition, after the gene-length filter chosen in Methods.",
+    ):
+        draft.bullet(item)
+    draft.blank()
+
+
+# ----------------------------------------------------------------- entry point
+
+
+@dataclass(frozen=True)
+class ManuscriptSummary:
+    output_dir: Path
+    headings: int
+    marks_by_level: dict[int, int]
+    numbers: int
+
+
+def write_review_summary(draft: Draft) -> None:
+    counts = {level: sum(1 for n in draft.notes if n.level == level) for level in (3, 2, 1)}
+    draft.heading("Review summary")
+    draft.para("Every marked passage, hardest first. The full list with sources is in "
+               f"`{CHECKLIST_FILE}`; every number in the text is in `{NUMBERS_FILE}` with its source file.")
+    for level in (3, 2, 1):
+        draft.bullet(f"{MARK * level} ({counts[level]}): {LEVEL_MEANING[level]}")
+    draft.blank()
+    for note in sorted(draft.notes, key=lambda n: (-n.level, n.marker_id)):
+        draft.bullet(f"**[{note.marker_id}] {MARK * note.level} {note.section} -- {note.claim}.** "
+                     f"{note.what_to_check}" + (f" (source: {note.source})" if note.source else ""))
+    draft.blank()
+
+
+def _write_tsv(path: Path, header: tuple[str, ...], rows: list[tuple[str, ...]]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(rows)
+
+
+def run_manuscript_draft(project_root: Path) -> ManuscriptSummary:
+    """Writes manuscript.md plus its review checklist and number audit."""
+    organism = read_organism(project_root)
+    draft = Draft()
+    write_front_matter(draft, organism, project_root)
+    write_methods(draft, organism, project_root)
+    write_results(draft, organism, project_root)
+    write_discussion(draft, organism, project_root)
+    write_limitations(draft, project_root)
+    write_back_matter(draft, project_root)
+    write_review_summary(draft)
+
+    out_dir = project_root / "output" / "manuscript"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / MANUSCRIPT_FILE).write_text("\n".join(draft.lines).rstrip() + "\n", encoding="utf-8")
+    _write_tsv(out_dir / CHECKLIST_FILE,
+               ("marker_id", "marks", "level", "section", "claim", "what_to_check", "source"),
+               [(n.marker_id, MARK * n.level, str(n.level), n.section, n.claim, n.what_to_check, n.source)
+                for n in sorted(draft.notes, key=lambda n: (-n.level, n.marker_id))])
+    _write_tsv(out_dir / NUMBERS_FILE, ("key", "value", "source"),
+               [(n.key, n.value, n.source) for n in draft.numbers])
+    return ManuscriptSummary(
+        out_dir,
+        sum(1 for line in draft.lines if line.startswith("#")),
+        {level: sum(1 for n in draft.notes if n.level == level) for level in (1, 2, 3)},
+        len(draft.numbers),
+    )

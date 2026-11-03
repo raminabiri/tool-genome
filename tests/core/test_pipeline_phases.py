@@ -8,8 +8,8 @@ from modules.core.pipeline_phases import (
 )
 
 
-def test_all_16_stages_present_and_consistent():
-    expected = set(range(1, 17))
+def test_all_17_stages_present_and_consistent():
+    expected = set(range(1, 18))
     assert set(PHASE_OUTPUT_MARKERS) == expected
     assert set(PHASE_OUTPUT_DIRS) == expected
     assert set(PHASE_SHORT_LABELS) == expected

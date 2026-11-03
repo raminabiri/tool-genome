@@ -92,6 +92,14 @@ def launch_pipeline(project_name: str, project_dir: Path, pipeline_args: list[st
         if result is not None and result.returncode == 0:
             return True
         record.unlink(missing_ok=True)
+        # The fallback below has NO memory cap, which on a small box is how
+        # a phase takes the whole machine down -- say why it happened in the
+        # phase's own log instead of failing over in silence.
+        reason = (result.stderr or result.stdout or "").strip() if result is not None else \
+            "systemd-run could not be started"
+        with log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(f"WARNING: systemd-run failed, running {unit} WITHOUT a memory cap: "
+                           f"{reason or 'no error output'}\n")
     with log_path.open("ab") as log_file:
         subprocess.Popen(
             command,
