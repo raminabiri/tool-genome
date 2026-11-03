@@ -9,6 +9,7 @@ from modules.manuscript.draft import (
     NUMBERS_FILE,
     island_contig_breaks,
     lof_assembly_quality,
+    measured_by_determinant_count,
     measured_vs_genotypic,
     loss_of_function_profile,
     run_manuscript_draft,
@@ -283,3 +284,38 @@ def test_a_measured_subset_turns_the_critical_caveat_into_a_number(tmp_path):
     assert "Genotypic calls against measured susceptibility" in text
     assert "sensitivity 67%, specificity 0%" in text
     assert "never measured" not in text
+
+
+def test_measured_by_determinant_count_buckets_genomes_and_tests_carriers(tmp_path):
+    root = _minimal_project(tmp_path)
+    _tsv(root / "output" / "amr" / "amr_hits.tsv",
+         ["genome_id", "method", "element_type", "drug_class", "gene_symbol"], [])
+    # g1 one determinant, g2 two, g3-g6 none.
+    calls = [["g1", "rrs_A926N", "resistant", "TETRACYCLINE", "established", "T"],
+             ["g2", "rrs_A926N", "resistant", "TETRACYCLINE", "established", "T"],
+             ["g2", "rrs_A928N", "resistant", "TETRACYCLINE", "established", "T"]]
+    _tsv(root / "output" / "amr" / "point_mutation_calls.tsv",
+         ["genome_id", "site_id", "status", "drug_class", "evidence", "observed"], calls)
+    (root / "input").mkdir(exist_ok=True)
+    _tsv(root / "input" / "measured_phenotypes.tsv",
+         ["genome_id", "drug_class", "phenotype"],
+         [["g1", "TETRACYCLINE", "resistant"], ["g2", "TETRACYCLINE", "resistant"],
+          ["g3", "TETRACYCLINE", "susceptible"], ["g4", "TETRACYCLINE", "susceptible"],
+          ["g5", "TETRACYCLINE", "susceptible"], ["g6", "TETRACYCLINE", "susceptible"]])
+    counted = measured_by_determinant_count(root, "Test organism")
+    rows, p_value = counted["TETRACYCLINE"]
+    assert [(r.determinants, r.genomes, r.measured_resistant) for r in rows] == [
+        ("0", 4, 0), ("1", 1, 1), ("2 or more", 1, 1)]
+    assert p_value is not None and p_value < 0.1
+    text = (run_manuscript_draft(root).output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    assert "How much resistance one determinant buys" in text
+    assert "1: 1/1 resistant (100.0%)" in text
+
+
+def test_determinant_levels_reads_the_grade_from_the_catalogue():
+    from modules.manuscript.draft import determinant_levels
+    levels = determinant_levels("Helicobacter pylori")
+    # A single 16S 926-928 change only shifts the MIC; a 23S change crosses
+    # the breakpoint on its own.
+    assert levels["rrs_A926N"] == "low" and levels["rrl_A2143G"] == "high"
+    assert determinant_levels("Organism with no catalogue") == {}

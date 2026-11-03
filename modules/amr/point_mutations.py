@@ -107,6 +107,10 @@ class CatalogEntry:
     drug_class: str
     evidence: str
     note: str = ""
+    # How much resistance this one change buys: "high" (enough on its own to
+    # cross a clinical breakpoint) or "low" (shifts the MIC, and usually
+    # needs company at the same site). Blank is read as "high".
+    level: str = "high"
 
     @property
     def site_id(self) -> str:
@@ -169,6 +173,7 @@ def load_catalog(directory: Path) -> MutationCatalog:
                 drug_class=row.get("drug_class", "").strip().upper(),
                 evidence=row.get("evidence", "").strip(),
                 note=row.get("note", "").strip(),
+                level=(row.get("level") or "high").strip().lower(),
             )
             _validate_entry(entry, references)
             entries.append(entry)

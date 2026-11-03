@@ -30,8 +30,15 @@ from datetime import date
 from pathlib import Path
 from statistics import median
 
+from modules.amr.point_mutations import catalog_dir_for, load_catalog
+from modules.epidemiology.resistance_emergence import (
+    EXCLUSIONS_FILE,
+    drop_determinants,
+    read_exclusions,
+)
 from modules.epidemiology.resistance_trends import DEFAULT_EVIDENCE_LEVELS, resistance_by_genome
 from modules.ml_prediction.protein_lm import LLR_THRESHOLD
+from modules.utils.association import fisher_exact_greater_p
 
 MARK = "⚑"  # flag
 LEVEL_MEANING = {
@@ -293,6 +300,10 @@ def measured_vs_genotypic(project_root: Path,
     amr = project_root / "output" / "amr"
     resistance = resistance_by_genome(_rows(amr / "amr_hits.tsv"),
                                       _rows(amr / "point_mutation_calls.tsv"), evidence_levels)
+    # Score the determinant set the project actually uses: a determinant it
+    # excluded from its analyses must not be credited (or blamed) here.
+    resistance, _excluded = drop_determinants(
+        resistance, read_exclusions(project_root / "input" / EXCLUSIONS_FILE))
     per_class: dict[str, list[tuple[str, bool]]] = {}
     for row in rows:
         phenotype = (row.get("phenotype") or "").strip().lower()
@@ -311,6 +322,75 @@ def measured_vs_genotypic(project_root: Path,
             drug_class, len(entries), measured_resistant, len(called), true_positive, false_positive,
             measured_resistant - true_positive))
     return agreements
+
+
+def determinant_levels(organism: str) -> dict[str, str]:
+    """{site_id: "low"|"high"} from the organism's mutation catalogue.
+
+    A site graded "low" shifts the MIC without reliably crossing a clinical
+    breakpoint on its own (16S 926-928 in H. pylori is the textbook case).
+    Calling that "resistant" with no qualifier overstates it; the counts
+    below let the text say low-level where that is what the data shows.
+    """
+    directory = catalog_dir_for(organism)
+    if directory is None:
+        return {}
+    return {entry.site_id: (entry.level or "high") for entry in load_catalog(directory).entries}
+
+
+@dataclass(frozen=True)
+class DeterminantCountRow:
+    drug_class: str
+    determinants: str
+    genomes: int
+    measured_resistant: int
+
+
+def measured_by_determinant_count(project_root: Path, organism: str,
+                                  evidence_levels: tuple[str, ...] = DEFAULT_EVIDENCE_LEVELS
+                                  ) -> dict[str, tuple[list[DeterminantCountRow], float | None]]:
+    """Per drug class: measured resistance by how many determinants a genome
+    carries, and the Fisher p for carriers against non-carriers.
+
+    This is the test that separates a determinant which merely shifts the
+    MIC from one that crosses the breakpoint -- and it shows whether
+    carrying two of them is worse than carrying one, which is exactly the
+    question a graded catalogue raises.
+    """
+    measured = _rows(project_root / "input" / MEASURED_FILE)
+    if not measured:
+        return {}
+    amr = project_root / "output" / "amr"
+    resistance = resistance_by_genome(_rows(amr / "amr_hits.tsv"),
+                                      _rows(amr / "point_mutation_calls.tsv"), evidence_levels)
+    resistance, _excluded = drop_determinants(
+        resistance, read_exclusions(project_root / "input" / EXCLUSIONS_FILE))
+    result: dict[str, tuple[list[DeterminantCountRow], float | None]] = {}
+    by_class: dict[str, list[tuple[int, bool]]] = {}
+    for row in measured:
+        phenotype = (row.get("phenotype") or "").strip().lower()
+        drug_class = (row.get("drug_class") or "").strip().upper()
+        genome = (row.get("genome_id") or "").strip()
+        if phenotype not in ("resistant", "susceptible") or not drug_class or not genome:
+            continue
+        carried = len(resistance.get(genome, {}).get(drug_class, ()))
+        by_class.setdefault(drug_class, []).append((carried, phenotype == "resistant"))
+    for drug_class, entries in sorted(by_class.items()):
+        buckets: dict[str, list[bool]] = {}
+        for carried, resistant in entries:
+            label = str(carried) if carried < 2 else "2 or more"
+            buckets.setdefault(label, []).append(resistant)
+        rows = [DeterminantCountRow(drug_class, label, len(values), sum(values))
+                for label, values in sorted(buckets.items(),
+                                            key=lambda kv: (kv[0] == "2 or more", kv[0]))]
+        carrier_r = sum(1 for carried, resistant in entries if carried and resistant)
+        carrier_s = sum(1 for carried, resistant in entries if carried and not resistant)
+        none_r = sum(1 for carried, resistant in entries if not carried and resistant)
+        none_s = sum(1 for carried, resistant in entries if not carried and not resistant)
+        p = (fisher_exact_greater_p(carrier_r, carrier_s, none_r, none_s)
+             if (carrier_r + carrier_s) and (none_r + none_s) else None)
+        result[drug_class] = (rows, p)
+    return result
 
 
 def island_contig_breaks(path: Path) -> tuple[int, int]:
@@ -589,6 +669,28 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
                 f"({row.false_positive} called without a measured resistance, "
                 f"{row.false_negative} measured resistant with no determinant)")
         draft.blank()
+
+    counted = measured_by_determinant_count(project_root, organism)
+    levels = determinant_levels(organism)
+    low_level = {site for site, level in levels.items() if level == "low"}
+    if counted:
+        draft.heading("How much resistance one determinant buys", 3)
+        note = draft.mark(2, "Grading of determinants",
+                          "State which catalogue sites are graded low-level and on what evidence, and use "
+                          "'low-level' rather than 'resistant' for a genome whose only determinant is one of "
+                          "them.", "modules/amr/mutation_catalogs/")
+        draft.para("Measured resistance by the number of determinants a genome carries. A site that only "
+                   f"shifts the MIC behaves differently from one that crosses the breakpoint. {note}")
+        for drug_class, (rows, p) in counted.items():
+            parts = ", ".join(
+                f"{row.determinants}: {draft.number(f'mic_{drug_class}_{row.determinants}', row.measured_resistant, f'input/{MEASURED_FILE}')}"
+                f"/{row.genomes} resistant ({100 * row.measured_resistant / row.genomes:.1f}%)"
+                for row in rows if row.genomes)
+            tail = f"; carriers vs non-carriers p = {p:.2g}" if p is not None else ""
+            draft.bullet(f"**{drug_class}** -- {parts}{tail}")
+        draft.blank()
+        if low_level:
+            draft.para("Catalogue sites graded low-level here: " + ", ".join(sorted(low_level)) + ".")
 
     mlst = _rows(out / "typing" / "mlst_calls.tsv")
     if mlst:
