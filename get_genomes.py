@@ -124,15 +124,17 @@ def find_running_download_pid() -> int | None:
     corruption like two Bakta runs, but still worth guarding)."""
     import os
 
+    from run_full_pipeline_phased import pipeline_pid_from_pgrep
+
     try:
         output = subprocess.run(
-            ["pgrep", "-f", "get_genomes.py"], capture_output=True, text=True, timeout=5,
+            ["pgrep", "-af", "get_genomes.py"], capture_output=True, text=True, timeout=5,
         ).stdout
     except (subprocess.SubprocessError, FileNotFoundError):
         return None
-    current_pid = os.getpid()
-    other_pids = [int(p) for p in output.split() if p.strip().isdigit() and int(p) != current_pid]
-    return other_pids[0] if other_pids else None
+    # -af plus the interpreter check, so the shell line that started this
+    # download does not count as a second download.
+    return pipeline_pid_from_pgrep(output, os.getpid(), "get_genomes.py")
 
 
 def main() -> None:

@@ -136,3 +136,24 @@ def test_stage_phylogeny_runs_snp_sites_inside_snippy_env(tmp_path: Path, monkey
     assert calls[0]["phylogeny_use_snp_sites"] is True
     assert calls[0]["phylogeny_memory_limit"] == "6G"
     assert calls[0]["phylogeny_model"] == "GTR+G4"
+
+
+def test_pipeline_pid_from_pgrep_ignores_anything_that_merely_mentions_the_script():
+    # The shell Claude or a user runs the command from, an editor, and a
+    # grep all carry the script name in their own command line.
+    output = "\n".join([
+        "4001 /bin/bash -c cd /data/1/genomepipe && .venv/bin/python run_full_pipeline_phased.py --phase 17",
+        "4002 grep -n phase run_full_pipeline_phased.py",
+        "4003 /data/1/genomepipe/.venv/bin/python /data/1/genomepipe/run_full_pipeline_phased.py --phase 15",
+        "4004 /usr/bin/python3 /data/1/genomepipe/run_full_pipeline_phased.py --phase 9",
+    ])
+    assert pipeline_module.pipeline_pid_from_pgrep(output, current_pid=1) == 4003
+    # Its own pid is never a second run.
+    assert pipeline_module.pipeline_pid_from_pgrep("4003 /usr/bin/python3 run_full_pipeline_phased.py", 4003) is None
+    assert pipeline_module.pipeline_pid_from_pgrep("", 1) is None
+
+
+def test_pipeline_pid_from_pgrep_takes_the_script_name_so_downloads_can_reuse_it():
+    output = "5001 /usr/bin/python3 /data/1/genomepipe/get_genomes.py --project hp ncbi"
+    assert pipeline_module.pipeline_pid_from_pgrep(output, 1, "get_genomes.py") == 5001
+    assert pipeline_module.pipeline_pid_from_pgrep(output, 1) is None
