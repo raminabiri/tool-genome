@@ -275,6 +275,10 @@ def run_pyseer_gwas(
     # project rejected must not define a phenotype here either, or the GWAS
     # rediscovers it and the two phases describe different phenotypes.
     resistance, excluded = drop_determinants(resistance, read_exclusions(project_root / "input" / EXCLUSIONS_FILE))
+    # Recorded next to the results, so a reader (and the manuscript draft)
+    # can see which determinant set this phenotype was built from instead of
+    # assuming it matches the emergence phase.
+    write_rows(excluded, out / EXCLUSIONS_FILE)
     if excluded and log:
         log("GWAS: excluded from every phenotype: " + ", ".join(sorted(r.determinant for r in excluded)))
     classes = sorted({c for g in samples for c in resistance.get(g, {})})

@@ -105,6 +105,7 @@ from modules.amr.amrfinder_support import resolve_amrfinder_database, resolve_am
 from modules.amr.point_mutations import catalog_dir_for, load_catalog  # noqa: E402
 from modules.epidemiology.resistance_trends import run_resistance_trends  # noqa: E402
 from modules.epidemiology.resistance_emergence import run_resistance_emergence  # noqa: E402
+from modules.gwas.annotate_hits import run_hit_analysis  # noqa: E402
 from modules.gwas.pyseer_screen import run_pyseer_gwas  # noqa: E402
 from modules.manuscript.draft import run_manuscript_draft  # noqa: E402
 from modules.ml_prediction.protein_lm import run_protein_lm  # noqa: E402
@@ -608,12 +609,24 @@ def stage_resistance_emergence(config: Path, full_ids: tuple[str, ...]) -> None:
 
 
 def stage_gwas(config: Path) -> None:
-    """pyseer LMM: Panaroo genes x genotypic resistance per drug class,
-    corrected with the tree (modules/gwas/pyseer_screen.py)."""
-    summary = run_pyseer_gwas(config.parents[1], conda_env="pyseer_env", cpus=CPUS,
-                              log=lambda message: print(message, flush=True))
+    """pyseer LMM: unitigs (or pangenome genes) x genotypic resistance per
+    drug class, corrected with the tree (modules/gwas/pyseer_screen.py),
+    then where the hits land and whether each arose once or repeatedly
+    (modules/gwas/annotate_hits.py)."""
+    log = lambda message: print(message, flush=True)  # noqa: E731
+    project_root = config.parents[1]
+    summary = run_pyseer_gwas(project_root, conda_env="pyseer_env", cpus=CPUS, log=log)
     print(f"GWAS: {summary.phenotypes} phenotype(s) tested, {summary.hits} significant gene(s); "
           f"output: {summary.output_dir}")
+    catalog_dir = catalog_dir_for(_project_organism(config))
+    if catalog_dir is None:
+        print("GWAS annotation: no mutation catalog for this organism -- hits left unannotated.")
+        return
+    annotation = run_hit_analysis(project_root, load_catalog(catalog_dir), cpus=CPUS,
+                                  conda_env=GENOMEPIPE_TOOLS_ENV, log=log)
+    print(f"GWAS annotation: {annotation.hits} hit(s), {annotation.known_site_hits} on a catalogued site; "
+          f"lineage test on {annotation.lineage_tested} top hit(s), {annotation.clonal} clonal; "
+          f"output: {annotation.output_dir}")
 
 
 def stage_protein_lm(config: Path, full_ids: tuple[str, ...]) -> None:
@@ -683,6 +696,28 @@ def regenerate_project_report(project_root: Path) -> None:
         print(f"(could not regenerate the project report: {exc})")
 
 
+def pipeline_pid_from_pgrep(output: str, current_pid: int,
+                            script: str = "run_full_pipeline_phased.py") -> int | None:
+    """The first real pipeline process in `pgrep -af` output.
+
+    A pattern match on the whole command line also catches anything that
+    merely mentions the script: the shell that launched this process, an
+    editor, a grep. A real run is a python interpreter with the script as
+    one of its arguments, so that is what is required here -- otherwise a
+    phase started from a terminal refuses to run because the very command
+    line that started it matched."""
+    for line in output.splitlines():
+        pid, _, cmdline = line.strip().partition(" ")
+        if not pid.isdigit() or int(pid) == current_pid:
+            continue
+        parts = cmdline.split()
+        if not parts or not Path(parts[0]).name.startswith("python"):
+            continue
+        if any(part.endswith(script) for part in parts[1:]):
+            return int(pid)
+    return None
+
+
 def find_running_pipeline_pid() -> int | None:
     """A real, currently-running run_full_pipeline_phased.py process --
     scanned directly from the live process table (not a lock file),
@@ -693,14 +728,12 @@ def find_running_pipeline_pid() -> int | None:
     always visible to the other."""
     try:
         output = subprocess.run(
-            ["pgrep", "-f", "run_full_pipeline_phased.py"],
+            ["pgrep", "-af", "run_full_pipeline_phased.py"],
             capture_output=True, text=True, timeout=5,
         ).stdout
     except (subprocess.SubprocessError, FileNotFoundError):
         return None
-    current_pid = os.getpid()
-    other_pids = [int(p) for p in output.split() if p.strip().isdigit() and int(p) != current_pid]
-    return other_pids[0] if other_pids else None
+    return pipeline_pid_from_pgrep(output, os.getpid())
 
 
 def running_pipeline_phase(pid: int) -> int | None:
