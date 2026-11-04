@@ -523,6 +523,24 @@ def write_methods(draft: Draft, organism: str, project_root: Path) -> None:
                    f"alignment under a fixed GTR+G4 model with ultrafast bootstrap. {model_note} The tree was "
                    "midpoint-rooted for all downstream ancestral-state work.")
 
+    signal = _rows(out / "epidemiology" / "temporal_signal.tsv")
+    if signal:
+        row = signal[0]
+        draft.heading("Temporal signal", 3)
+        note = draft.mark(2, "Whether the tree supports a dated analysis",
+                          "Report this diagnostic and its verdict. If the signal is weak, say that no "
+                          "dated or phylodynamic analysis was attempted, and why -- it is a result, not a "
+                          "gap.", "output/epidemiology/temporal_signal.tsv")
+        draft.para(
+            "Before any dated analysis, root-to-tip distance was regressed on sampling date for the "
+            f"{draft.number('dated_tips', row.get('dated_tips', ''), 'output/epidemiology/temporal_signal.tsv')} "
+            f"genomes with a collection date, spanning {row.get('sampling_span_years', '')} years: slope "
+            f"{row.get('slope_per_year', '')} substitutions per site per year, R2 "
+            f"{draft.number('temporal_r_squared', row.get('r_squared', ''), 'output/epidemiology/temporal_signal.tsv')}"
+            + (f", implying a root in {row.get('implied_root_year', '')}"
+               if row.get("implied_root_year") else "")
+            + f". Verdict: {row.get('verdict', '')}. {note}")
+
     bins = read_pangenome_bins(out / "pangenomics" / "summary_statistics.txt")
     if bins:
         draft.heading("Pangenome", 3)

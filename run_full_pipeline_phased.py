@@ -105,6 +105,7 @@ from modules.amr.amrfinder_support import resolve_amrfinder_database, resolve_am
 from modules.amr.point_mutations import catalog_dir_for, load_catalog  # noqa: E402
 from modules.epidemiology.resistance_trends import run_resistance_trends  # noqa: E402
 from modules.epidemiology.phylogeography import run_phylogeography  # noqa: E402
+from modules.epidemiology.root_to_tip import run_temporal_signal  # noqa: E402
 from modules.epidemiology.resistance_emergence import run_resistance_emergence  # noqa: E402
 from modules.gwas.annotate_hits import run_hit_analysis  # noqa: E402
 from modules.gwas.pyseer_screen import run_pyseer_gwas  # noqa: E402
@@ -608,6 +609,11 @@ def stage_resistance_emergence(config: Path, full_ids: tuple[str, ...]) -> None:
     print(f"Resistance emergence: {summary.determinants} determinant(s) on the tree -- "
           f"{summary.clonal} clonal spread, {summary.repeated} repeated emergence; "
           f"consumption association rows: {summary.consumption_classes}; output: {summary.output_dir}")
+    signal = run_temporal_signal(config.parents[1])
+    if signal is not None:
+        print(f"Temporal signal: {signal.dated_tips} dated genome(s) over "
+              f"{signal.sampling_span_years} years, slope {signal.slope_per_year:.2e}/year, "
+              f"R2 {signal.r_squared:.3f} -- {signal.verdict}")
     geography = run_phylogeography(config.parents[1])
     structure = geography.structure
     print(f"Phylogeography: {geography.determinants} determinant(s) -- {geography.local} local emergence, "

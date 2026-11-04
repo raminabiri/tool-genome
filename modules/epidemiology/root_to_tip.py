@@ -20,6 +20,7 @@ this). This module does not attempt automatic best-fitting-root search
 
 from __future__ import annotations
 
+import csv
 import statistics
 from dataclasses import dataclass
 from pathlib import Path
@@ -95,3 +96,73 @@ def write_root_to_tip_points(points: tuple[RootToTipPoint, ...], output: Path) -
     for p in points:
         lines.append("\t".join([p.genome_id, str(p.decimal_year), str(p.root_to_tip_distance)]))
     output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+# --------------------------------------------------------------- phased run
+
+@dataclass(frozen=True)
+class TemporalSignalSummary:
+    output_file: Path
+    dated_tips: int
+    sampling_span_years: float
+    slope_per_year: float
+    r_squared: float
+    implied_root_year: float | None
+    verdict: str
+
+
+def run_temporal_signal(project_root: Path) -> TemporalSignalSummary | None:
+    """The temporal-signal check, from files on disk.
+
+    The runner's own epidemiology stage computes this only when the
+    phylogeny ran in the same process, so a phased project -- which is how
+    a large run is done -- never gets it. This reads the tree and the dates
+    that are already on disk, and writes the verdict next to them, because
+    "no temporal signal" is a result the manuscript has to state, not a
+    silence.
+    """
+    from modules.epidemiology.resistance_emergence import midpoint_root, parse_newick
+
+    treefile = project_root / "output" / "phylogeny" / "tree.treefile"
+    epi_file = project_root / "output" / "epidemiology" / "epi_metadata.tsv"
+    if not treefile.is_file() or not epi_file.is_file():
+        return None
+    tree = midpoint_root(parse_newick(treefile.read_text(encoding="utf-8")))
+    depth = {0: 0.0}
+    for node in reversed(tree.postorder):
+        for child in tree.children[node]:
+            depth[child] = depth[node] + max(tree.length[child], 0.0)
+    years: dict[str, float] = {}
+    with epi_file.open(newline="", encoding="utf-8", errors="replace") as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            try:
+                years[row["genome_id"]] = float(row["decimal_year"])
+            except (KeyError, TypeError, ValueError):
+                continue
+    points = tuple(RootToTipPoint(name, years[name], depth[node])
+                   for name, node in tree.tips().items() if name in years)
+    if len(points) < 3:
+        return None
+    output = project_root / "output" / "epidemiology" / "root_to_tip.tsv"
+    write_root_to_tip_points(points, output)
+    fit = fit_root_to_tip_regression(points)
+    if fit is None:
+        return None
+    span = max(p.decimal_year for p in points) - min(p.decimal_year for p in points)
+    root_year = -fit.intercept / fit.slope if fit.slope > 0 else None
+    # A clock-like tree gives a positive slope and a regression that explains
+    # a real share of the spread. Below that, a dated analysis would be
+    # fitting noise, and the honest output is the refusal.
+    verdict = ("clock-like enough for dating" if fit.slope > 0 and fit.r_squared >= 0.2
+               else "weak" if fit.slope > 0 and fit.r_squared >= 0.05
+               else "no temporal signal -- do not date this tree")
+    summary = TemporalSignalSummary(output, fit.n, round(span, 1), fit.slope, fit.r_squared,
+                                    None if root_year is None else round(root_year, 1), verdict)
+    lines = ["\t".join(["dated_tips", "sampling_span_years", "slope_per_year", "r_squared",
+                        "implied_root_year", "verdict"]),
+             "\t".join([str(summary.dated_tips), str(summary.sampling_span_years),
+                        f"{summary.slope_per_year:.3e}", str(summary.r_squared),
+                        "" if summary.implied_root_year is None else str(summary.implied_root_year),
+                        summary.verdict])]
+    (project_root / "output" / "epidemiology" / "temporal_signal.tsv").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8")
+    return summary
