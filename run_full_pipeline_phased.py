@@ -109,6 +109,7 @@ from modules.epidemiology.resistance_emergence import run_resistance_emergence  
 from modules.gwas.annotate_hits import run_hit_analysis  # noqa: E402
 from modules.gwas.pyseer_screen import run_pyseer_gwas  # noqa: E402
 from modules.manuscript.draft import run_manuscript_draft  # noqa: E402
+from modules.manuscript.figures import run_figures  # noqa: E402
 from modules.ml_prediction.protein_lm import run_protein_lm  # noqa: E402
 from modules.epidemiology.sample_metadata import write_project_epi_metadata  # noqa: E402
 
@@ -656,6 +657,10 @@ def stage_manuscript(config: Path) -> None:
     Limitations from the other stages' real output, with a review mark
     (1-3) on every passage a human must settle
     (modules/manuscript/draft.py)."""
+    figures = run_figures(config.parents[1])
+    print(f"Manuscript figures: {len(figures.written)} drawn"
+          + (f", {len(figures.skipped)} skipped for missing input" if figures.skipped else "")
+          + f"; output: {figures.output_dir}")
     summary = run_manuscript_draft(config.parents[1])
     marks = summary.marks_by_level
     print(f"Manuscript: {summary.headings} section heading(s), {summary.numbers} number(s) with sources, "

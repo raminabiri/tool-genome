@@ -1,0 +1,435 @@
+"""Manuscript figures, drawn from the project's own output -- any organism.
+
+One function per figure, each returning the file it wrote or None when the
+inputs for it are not on disk yet, so a project that stopped after AMR gets
+the figures it can support and no empty panels.
+
+Form before colour, as the project's visualisation guidance requires: counts
+by name are bars, a count against a count on one scale is a dot plot with a
+legend, a relationship between two measures is a scatter in small multiples
+(one panel per drug class, never one panel with six colours), and a
+distribution over positions is a strip. No panel carries two y-scales.
+"""
+
+from __future__ import annotations
+
+import csv
+from collections import Counter
+from dataclasses import dataclass
+from math import log10
+from pathlib import Path
+
+from modules.manuscript.svg import (
+    INK,
+    INK_SOFT,
+    MARK_SOFT,
+    PALETTE,
+    SCATTER_PALETTE,
+    Figure,
+    Panel,
+    nice_ticks,
+    scale,
+)
+
+FIGURE_DIR = "figures"
+
+
+def _rows(path: Path) -> list[dict[str, str]]:
+    if not path.is_file():
+        return []
+    with path.open(newline="", encoding="utf-8", errors="replace") as handle:
+        return list(csv.DictReader(handle, delimiter="\t"))
+
+
+def _int(value: str | None) -> int:
+    try:
+        return int(float(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(value: str | None) -> float | None:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _bars(figure: Figure, panel: Panel, items: list[tuple[str, float]], colour: str,
+          value_title: str, fmt=lambda v: f"{v:g}") -> None:
+    """Horizontal bars, longest first, with the value at the end of each."""
+    if not items:
+        return
+    high = max(value for _label, value in items)
+    to_x = scale((0, high), (panel.left, panel.right - 34))
+    step = panel.height / len(items)
+    thickness = min(step - 4, 16)
+    for index, (label, value) in enumerate(items):
+        y = panel.top + index * step + (step - thickness) / 2
+        figure.rect(panel.left, y, to_x(value) - panel.left, thickness, colour, radius=4)
+        figure.text(panel.left - 7, y + thickness / 2 + 3, label, 9, INK_SOFT, anchor="end")
+        figure.text(to_x(value) + 5, y + thickness / 2 + 3, fmt(value), 9, INK_SOFT)
+    figure.line(panel.left, panel.top, panel.left, panel.bottom, MARK_SOFT, 1)
+    figure.text(panel.left + panel.width / 2, panel.bottom + 18, value_title, 10, INK_SOFT,
+                anchor="middle")
+
+
+def figure_dataset(project_root: Path, out_dir: Path) -> Path | None:
+    """Where the genomes come from, and when they were collected."""
+    epi = _rows(project_root / "output" / "epidemiology" / "epi_metadata.tsv")
+    if not epi:
+        return None
+    countries = Counter(r["country"] for r in epi if r.get("country"))
+    years = Counter(r["collection_date"][:4] for r in epi
+                    if len(r.get("collection_date") or "") >= 4
+                    and r["collection_date"][:4].isdigit())
+    if not countries:
+        return None
+    top = countries.most_common(15)
+    rest = sum(countries.values()) - sum(count for _c, count in top)
+
+    figure = Figure(880, 430)
+    left = Panel(120, 60, 300, 330)
+    figure.panel_title(left, "a", f"Genomes per country (top 15 of {len(countries)})")
+    items = [(name, count) for name, count in top]
+    if rest:
+        items.append((f"other ({len(countries) - len(top)} countries)", rest))
+    _bars(figure, left, items, PALETTE[0], "genomes")
+
+    if years:
+        right = Panel(520, 60, 320, 330)
+        figure.panel_title(right, "b", "Genomes per collection year")
+        ordered = sorted(years.items())
+        high = max(years.values())
+        to_y = scale((0, high), (right.bottom, right.top))
+        ticks = nice_ticks(0, high, 4)
+        figure.y_axis(right, to_y, ticks, "genomes")
+        step = right.width / len(ordered)
+        thickness = max(min(step - 1.5, 14), 1.0)
+        for index, (year, count) in enumerate(ordered):
+            x = right.left + index * step + (step - thickness) / 2
+            figure.rect(x, to_y(count), thickness, right.bottom - to_y(count), PALETTE[0],
+                        radius=min(4, thickness / 2))
+        for index, (year, _count) in enumerate(ordered):
+            if int(year) % 5 == 0:
+                x = right.left + index * step + step / 2
+                figure.text(x, right.bottom + 15, year, 9, INK_SOFT, anchor="middle")
+        figure.line(right.left, right.bottom, right.right, right.bottom, MARK_SOFT, 1)
+        figure.text(right.left + right.width / 2, right.bottom + 34, "collection year", 10,
+                    INK_SOFT, anchor="middle")
+    return figure.save(out_dir / "figure1_dataset.svg", "Genome collection")
+
+
+def figure_emergence(project_root: Path, out_dir: Path) -> Path | None:
+    """Independent gains against carriers, and how many gains stayed local."""
+    origins = _rows(project_root / "output" / "resistance_emergence" / "determinant_origins.tsv")
+    if not origins:
+        return None
+    geography = {r["determinant"]: r for r in
+                 _rows(project_root / "output" / "resistance_emergence" / "determinant_geography.tsv")}
+    ordered = sorted(origins, key=lambda r: -_int(r.get("carriers_in_tree")))
+    figure = Figure(880, 60 + 26 * len(ordered) + 80)
+    height = 26 * len(ordered)
+    left = Panel(150, 60, 300, height)
+    figure.panel_title(left, "a", "Carriers and independent gains on the tree")
+    high = max(_int(r.get("carriers_in_tree")) for r in ordered)
+    to_x = scale((0, high), (left.left, left.right))
+    figure.x_axis(left, to_x, nice_ticks(0, high, 5), "genomes")
+    for index, row in enumerate(ordered):
+        y = left.top + index * 26 + 13
+        carriers, gains = _int(row.get("carriers_in_tree")), _int(row.get("gains"))
+        figure.text(left.left - 9, y + 3, row.get("determinant", ""), 9, INK_SOFT, anchor="end")
+        figure.line(to_x(min(gains, carriers)), y, to_x(max(gains, carriers)), y, MARK_SOFT, 2)
+        figure.circle(to_x(carriers), y, 4.5, PALETTE[0])
+        figure.circle(to_x(gains), y, 4.5, PALETTE[1])
+    figure.legend_row(left.left, left.bottom + 52,
+                      [("carriers", PALETTE[0]), ("independent gains", PALETTE[1])], gap=130)
+
+    if geography:
+        right = Panel(560, 60, 250, height)
+        figure.panel_title(right, "b", "Gains confined to a single country")
+        to_pct = scale((0, 100), (right.left, right.right - 30))
+        figure.x_axis(right, to_pct, [0, 50, 100], "% of gains", lambda v: f"{v:g}%")
+        for index, row in enumerate(ordered):
+            geo = geography.get(row.get("determinant", ""))
+            if not geo:
+                continue
+            gains = _int(geo.get("gains"))
+            single = _int(geo.get("gains_single_country"))
+            y = right.top + index * 26 + 13
+            if not gains or not _int(geo.get("countries")):
+                # No country metadata: absent data is not a 100% result.
+                figure.text(right.left, y + 3, "no country metadata", 9, MARK_SOFT)
+                continue
+            share = 100 * single / gains
+            figure.rect(right.left, y - 7, to_pct(share) - right.left, 14, PALETTE[2], radius=4)
+            figure.text(to_pct(share) + 5, y + 3, f"{share:.0f}% ({geo.get('countries', '')} countries)",
+                        9, INK_SOFT)
+    return figure.save(out_dir / "figure2_emergence.svg", "Repeated emergence")
+
+
+def figure_validation(project_root: Path, out_dir: Path) -> Path | None:
+    """Genotypic calls against measured MICs, and the effect of carrying more
+    than one determinant."""
+    from modules.manuscript.draft import measured_by_determinant_count, measured_vs_genotypic, read_organism
+
+    agreements = measured_vs_genotypic(project_root)
+    if not agreements:
+        return None
+    counted = measured_by_determinant_count(project_root, read_organism(project_root))
+    figure = Figure(880, 460)
+    left = Panel(120, 60, 300, 290)
+    figure.panel_title(left, "a", "Genotypic call against measured susceptibility")
+    to_y = scale((0, 100), (left.bottom, left.top))
+    figure.y_axis(left, to_y, [0, 25, 50, 75, 100], "% of genomes", lambda v: f"{v:g}")
+    step = left.width / len(agreements)
+    for index, row in enumerate(agreements):
+        base = left.left + index * step
+        for offset, (value, colour) in enumerate((
+                (row.sensitivity, PALETTE[0]), (row.specificity, PALETTE[1]))):
+            if value is None:
+                continue
+            width = step / 2 - 8
+            x = base + 4 + offset * (width + 2)
+            figure.rect(x, to_y(100 * value), width, left.bottom - to_y(100 * value), colour, radius=4)
+            figure.bar_value(x + width / 2, to_y(100 * value), left, f"{100 * value:.0f}")
+        figure.text(base + step / 2, left.bottom + 14, row.drug_class, 8, INK_SOFT,
+                    anchor="end", rotate=-35)
+    figure.legend_row(left.left, left.bottom + 62,
+                      [("sensitivity", PALETTE[0]), ("specificity", PALETTE[1])])
+
+    if counted:
+        right = Panel(540, 60, 290, 290)
+        figure.panel_title(right, "b", "Measured resistance by determinants carried")
+        to_y2 = scale((0, 100), (right.bottom, right.top))
+        figure.y_axis(right, to_y2, [0, 25, 50, 75, 100], "% resistant", lambda v: f"{v:g}")
+        classes = [(cls, rows) for cls, (rows, _p) in counted.items() if len(rows) > 1]
+        if classes:
+            step2 = right.width / len(classes)
+            for index, (cls, rows) in enumerate(classes):
+                base = right.left + index * step2
+                for offset, row in enumerate(rows[:3]):
+                    if not row.genomes:
+                        continue
+                    share = 100 * row.measured_resistant / row.genomes
+                    width = step2 / 3 - 4
+                    x = base + 2 + offset * (width + 2)
+                    figure.rect(x, to_y2(share), width, right.bottom - to_y2(share),
+                                PALETTE[offset], radius=4)
+                    figure.bar_value(x + width / 2, to_y2(share), right, f"{share:.0f}")
+                figure.text(base + step2 / 2, right.bottom + 14, cls, 8, INK_SOFT,
+                            anchor="end", rotate=-35)
+            figure.legend_row(right.left, right.bottom + 62,
+                              [("no determinant", PALETTE[0]), ("one", PALETTE[1]),
+                               ("two or more", PALETTE[2])], gap=95)
+    return figure.save(out_dir / "figure5_validation.svg", "Genotype against phenotype")
+
+
+def figure_consumption(project_root: Path, out_dir: Path) -> Path | None:
+    """Country resistance against national consumption, one panel per drug
+    class -- small multiples rather than six colours in one panel."""
+    root = project_root / "output" / "resistance_emergence"
+    points = _rows(root / "consumption_by_country.tsv")
+    if not points:
+        return None
+    stats = {r["drug_class"]: r for r in _rows(root / "consumption_association.tsv")
+             if r.get("subset") == "all"}
+    by_class: dict[str, list[tuple[float, float, str]]] = {}
+    for row in points:
+        consumption, prevalence = _float(row.get("consumption")), _float(row.get("prevalence"))
+        if consumption is None or prevalence is None:
+            continue
+        by_class.setdefault(row.get("drug_class", ""), []).append(
+            (consumption, 100 * prevalence, row.get("country", "")))
+    classes = [(cls, values) for cls, values in sorted(by_class.items()) if len(values) >= 4]
+    if not classes:
+        return None
+    columns = min(len(classes), 3)
+    rows_n = (len(classes) + columns - 1) // columns
+    width, height = 110 + columns * 250, 70 + rows_n * 250
+    figure = Figure(width, height)
+    for index, (cls, values) in enumerate(classes):
+        column, row_index = index % columns, index // columns
+        panel = Panel(100 + column * 250, 70 + row_index * 250, 180, 170)
+        stat = stats.get(cls, {})
+        rho, p = _float(stat.get("spearman_rho")), _float(stat.get("spearman_p"))
+        subtitle = (f"rho {rho:.2f}, p {p:.3g} ({len(values)} countries)"
+                    if rho is not None and p is not None else f"{len(values)} countries")
+        figure.panel_title(panel, cls.title(), subtitle)
+        xs = [v[0] for v in values]
+        to_x = scale((0, max(xs)), (panel.left, panel.right))
+        to_y = scale((0, 100), (panel.bottom, panel.top))
+        figure.y_axis(panel, to_y, [0, 50, 100], "% resistant" if column == 0 else "",
+                      lambda v: f"{v:g}")
+        figure.x_axis(panel, to_x, nice_ticks(0, max(xs), 3), "consumption (DID)")
+        for consumption, prevalence, _country in values:
+            figure.circle(to_x(consumption), to_y(prevalence), 4, SCATTER_PALETTE[0])
+    return figure.save(out_dir / "figure4_consumption.svg", "Consumption and resistance")
+
+
+def figure_gwas(project_root: Path, out_dir: Path) -> Path | None:
+    """Where the significant variants sit: one dot per hit, grouped by the
+    gene it falls in, with catalogued sites marked."""
+    hits = _rows(project_root / "output" / "gwas" / "hits_annotated.tsv")
+    if not hits:
+        return None
+    genes: dict[str, list[tuple[float, bool]]] = {}
+    for row in hits:
+        p = _float(row.get("lrt_pvalue"))
+        gene = row.get("gene_product") or row.get("catalog_gene") or "unassigned"
+        if p is None:
+            continue
+        # p underflows to 0 for the strongest hits; cap at the smallest
+        # representable value so the point is drawn at the top, not dropped.
+        value = -log10(p) if p > 0 else 320.0
+        genes.setdefault(gene[:38], []).append((value, bool(row.get("known_site"))))
+    ordered = sorted(genes.items(), key=lambda kv: -len(kv[1]))[:14]
+    if not ordered:
+        return None
+    figure = Figure(900, 460)
+    panel = Panel(90, 70, 780, 250)
+    figure.panel_title(panel, "", "Significant variants by the gene they fall in")
+    high = max(value for _gene, values in ordered for value, _known in values)
+    to_y = scale((0, high), (panel.bottom, panel.top))
+    figure.y_axis(panel, to_y, nice_ticks(0, high, 5), "-log10 p")
+    step = panel.width / len(ordered)
+    for index, (gene, values) in enumerate(ordered):
+        centre = panel.left + index * step + step / 2
+        spread = min(step / 2 - 6, 16)
+        for offset, (value, known) in enumerate(sorted(values)):
+            jitter = ((offset % 7) - 3) / 3 * spread
+            figure.circle(centre + jitter, to_y(value), 3.5,
+                          PALETTE[1] if known else PALETTE[0], stroke_width=1)
+        figure.text(centre, panel.bottom + 14, gene, 8, INK_SOFT, anchor="end", rotate=-35)
+    figure.legend_row(panel.left, panel.bottom + 130,
+                      [("variant", PALETTE[0]), ("on a catalogued resistance site", PALETTE[1])],
+                      gap=150)
+    if any(value >= 320 for _gene, values in ordered for value, _known in values):
+        # The strongest p values underflow to zero in double precision; the
+        # figure must say so rather than imply an exact height.
+        y = to_y(320.0)
+        figure.line(panel.left, y, panel.right, y, MARK_SOFT, 1, dash="3 3")
+        figure.text(panel.right, y - 6, "p below double precision", 8, INK_SOFT, anchor="end")
+    return figure.save(out_dir / "figure3_gwas.svg", "Association results")
+
+
+def _layout(tree, order: list[int]) -> tuple[dict[int, float], dict[int, float], float]:
+    """x by distance from the root, y by tip order; internal nodes centred."""
+    depth: dict[int, float] = {0: 0.0}
+    for node in reversed(order):  # root first
+        for child in tree.children[node]:
+            depth[child] = depth[node] + max(tree.length[child], 0.0)
+    y: dict[int, float] = {}
+    counter = 0
+    for node in order:  # children before parents
+        if not tree.children[node]:
+            y[node] = float(counter)
+            counter += 1
+        else:
+            kids = tree.children[node]
+            y[node] = sum(y[k] for k in kids) / len(kids)
+    return depth, y, float(counter)
+
+
+def figure_tree(project_root: Path, out_dir: Path, determinants: int = 6) -> Path | None:
+    """The core-genome tree with determinant carriage beside it.
+
+    Tips are not labelled -- at this scale a label per genome is unreadable
+    and the point of the panel is the pattern: whether carriage sits in a
+    few clades or is scattered over the whole tree.
+    """
+    from modules.epidemiology.resistance_emergence import (
+        EXCLUSIONS_FILE,
+        drop_determinants,
+        midpoint_root,
+        parse_newick,
+        read_exclusions,
+    )
+    from modules.epidemiology.resistance_trends import (
+        DEFAULT_EVIDENCE_LEVELS,
+        resistance_by_genome,
+    )
+
+    treefile = project_root / "output" / "phylogeny" / "tree.treefile"
+    if not treefile.is_file():
+        return None
+    tree = midpoint_root(parse_newick(treefile.read_text(encoding="utf-8")))
+    order = tree.postorder
+    depth, y_of, tip_count = _layout(tree, order)
+    if tip_count < 4:
+        return None
+    amr = project_root / "output" / "amr"
+    resistance = resistance_by_genome(_rows(amr / "amr_hits.tsv"),
+                                      _rows(amr / "point_mutation_calls.tsv"),
+                                      DEFAULT_EVIDENCE_LEVELS)
+    resistance, _excluded = drop_determinants(
+        resistance, read_exclusions(project_root / "input" / EXCLUSIONS_FILE))
+    tip_index = tree.tips()
+    carriage: dict[str, set[int]] = {}
+    for genome, classes in resistance.items():
+        node = tip_index.get(genome)
+        if node is None:
+            continue
+        for found in classes.values():
+            for determinant in found:
+                carriage.setdefault(determinant, set()).add(node)
+    top = sorted(carriage.items(), key=lambda kv: -len(kv[1]))[:determinants]
+    if not top:
+        return None
+
+    tip_gap = max(min(900 / tip_count, 3.0), 0.55)
+    plot_height = tip_count * tip_gap
+    column_width = 13
+    matrix_width = len(top) * column_width
+    figure = Figure(760 + matrix_width, plot_height + 150)
+    panel = Panel(60, 90, 560, plot_height)
+    figure.panel_title(panel, "", f"Core-genome tree of {int(tip_count)} genomes, "
+                                 f"with carriage of the {len(top)} most common determinants")
+    max_depth = max(depth.values()) or 1.0
+    to_x = scale((0, max_depth), (panel.left, panel.right))
+    to_y = scale((0, tip_count - 1), (panel.top, panel.bottom))
+    segments = []
+    for node in order:
+        if node == 0:
+            continue
+        parent = tree.parent[node]
+        x1, x2 = to_x(depth[parent]), to_x(depth[node])
+        y1, y2 = to_y(y_of[parent]), to_y(y_of[node])
+        segments.append(f"M{x1:.1f},{y1:.1f}L{x1:.1f},{y2:.1f}L{x2:.1f},{y2:.1f}")
+    figure.path("".join(segments), INK_SOFT, 0.35)
+
+    for column, (determinant, nodes) in enumerate(top):
+        x = panel.right + 24 + column * column_width
+        colour = PALETTE[column % len(PALETTE)]
+        figure.text(x + 4, panel.top - 8, determinant, 8, INK_SOFT, anchor="start", rotate=-55)
+        for node in nodes:
+            figure.rect(x, to_y(y_of[node]) - tip_gap / 2, column_width - 3,
+                        max(tip_gap, 1.1), colour)
+    scale_length = max_depth / 5
+    bar_y = panel.bottom + 26
+    figure.line(panel.left, bar_y, to_x(scale_length), bar_y, INK, 1.5)
+    figure.text(panel.left, bar_y + 13, f"{scale_length:.3g} substitutions per site", 8, INK_SOFT)
+    return figure.save(out_dir / "figure0_tree.svg", "Core-genome tree")
+
+
+@dataclass(frozen=True)
+class FigureSummary:
+    output_dir: Path
+    written: tuple[str, ...]
+    skipped: tuple[str, ...]
+
+
+def run_figures(project_root: Path) -> FigureSummary:
+    """Every figure the project's data supports."""
+    out_dir = project_root / "output" / "manuscript" / FIGURE_DIR
+    builders = (figure_tree, figure_dataset, figure_emergence, figure_gwas,
+                figure_consumption, figure_validation)
+    written, skipped = [], []
+    for builder in builders:
+        try:
+            result = builder(project_root, out_dir)
+        except (OSError, ValueError, KeyError, IndexError) as exc:  # one bad panel must not stop the rest
+            skipped.append(f"{builder.__name__}: {exc}")
+            continue
+        (written if result else skipped).append(result.name if result else builder.__name__)
+    return FigureSummary(out_dir, tuple(written), tuple(skipped))

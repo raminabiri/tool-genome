@@ -1091,14 +1091,26 @@ def write_back_matter(draft: Draft, project_root: Path) -> None:
     draft.para(f"All genomes are public assemblies; the accession list is in this project's input manifest. "
                f"{note} The pipeline source is versioned; project data and results are kept out of the code "
                "repository.")
-    draft.heading("Tables and figures to prepare")
+    figures = sorted((project_root / "output" / "manuscript" / "figures").glob("*.svg"))
+    draft.heading("Figures")
+    if figures:
+        note = draft.mark(1, "Figure files",
+                          "Check each panel at print size, and give every figure the caption the journal "
+                          "wants; the files are vector SVG and convert to PDF or EPS without loss.",
+                          "output/manuscript/figures/")
+        draft.para(f"Drawn from this project's own output. {note}")
+        for path in figures:
+            draft.bullet(f"`{path.name}`")
+    else:
+        draft.para("No figures have been generated yet.")
+    draft.blank()
+    draft.heading("Tables to prepare")
     for item in (
         "Table 1: the dataset -- genomes per country and per year.",
-        "Table 2: determinants on the tree, with carriers, independent gains and the clonal test.",
-        "Table 3: association results per drug class, with the known sites recovered.",
-        "Figure 1: the core-genome tree with determinant carriage mapped onto the tips.",
-        "Figure 2: country-level resistance against national consumption.",
-        "Figure 3: pangenome composition, after the gene-length filter chosen in Methods.",
+        "Table 2: determinants on the tree, with carriers, independent gains, the clonal test and "
+        "the share of gains confined to one country.",
+        "Table 3: association results per drug class, with the catalogued sites recovered.",
+        "Table 4: genotypic calls against measured susceptibility, per drug class.",
     ):
         draft.bullet(item)
     draft.blank()
