@@ -104,6 +104,7 @@ from modules.annotation.modes import AnnotationMode, load_annotation_mode  # noq
 from modules.amr.amrfinder_support import resolve_amrfinder_database, resolve_amrfinder_organism  # noqa: E402
 from modules.amr.point_mutations import catalog_dir_for, load_catalog  # noqa: E402
 from modules.epidemiology.resistance_trends import run_resistance_trends  # noqa: E402
+from modules.epidemiology.phylogeography import run_phylogeography  # noqa: E402
 from modules.epidemiology.resistance_emergence import run_resistance_emergence  # noqa: E402
 from modules.gwas.annotate_hits import run_hit_analysis  # noqa: E402
 from modules.gwas.pyseer_screen import run_pyseer_gwas  # noqa: E402
@@ -606,6 +607,14 @@ def stage_resistance_emergence(config: Path, full_ids: tuple[str, ...]) -> None:
     print(f"Resistance emergence: {summary.determinants} determinant(s) on the tree -- "
           f"{summary.clonal} clonal spread, {summary.repeated} repeated emergence; "
           f"consumption association rows: {summary.consumption_classes}; output: {summary.output_dir}")
+    geography = run_phylogeography(config.parents[1])
+    structure = geography.structure
+    print(f"Phylogeography: {geography.determinants} determinant(s) -- {geography.local} local emergence, "
+          f"{geography.cross_border} cross-border spread"
+          + (f"; the tree needs {structure.country_changes} country changes against "
+             f"{structure.expected_changes_random} when countries are shuffled "
+             f"(ratio {structure.changes_ratio}, p {structure.p_structured})" if structure else "")
+          + f"; output: {geography.output_dir}")
 
 
 def stage_gwas(config: Path) -> None:

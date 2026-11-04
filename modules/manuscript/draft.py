@@ -775,6 +775,52 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
                    f"largest single clade {top.get('largest_clade', '')} genomes), i.e. it emerged repeatedly "
                    f"rather than spreading from one ancestor. {interp_note}")
 
+    geography = _rows(out / "resistance_emergence" / "determinant_geography.tsv")
+    structure = _rows(out / "resistance_emergence" / "country_structure.tsv")
+    if geography:
+        draft.heading("Whether each emergence stayed in one country", 3)
+        if structure:
+            row = structure[0]
+            draft.para(
+                "The tree itself is geographically structured: reconstructing the country of each tip needs a "
+                f"minimum of {draft.number('country_changes', row.get('country_changes', ''), 'output/resistance_emergence/country_structure.tsv')} "
+                f"changes across {row.get('tips_with_country', '')} genomes from "
+                f"{row.get('countries', '')} countries, against "
+                f"{draft.number('country_changes_random', row.get('expected_changes_random', ''), 'output/resistance_emergence/country_structure.tsv')} "
+                f"when the countries are shuffled over the tips (ratio {row.get('changes_ratio', '')}, "
+                f"p {row.get('p_structured', '')}).")
+        local = [r for r in geography if r.get("pattern") == "local emergence"]
+        crossing = [r for r in geography if r.get("pattern") == "cross-border spread"]
+        unknown = [r for r in geography if r.get("pattern") == "no country metadata"]
+        frame_note = draft.mark(3, "Local emergence versus spread -- the paper's central claim",
+                                "If almost every independent gain stays inside one country, the story is "
+                                "repeated local emergence under local selection, not the spread of resistant "
+                                "lineages. State which of the two the paper claims, and make the title and "
+                                "abstract match it.", "output/resistance_emergence/determinant_geography.tsv")
+        draft.para(
+            f"Of {draft.number('geography_determinants', len(geography), 'output/resistance_emergence/determinant_geography.tsv')} "
+            f"determinants, "
+            f"{draft.number('geography_local', len(local), 'output/resistance_emergence/determinant_geography.tsv')} "
+            "had nine in ten or more of their independent gains confined to a single country and "
+            f"{draft.number('geography_crossing', len(crossing), 'output/resistance_emergence/determinant_geography.tsv')} "
+            "showed mostly cross-border clades"
+            + (f" ({len(unknown)} had no country metadata and are not counted)" if unknown else "")
+            + f". {frame_note}")
+        for row in sorted(geography, key=lambda r: -_int(r.get("carriers_in_tree")))[:6]:
+            gains = _int(row.get("gains"))
+            single = _int(row.get("gains_single_country"))
+            if not gains:
+                continue
+            draft.bullet(
+                f"**{row.get('determinant', '')}** ({row.get('drug_class', '')}): {gains} independent gains "
+                f"across {row.get('countries', '')} countries, "
+                f"{draft.number('local_gains_' + row.get('determinant', ''), single, 'output/resistance_emergence/determinant_geography.tsv')} "
+                f"of them inside a single country ({100 * single / gains:.0f}%)"
+                + (f"; its widest cross-border clade holds {row.get('largest_multi_country_clade', '')} "
+                   f"genomes ({row.get('largest_multi_country_countries', '')})"
+                   if _int(row.get("largest_multi_country_clade")) else ""))
+        draft.blank()
+
     consumption = _rows(out / "resistance_emergence" / "consumption_association.tsv")
     if consumption:
         draft.heading("Antibiotic consumption and resistance", 3)
@@ -1015,6 +1061,15 @@ def write_limitations(draft: Draft, project_root: Path) -> None:
                           "before quoting any annotation count.", "output/annotation/")
         draft.bullet(f"annotation_summary.tsv lists {summary_rows} genomes while {annotation_dirs} annotation "
                      f"directories exist, so the summary was overwritten by a later partial run. {note}")
+
+    if _rows(out / "resistance_emergence" / "determinant_geography.tsv"):
+        note = draft.mark(2, "Parsimony counts a minimum, and sampling is uneven",
+                          "The country reconstruction gives the fewest changes that explain the tree, so "
+                          "cross-border movement is a lower bound; and a country with few genomes cannot "
+                          "show a cross-border clade at all. Say both.",
+                          "output/resistance_emergence/determinant_geography.tsv")
+        draft.bullet("Gains confined to one country may simply reflect which countries were sampled, and "
+                     f"parsimony reports the minimum number of country changes. {note}")
 
     epi = _rows(out / "epidemiology" / "epi_metadata.tsv")
     qc = _rows(out / "qc" / "qc_report.tsv")
