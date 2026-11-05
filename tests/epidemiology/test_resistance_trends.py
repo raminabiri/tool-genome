@@ -3,6 +3,7 @@ import random
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from modules.epidemiology.resistance_trends import (
     Sample,
@@ -132,3 +133,67 @@ def test_position_sites_take_observed_allele_so_amrfinder_duplicates_merge():
     assert result["g1"]["QUINOLONE"] == {"gyrA_N87K"}
     assert result["g2"]["QUINOLONE"] == {"gyrA_N87T"}
     assert result["g3"]["MACROLIDE"] == {"rrl_A2143G"}
+
+
+# ------------------------------------------------- missing data as a bias
+
+def test_missing_by_genome_separates_unreadable_from_susceptible():
+    """A site that could not be located is not a susceptible site. Only the
+    resistant calls are recorded elsewhere, so without this the two are the
+    same thing downstream."""
+    from modules.epidemiology.resistance_trends import missing_by_genome
+
+    calls = [
+        {"genome_id": "g1", "status": "missing", "drug_class": "MACROLIDE", "site_id": "rrl_2143"},
+        {"genome_id": "g1", "status": "wild_type", "drug_class": "QUINOLONE", "site_id": "gyrA_87"},
+        {"genome_id": "g2", "status": "resistant", "drug_class": "MACROLIDE", "site_id": "rrl_2143"},
+        {"genome_id": "g3", "status": "missing", "drug_class": "MACROLIDE/LINCOSAMIDE",
+         "site_id": "rrl_2142"},
+    ]
+    missing = missing_by_genome(calls)
+    assert missing["g1"] == {"MACROLIDE": {"rrl_2143"}}
+    assert "g2" not in missing                      # resistant is not missing
+    assert "QUINOLONE" not in missing.get("g1", {})  # wild type is not missing
+    assert missing["g3"] == {"MACROLIDE": {"rrl_2142"}, "LINCOSAMIDE": {"rrl_2142"}}
+
+
+def test_missing_data_table_measures_the_assumption_rather_than_making_it():
+    """Prevalence over all screened genomes against prevalence over only the
+    completely read ones -- the gap is the size of "missing means susceptible"."""
+    from modules.epidemiology.resistance_trends import missing_data_table
+
+    screened = {f"g{i}" for i in range(10)}
+    resistance = {"g0": {"MACROLIDE": {"rrl_A2143G"}}, "g1": {"MACROLIDE": {"rrl_A2143G"}}}
+    missing = {f"g{i}": {"MACROLIDE": {"rrl_2143"}} for i in (8, 9)}
+    row = next(r for r in missing_data_table(screened, resistance, missing)
+               if r.drug_class == "MACROLIDE")
+
+    assert row.genomes_screened == 10
+    assert row.genomes_with_missing_site == 2
+    assert row.resistant_all_genomes == 2
+    assert row.prevalence_all_genomes == pytest.approx(0.2)
+    # over the 8 genomes that were actually read, the same 2 are resistant
+    assert row.prevalence_complete_only == pytest.approx(0.25)
+    assert row.prevalence_shift == pytest.approx(0.05)
+
+
+def test_a_resistant_genome_that_is_also_missing_elsewhere_is_excluded_from_the_clean_set():
+    from modules.epidemiology.resistance_trends import missing_data_table
+
+    screened = {"g1", "g2"}
+    resistance = {"g1": {"MACROLIDE": {"rrl_A2143G"}}}
+    missing = {"g1": {"MACROLIDE": {"rrl_2142"}}}
+    row = next(r for r in missing_data_table(screened, resistance, missing)
+               if r.drug_class == "MACROLIDE")
+    assert row.resistant_all_genomes == 1
+    assert row.resistant_complete_only == 0      # g1 was not completely read
+    assert row.prevalence_complete_only == 0.0
+
+
+def test_missing_data_table_handles_a_class_with_nothing_missing():
+    from modules.epidemiology.resistance_trends import missing_data_table
+
+    rows = missing_data_table({"g1", "g2"}, {"g1": {"QUINOLONE": {"gyrA_N87K"}}}, {})
+    row = next(r for r in rows if r.drug_class == "QUINOLONE")
+    assert row.genomes_with_missing_site == 0
+    assert row.prevalence_shift == 0.0

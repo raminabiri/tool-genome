@@ -351,4 +351,79 @@ def run_resistance_trends(
     out = output_root / "resistance_trends"
     write_rows(prevalence_table(samples, resistance, drug_classes), out / "prevalence_by_year.tsv")
     write_rows(trend_table(samples, resistance, drug_classes, projection_year, min_genomes, min_years), out / "trends.tsv")
+    # How much of the prevalence rests on treating an unreadable site as
+    # susceptible -- computed rather than assumed away.
+    write_rows(missing_data_table(screened, resistance,
+                                  missing_by_genome(_read_tsv(amr_root / "point_mutation_calls.tsv"))),
+               out / MISSING_FILE)
     return TrendRunSummary(len(screened), len(samples), tuple(drug_classes), projection_year, out)
+
+
+MISSING_FILE = "missing_calls.tsv"
+
+
+def missing_by_genome(point_calls: list[dict[str, str]]) -> dict[str, dict[str, set[str]]]:
+    """{genome_id: {drug_class: {site_id, ...}}} for sites that could not be
+    located at all.
+
+    `resistance_by_genome` records only the calls that came back resistant, so
+    every other outcome -- wild type, some other change, and a site that was
+    never found -- leaves no entry. For the first two that is right: the
+    genome was examined and was not resistant. For a site that could not be
+    located it is not: the genome was never examined at that site, and
+    counting it as susceptible turns missing data into evidence of absence.
+    A gene is most often unlocatable in exactly the assemblies that are most
+    fragmented, so the bias is not random either.
+    """
+    out: dict[str, dict[str, set[str]]] = {}
+    for call in point_calls:
+        if call.get("status") != "missing":
+            continue
+        for cls in (c.strip().upper() for c in (call.get("drug_class") or "").split("/") if c.strip()):
+            out.setdefault(call["genome_id"], {}).setdefault(cls, set()).add(call.get("site_id", ""))
+    return out
+
+
+@dataclass(frozen=True)
+class MissingRow:
+    drug_class: str
+    genomes_screened: int
+    genomes_with_missing_site: int
+    fraction_missing: float
+    resistant_all_genomes: int
+    prevalence_all_genomes: float
+    resistant_complete_only: int
+    prevalence_complete_only: float
+    prevalence_shift: float
+    sites: str
+
+
+def missing_data_table(screened: set[str],
+                       resistance: dict[str, dict[str, set[str]]],
+                       missing: dict[str, dict[str, set[str]]]) -> list[MissingRow]:
+    """Prevalence per class computed twice: over every screened genome, and
+    over only the genomes where every site for that class was actually read.
+
+    The gap between the two is the size of the assumption that missing means
+    susceptible. Reporting it is what lets a reader judge the assumption
+    instead of inheriting it.
+    """
+    classes = sorted({cls for genome in resistance.values() for cls in genome}
+                     | {cls for genome in missing.values() for cls in genome})
+    rows = []
+    for cls in classes:
+        incomplete = {g for g, found in missing.items() if cls in found and g in screened}
+        complete = screened - incomplete
+        resistant_all = {g for g in screened if resistance.get(g, {}).get(cls)}
+        resistant_complete = resistant_all & complete
+        prevalence_all = len(resistant_all) / len(screened) if screened else 0.0
+        prevalence_complete = len(resistant_complete) / len(complete) if complete else 0.0
+        sites = sorted({site for g in incomplete for site in missing[g][cls] if site})
+        rows.append(MissingRow(
+            cls, len(screened), len(incomplete),
+            round(len(incomplete) / len(screened), 5) if screened else 0.0,
+            len(resistant_all), round(prevalence_all, 5),
+            len(resistant_complete), round(prevalence_complete, 5),
+            round(prevalence_complete - prevalence_all, 5),
+            ";".join(sites[:8])))
+    return rows

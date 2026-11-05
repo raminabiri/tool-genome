@@ -37,7 +37,11 @@ from modules.epidemiology.resistance_emergence import (
     drop_determinants,
     read_exclusions,
 )
-from modules.epidemiology.resistance_trends import DEFAULT_EVIDENCE_LEVELS, resistance_by_genome
+from modules.epidemiology.resistance_trends import (
+    DEFAULT_EVIDENCE_LEVELS,
+    MISSING_FILE,
+    resistance_by_genome,
+)
 from modules.phylogenomics.population_structure import LINEAGE_RANGE, is_country
 from modules.phylogenomics.recombination import OUTPUT_DIR as RECOMBINATION_DIR
 from modules.manuscript.tool_versions import VERSIONS_FILE, run_tool_versions
@@ -1064,6 +1068,50 @@ def write_geographic_power(draft: Draft, project_root: Path,
             + f". {note}")
 
 
+def write_missing_calls(draft: Draft, out: Path) -> None:
+    """How much of the prevalence rests on reading a missing site as a
+    susceptible one.
+
+    The resistance call set records only the sites that came back resistant,
+    so a site that could not be located leaves no trace and the genome joins
+    the susceptible denominator. Genes go unlocatable in the most fragmented
+    assemblies, so this is a directional bias, not noise. The size of it is
+    measurable: prevalence over every screened genome against prevalence over
+    only the genomes where every site for that class was read.
+    """
+    rows = [r for r in _rows(out / "resistance_trends" / MISSING_FILE)
+            if _int(r.get("genomes_with_missing_site"))]
+    if not rows:
+        return
+
+    worst = max(rows, key=lambda r: abs(_float(r.get("prevalence_shift")) or 0.0))
+    shift = abs(_float(worst.get("prevalence_shift")) or 0.0) * 100
+    note = draft.mark(
+        2, "An unreadable site is counted as a susceptible one",
+        "State that a genome whose site could not be located is counted as susceptible, and give "
+        "the sensitivity figures below. If the shift were large the phenotype definition would "
+        "have to change; it is small here, and saying so is what makes the definition defensible.",
+        "output/resistance_trends/" + MISSING_FILE, kind="W")
+    draft.para(
+        "A resistance call needs the site to be found. Where an assembly was too fragmented for a "
+        "site to be located the genome carries no call there and enters the susceptible "
+        "denominator, which is a directional assumption rather than a neutral one. Its size was "
+        "measured by recomputing prevalence over only the genomes in which every site for a class "
+        f"was read. The largest shift was {worst.get('drug_class', '')}, at "
+        f"{draft.number('missing_data_max_shift', f'{shift:.2f}', 'output/resistance_trends/' + MISSING_FILE)} "
+        f"percentage points. {note}")
+    for row in sorted(rows, key=lambda r: -(_int(r.get("genomes_with_missing_site")) or 0)):
+        draft.bullet(
+            f"**{row.get('drug_class', '')}**: "
+            f"{row.get('genomes_with_missing_site', '')} of {row.get('genomes_screened', '')} genomes "
+            f"({100 * (_float(row.get('fraction_missing')) or 0):.1f}%) had at least one unreadable "
+            f"site; prevalence {100 * (_float(row.get('prevalence_all_genomes')) or 0):.2f}% over all "
+            f"screened genomes against "
+            f"{100 * (_float(row.get('prevalence_complete_only')) or 0):.2f}% over the completely "
+            f"read ones")
+    draft.blank()
+
+
 def write_results(draft: Draft, organism: str, project_root: Path) -> None:
     out = project_root / "output"
     draft.heading("Results")
@@ -1113,6 +1161,7 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
             draft.para(f"No genome carried an accepted determinant for: {', '.join(sorted(zero))}. These "
                        "classes have no variation and cannot enter any association test.")
         write_prevalence_trend(draft, out)
+        write_missing_calls(draft, out)
 
     agreements = measured_vs_genotypic(project_root)
     if agreements:
