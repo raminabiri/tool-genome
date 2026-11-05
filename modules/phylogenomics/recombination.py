@@ -35,8 +35,7 @@ which of those two situations the numbers describe.
 from __future__ import annotations
 
 import csv
-import os
-import shutil
+import random
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -91,9 +90,118 @@ def gubbins_command(alignment: Path, out_dir: Path, threads: int,
     ]
 
 
+# --------------------------------------------- fitting the job in memory
+
+# Gubbins holds the whole alignment plus per-branch structures in memory and
+# rebuilds the tree each iteration, so its cost scales with taxa x sites. On
+# a large collection that exceeds what an ordinary machine has: measured on a
+# 1,526-genome, 1.7 Mb alignment it was killed by the OOM killer at 20 GB.
+# A stratified subsample answers the same question -- r/m is a property of the
+# species, not of how many genomes were sequenced -- at a cost that fits.
+DEFAULT_SUBSAMPLE = 400
+
+
+def stratified_ids(lineages: list[dict[str, str]], target: int, seed: int = 1) -> list[str]:
+    """Up to `target` genome ids, spread across lineages in proportion to
+    their size, chosen deterministically.
+
+    Proportional rather than equal: an equal quota would over-weight a
+    seven-genome lineage into a quarter of the sample and make the r/m
+    estimate a statement about that lineage. Every lineage still gets at
+    least one genome, so none disappears from the correction entirely.
+    """
+    groups: dict[str, list[str]] = {}
+    for row in lineages:
+        lineage = row.get("lineage_id", "")
+        genome = row.get("genome_id", "")
+        if lineage and genome:
+            groups.setdefault(lineage, []).append(genome)
+    if not groups:
+        return []
+
+    total = sum(len(members) for members in groups.values())
+    if total <= target:
+        return sorted(genome for members in groups.values() for genome in members)
+
+    rng = random.Random(seed)
+    chosen: list[str] = []
+    for lineage in sorted(groups, key=lambda key: (-len(groups[key]), key)):
+        members = sorted(groups[lineage])
+        quota = max(1, round(target * len(members) / total))
+        quota = min(quota, len(members))
+        chosen.extend(rng.sample(members, quota))
+    return sorted(chosen)
+
+
+def write_subset_alignment(alignment: Path, keep: set[str], output: Path) -> int:
+    """Copies the chosen records out of a multi-gigabyte FASTA by streaming.
+
+    The alignment is larger than this machine's memory for the job it feeds,
+    so it is never read whole -- the file is walked once, writing through the
+    records that are wanted and skipping the rest.
+    """
+    output.parent.mkdir(parents=True, exist_ok=True)
+    written = 0
+    keeping = False
+    with alignment.open(encoding="utf-8", errors="replace") as source, \
+            output.open("w", encoding="utf-8") as target:
+        for line in source:
+            if line.startswith(">"):
+                name = line[1:].strip().split()[0] if line[1:].strip() else ""
+                keeping = name in keep
+                if keeping:
+                    written += 1
+            if keeping:
+                target.write(line)
+    return written
+
+
+def prepare_alignment(project_root: Path, subsample: int | None = DEFAULT_SUBSAMPLE,
+                      log=print) -> tuple[Path, int, str] | None:
+    """The alignment Gubbins will actually be given, and a sentence saying
+    what it is -- the sentence goes into the Methods, so the reader knows
+    whether the correction saw the whole collection."""
+    full = project_root / "output" / "variants" / "core" / "core.full.aln"
+    if not full.is_file():
+        log(f"Recombination: {full} missing -- run the core alignment first")
+        return None
+
+    lineages = []
+    assignments = project_root / "output" / "phylogeny" / "lineage_assignments.tsv"
+    if assignments.is_file():
+        with assignments.open(newline="", encoding="utf-8", errors="replace") as handle:
+            lineages = list(csv.DictReader(handle, delimiter="\t"))
+
+    if not subsample or not lineages:
+        taxa, _sites = alignment_shape(full)
+        return full, taxa, f"the whole {taxa}-genome core alignment"
+
+    keep = stratified_ids(lineages, subsample)
+    total = len({row.get("genome_id", "") for row in lineages if row.get("genome_id")})
+    if not keep or len(keep) >= total:
+        taxa, _sites = alignment_shape(full)
+        return full, taxa, f"the whole {taxa}-genome core alignment"
+
+    subset = project_root / "output" / OUTPUT_DIR / "subsample.full.aln"
+    subset.parent.mkdir(parents=True, exist_ok=True)
+    if not subset.is_file() or alignment_shape(subset)[0] != len(keep):
+        log(f"Recombination: writing a {len(keep)}-genome stratified subsample of {total}")
+        written = write_subset_alignment(full, set(keep), subset)
+        log(f"Recombination: subsample holds {written} genome(s)")
+    (project_root / "output" / OUTPUT_DIR / "subsample_genomes.txt").write_text(
+        "\n".join(keep) + "\n", encoding="utf-8")
+
+    lineage_count = len({row.get("lineage_id", "") for row in lineages if row.get("lineage_id")})
+    return subset, len(keep), (
+        f"a {len(keep)}-genome subsample of the {total}-genome core alignment, drawn across the "
+        f"{lineage_count} lineages in proportion to their size, because the whole alignment "
+        f"exceeds the memory this analysis has available")
+
+
 def run_gubbins(project_root: Path, threads: int = 12, tree_builder: str = "fasttree",
                 iterations: int = 5, env: str = DEFAULT_ENV,
-                alignment: Path | None = None, log=print) -> Path | None:
+                alignment: Path | None = None, subsample: int | None = DEFAULT_SUBSAMPLE,
+                log=print) -> Path | None:
     """Runs Gubbins on the whole-genome core alignment and leaves its output
     in output/recombination/. Returns the output directory, or None when the
     alignment is not there.
@@ -102,13 +210,20 @@ def run_gubbins(project_root: Path, threads: int = 12, tree_builder: str = "fast
     detected from where substitutions sit along the genome, and a SNP-only
     alignment has thrown those coordinates away.
     """
-    alignment = alignment or project_root / "output" / "variants" / "core" / "core.full.aln"
-    if not alignment.is_file():
-        log(f"Recombination: {alignment} missing -- run the core alignment first")
-        return None
-
     out_dir = project_root / "output" / OUTPUT_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if alignment is None:
+        prepared = prepare_alignment(project_root, subsample, log)
+        if prepared is None:
+            return None
+        alignment, taxa, description = prepared
+        (out_dir / "alignment_used.txt").write_text(
+            f"{alignment}\n{taxa}\n{description}\n", encoding="utf-8")
+        log(f"Recombination: running on {description}")
+    elif not alignment.is_file():
+        log(f"Recombination: {alignment} missing -- run the core alignment first")
+        return None
     done = out_dir / f"{PREFIX}.done"
     if done.is_file():
         log(f"Recombination: already done, reusing {out_dir}")
@@ -226,7 +341,15 @@ def summarise(project_root: Path) -> RecombinationSummary | None:
     tree = out_dir / f"{PREFIX}.final_tree.tre"
 
     taxa, kept_sites = alignment_shape(filtered)
+    # The denominator must be the alignment Gubbins was given, not the full
+    # one: comparing a subsample's kept sites against the whole collection's
+    # would report a fraction removed that was never computed.
+    used = out_dir / "alignment_used.txt"
     source = project_root / "output" / "variants" / "core" / "core.full.aln"
+    if used.is_file():
+        recorded = used.read_text(encoding="utf-8").splitlines()
+        if recorded and Path(recorded[0]).is_file():
+            source = Path(recorded[0])
     _taxa, total_sites = alignment_shape(source) if source.is_file() else (0, 0)
     recombinant = max(total_sites - kept_sites, 0) if total_sites else 0
     fraction = recombinant / total_sites if total_sites else 0.0
@@ -364,9 +487,12 @@ class RecombinationRunSummary:
 
 def run_recombination_analysis(project_root: Path, threads: int = 12,
                                tree_builder: str = "fasttree", iterations: int = 5,
-                               env: str = DEFAULT_ENV, log=print) -> RecombinationRunSummary:
+                               env: str = DEFAULT_ENV,
+                               subsample: int | None = DEFAULT_SUBSAMPLE,
+                               log=print) -> RecombinationRunSummary:
     """Gubbins, then the comparison the correction exists to make."""
-    run_gubbins(project_root, threads, tree_builder, iterations, env, log=log)
+    run_gubbins(project_root, threads, tree_builder, iterations, env,
+                subsample=subsample, log=log)
     out = project_root / "output" / OUTPUT_DIR
     summary = summarise(project_root)
     if summary is not None:

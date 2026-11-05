@@ -975,6 +975,58 @@ def write_recombination(draft: Draft, project_root: Path) -> None:
         draft.blank()
 
 
+def write_geographic_power(draft: Draft, project_root: Path,
+                           geography: list[dict[str, str]]) -> None:
+    """How many clades really did cross a border, and whether the tree could
+    have shown one at all.
+
+    Two different numbers get confused here and the confusion is costly. The
+    count above is of DETERMINANTS whose gains were mostly confined; it is
+    not a count of clades, and a determinant can be classed as locally
+    emerging while some of its clades still span countries. Both are stated,
+    because "none crossed a border" and "most gains stayed put" are different
+    claims and only one of them is true here.
+    """
+    rows = _rows(project_root / "output" / "resistance_emergence" / "geographic_power.tsv")
+    if not rows:
+        return
+
+    multi_clades = sum(_int(r.get("gains_multi_country")) or 0 for r in rows)
+    total_clades = sum(_int(r.get("gains")) or 0 for r in rows)
+    expected = sum(_float(r.get("expected_multi_collection_sampling")) or 0.0 for r in rows)
+    blind = [r for r in rows if r.get("detectable") == "no"]
+
+    count_note = draft.mark(
+        2, "Clades that crossed a border are not the same count as determinants that did",
+        "Do not write that no resistance crossed a border: the determinant-level classification "
+        "above counts determinants whose gains were MOSTLY confined, and multi-country clades do "
+        "exist underneath it. Quote the clade count wherever the claim is made.",
+        "output/resistance_emergence/geographic_power.tsv", kind="X")
+    draft.para(
+        f"Counted as clades rather than as determinants, "
+        f"{draft.number('multi_country_clades', multi_clades, 'output/resistance_emergence/geographic_power.tsv')} "
+        f"of {draft.number('clades_total', total_clades, 'output/resistance_emergence/geographic_power.tsv')} "
+        f"independent gains spanned more than one country. Holding the tree and the carriage fixed "
+        f"and reshuffling only the country labels, drawn from the whole collection's country "
+        f"composition, "
+        f"{draft.number('multi_country_clades_expected', f'{expected:.1f}', 'output/resistance_emergence/geographic_power.tsv')} "
+        f"would be expected by chance. {count_note}")
+
+    if blind:
+        note = draft.mark(
+            3, "For some determinants a single-country result carries no information",
+            "Each determinant listed here produced only single-genome gains, so a multi-country "
+            "clade was arithmetically impossible however much spread had occurred. Exclude them "
+            "from any statement about local emergence rather than counting them as supporting it.",
+            "output/resistance_emergence/geographic_power.tsv", kind="X")
+        draft.para(
+            f"{draft.number('geography_no_power', len(blind), 'output/resistance_emergence/geographic_power.tsv')} "
+            f"of {len(rows)} determinants could not have shown cross-border spread even if it had "
+            f"happened: "
+            + ", ".join(sorted(r.get("determinant", "") for r in blind))
+            + f". {note}")
+
+
 def write_results(draft: Draft, organism: str, project_root: Path) -> None:
     out = project_root / "output"
     draft.heading("Results")
@@ -1174,6 +1226,7 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
             "showed mostly cross-border clades"
             + (f" ({len(unknown)} had no country metadata and are not counted)" if unknown else "")
             + f". {frame_note}")
+        write_geographic_power(draft, project_root, geography)
         for row in sorted(geography, key=lambda r: -_int(r.get("carriers_in_tree")))[:6]:
             gains = _int(row.get("gains"))
             single = _int(row.get("gains_single_country"))

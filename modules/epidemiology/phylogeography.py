@@ -179,6 +179,115 @@ def determinant_geography(tree: Tree, resistance: dict[str, dict[str, set[str]]]
     return rows
 
 
+# ------------------------------------------------- could we have seen it?
+
+@dataclass(frozen=True)
+class PowerRow:
+    determinant: str
+    drug_class: str
+    carriers_in_tree: int
+    gains: int
+    gains_multi_country: int
+    largest_gain: int
+    expected_multi_tree_sampling: float
+    expected_multi_collection_sampling: float
+    detectable: str
+    reading: str
+
+
+def _multi_country_gains(clades: list[list[int]], country_of: dict[int, str]) -> int:
+    multi = 0
+    for clade in clades:
+        countries = {country_of.get(tip, "") for tip in clade} - {""}
+        if len(countries) > 1:
+            multi += 1
+    return multi
+
+
+def geographic_power(tree: Tree, resistance: dict[str, dict[str, set[str]]],
+                     epi: dict[str, tuple[str, str]],
+                     collection_countries: list[str] | None = None,
+                     min_carriers: int = MIN_CARRIERS,
+                     permutations: int = PERMUTATIONS,
+                     seed: int = 1) -> list[PowerRow]:
+    """Could this tree have shown cross-border spread even if it existed?
+
+    Finding that every gain stayed inside one country is only evidence of
+    local emergence if the analysis COULD have found the opposite. Here it
+    might not have been able to: a clade of three genomes drawn from a
+    collection where one country supplies a third of everything will often
+    be single-country by arithmetic alone.
+
+    So the tree and the carriage are held fixed -- the real clades, at their
+    real sizes -- and only the country labels are reshuffled, twice:
+
+        tree sampling        labels drawn from the countries the TREE holds.
+                             This asks whether the observed confinement is
+                             more than this tree's own composition implies.
+        collection sampling  labels drawn from the countries the whole
+                             COLLECTION holds. The tree is a biased subset,
+                             and this is the composition the paper's claim is
+                             really about.
+
+    If both expectations are near zero, the analysis had no power and a
+    negative result says nothing. That verdict is the output, whichever way
+    it falls.
+    """
+    tip_index = tree.tips()
+    order = tree.postorder
+    tree_countries = [epi.get(name, ("", ""))[0] for name in tip_index
+                      if epi.get(name, ("", ""))[0]]
+    pool = [c for c in (collection_countries or tree_countries) if c]
+    if not tree_countries or not pool:
+        return []
+
+    rng = random.Random(seed)
+    rows = []
+    for determinant, (drug_class, genomes) in sorted(_determinants(resistance).items()):
+        carriers = {tip_index[g] for g in genomes if g in tip_index}
+        if len(carriers) < min_carriers:
+            continue
+        state, _gains, _losses = fitch(tree, carriers, order)
+        clades = origin_clades(tree, state)
+        if not clades:
+            continue
+
+        observed_country = {tip_index[name]: epi.get(name, ("", ""))[0] for name in tip_index}
+        observed_multi = _multi_country_gains(clades, observed_country)
+        largest = max(len(clade) for clade in clades)
+
+        def expected(labels: list[str]) -> float:
+            total = 0
+            for _ in range(permutations):
+                drawn = {tip: labels[rng.randrange(len(labels))] for clade in clades for tip in clade}
+                total += _multi_country_gains(clades, drawn)
+            return total / permutations
+
+        from_tree = expected(tree_countries)
+        from_collection = expected(pool)
+
+        # A tenth of a gain expected by chance means the test cannot see one.
+        ceiling = max(from_tree, from_collection)
+        if ceiling < 0.1:
+            detectable = "no"
+            reading = ("the clades are too small, or the sampling too concentrated, for a "
+                       "multi-country clade to appear even by chance -- a single-country result "
+                       "here is not evidence of local emergence")
+        elif observed_multi == 0:
+            detectable = "yes"
+            reading = (f"chance alone would have produced about {ceiling:.1f} multi-country "
+                       f"clade(s) and none were seen, so the confinement is a real result")
+        else:
+            reading = (f"{observed_multi} multi-country clade(s) observed against about "
+                       f"{ceiling:.1f} expected by chance")
+            detectable = "yes"
+
+        rows.append(PowerRow(
+            determinant, drug_class, len(carriers), len(clades), observed_multi, largest,
+            round(from_tree, 3), round(from_collection, 3), detectable, reading))
+    return rows
+
+
 @dataclass(frozen=True)
 class PhylogeographySummary:
     output_dir: Path
@@ -186,6 +295,21 @@ class PhylogeographySummary:
     local: int
     cross_border: int
     structure: StructureRow | None
+    undetectable: int = 0
+    """Determinants for which this tree could not have shown cross-border
+    spread even if it existed -- a local result there means nothing."""
+    power_tested: int = 0
+
+
+def _collection_countries(project_root: Path) -> list[str]:
+    """Every country in the WHOLE collection, one entry per genome, so its
+    composition -- not the tree's -- can be used as a null."""
+    epi = read_epi(project_root / "output" / "epidemiology" / "epi_metadata.tsv")
+    ids_file = project_root / "non_redundant_genome_ids.txt"
+    ids = set(ids_file.read_text(encoding="utf-8").split()) if ids_file.is_file() else set(epi)
+    return [country for genome, (country, _year) in epi.items()
+            if genome in ids and country and country.strip().lower() not in
+            {"", "missing", "not determined", "unknown", "na"}]
 
 
 def run_phylogeography(project_root: Path,
@@ -207,10 +331,18 @@ def run_phylogeography(project_root: Path,
     epi = read_epi(project_root / "output" / "epidemiology" / "epi_metadata.tsv")
     rows = determinant_geography(tree, resistance, epi, min_carriers)
     write_rows(rows, out / "determinant_geography.tsv")
+
+    # The same question asked backwards: could this tree have shown spread?
+    # The collection's country list comes from the whole project, not the
+    # tree, because the tree is a biased subset of it.
+    collection = _collection_countries(project_root)
+    power = geographic_power(tree, resistance, epi, collection, min_carriers, permutations)
+    write_rows(power, out / "geographic_power.tsv")
     structure = country_changes(tree, epi, permutations)
     if structure is not None:
         write_rows([structure], out / "country_structure.tsv")
     return PhylogeographySummary(
         out, len(rows),
         sum(1 for r in rows if r.pattern == "local emergence"),
-        sum(1 for r in rows if r.pattern == "cross-border spread"), structure)
+        sum(1 for r in rows if r.pattern == "cross-border spread"), structure,
+        sum(1 for r in power if r.detectable == "no"), len(power))
