@@ -5,8 +5,13 @@ import pytest
 
 from modules.manuscript.draft import (
     CHECKLIST_FILE,
+    DESCRIPTIVE_SECTIONS,
     Draft,
+    FIGURE_FOR_SECTION,
     KIND_ORDER,
+    _STATISTIC,
+    enforce_results_rigour,
+    results_subsections,
     esm_cutoff_sensitivity,
     MANUSCRIPT_FILE,
     MARK,
@@ -361,3 +366,131 @@ def test_determinant_levels_reads_the_grade_from_the_catalogue():
     # the breakpoint on its own.
     assert levels["rrs_A926N"] == "low" and levels["rrl_A2143G"] == "high"
     assert determinant_levels("Organism with no catalogue") == {}
+
+
+def test_results_subsections_are_found_inside_results_only():
+    lines = ["# Title", "", "## Methods", "", "### Annotation", "text",
+             "## Results", "", "### Dataset", "a", "b", "### Pangenome", "c",
+             "## Discussion", "", "### Not a result"]
+    spans = results_subsections(lines)
+    assert [title for title, _start, _stop in spans] == ["Dataset", "Pangenome"]
+    title, start, stop = spans[0]
+    assert lines[start] == "### Dataset"
+    assert lines[start + 1:stop] == ["a", "b"]
+
+
+def test_results_subsections_tolerate_a_draft_with_no_results():
+    assert results_subsections(["# Title", "## Methods"]) == []
+
+
+def test_a_subsection_without_a_statistic_is_marked(tmp_path):
+    draft = Draft()
+    draft.heading("Results")
+    draft.heading("Antibiotic consumption and resistance", 3)
+    draft.para("Consumption was higher in some countries than others.")
+    enforce_results_rigour(draft)
+    text = "\n".join(draft.lines)
+    assert "reports no test statistic" in text
+    assert any(n.claim == "No test statistic in this subsection" for n in draft.notes)
+
+
+def test_a_subsection_with_a_statistic_is_left_alone():
+    for statistic in ("p = 0.004", "p 0.004", "R2 0.31", "Spearman rho 0.4",
+                      "odds ratio 67.5", "significance threshold of 8e-09",
+                      "adjusted Rand index 0.36", "silhouette 0.30"):
+        draft = Draft()
+        draft.heading("Results")
+        draft.heading("Antibiotic consumption and resistance", 3)
+        draft.para(f"Resistance tracked consumption ({statistic}).")
+        enforce_results_rigour(draft)
+        assert "reports no test statistic" not in "\n".join(draft.lines), statistic
+
+
+def test_counts_alone_do_not_pass_as_a_statistic():
+    """The whole point of the rule: 300 of 900 genomes carried X is a
+    description, not a test."""
+    draft = Draft()
+    draft.heading("Results")
+    draft.heading("Antibiotic consumption and resistance", 3)
+    draft.para("300 of 900 genomes (33 per cent) carried the determinant.")
+    enforce_results_rigour(draft)
+    assert "reports no test statistic" in "\n".join(draft.lines)
+
+
+def test_a_registered_figure_is_referenced_with_its_panel():
+    draft = Draft()
+    draft.heading("Results")
+    draft.heading("How much resistance one determinant buys", 3)
+    draft.para("Carrying two determinants raised resistance (p = 0.001).")
+    enforce_results_rigour(draft)
+    text = "\n".join(draft.lines)
+    assert "Figure 3b" in text
+    assert "figure5_validation.svg" in text
+
+
+def test_an_existing_figure_reference_is_not_duplicated():
+    draft = Draft()
+    draft.heading("Results")
+    draft.heading("Dataset", 3)
+    draft.para("The collection is shown in Figure 1.")
+    enforce_results_rigour(draft)
+    assert "\n".join(draft.lines).count("Figure 1") == 1
+
+
+def test_a_subsection_with_no_figure_at_all_is_marked():
+    draft = Draft()
+    draft.heading("Results")
+    draft.heading("Protein language model scores", 3)
+    draft.para("Scores were low for many genomes (p = 0.01).")
+    enforce_results_rigour(draft)
+    assert any(n.claim == "No figure supports this subsection" for n in draft.notes)
+
+
+def test_a_declared_descriptive_subsection_says_so_instead_of_being_failed():
+    """A descriptive passage is allowed, but the reader must not have to guess
+    whether it is a claim -- so it states it, and the author confirms."""
+    draft = Draft()
+    draft.heading("Results")
+    draft.heading("Sequence typing", 3)
+    draft.para("Most genomes carried novel alleles.")
+    enforce_results_rigour(draft)
+    text = "\n".join(draft.lines)
+    assert "makes no statistical claim" in text
+    assert "reports no test statistic" not in text
+    assert any(n.claim == "Subsection declared descriptive" for n in draft.notes)
+    assert all(n.kind == "W" for n in draft.notes if n.claim == "Subsection declared descriptive")
+
+
+def test_every_declared_descriptive_section_is_a_real_subsection_name(tmp_path):
+    """A typo in DESCRIPTIVE_SECTIONS would silently fail to exempt anything,
+    or worse, exempt a section that was renamed."""
+    root = _minimal_project(tmp_path)
+    summary = run_manuscript_draft(root)
+    lines = (summary.output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8").splitlines()
+    titles = {title for title, _s, _e in results_subsections(lines)}
+    assert DESCRIPTIVE_SECTIONS <= titles or not titles
+
+
+def test_every_registered_figure_section_is_a_real_subsection_name(tmp_path):
+    root = _minimal_project(tmp_path)
+    summary = run_manuscript_draft(root)
+    lines = (summary.output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8").splitlines()
+    titles = {title for title, _s, _e in results_subsections(lines)}
+    unknown = set(FIGURE_FOR_SECTION) - titles
+    assert not unknown or not titles, f"registered for sections that do not exist: {unknown}"
+
+
+def test_the_real_project_results_all_carry_a_figure_and_a_statistic_or_are_marked(tmp_path):
+    """Nothing may slip through silently: a subsection either satisfies the
+    rule or appears in the checklist."""
+    root = _minimal_project(tmp_path)
+    summary = run_manuscript_draft(root)
+    text = (summary.output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    lines = text.splitlines()
+    for title, start, stop in results_subsections(lines):
+        body = "\n".join(lines[start + 1:stop])
+        has_figure = "Figure" in body or "No figure accompanies" in body
+        has_claim = ("no test statistic" in body or "makes no statistical claim" in body
+                     or _STATISTIC.search(body))
+        assert has_figure, title
+        assert has_claim, title

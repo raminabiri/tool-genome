@@ -25,6 +25,7 @@ after AMR gets a dataset + resistance paper, not empty headings.
 from __future__ import annotations
 
 import csv
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -38,6 +39,7 @@ from modules.epidemiology.resistance_emergence import (
 )
 from modules.epidemiology.resistance_trends import DEFAULT_EVIDENCE_LEVELS, resistance_by_genome
 from modules.phylogenomics.population_structure import LINEAGE_RANGE, is_country
+from modules.manuscript.tool_versions import VERSIONS_FILE, run_tool_versions
 from modules.ml_prediction.protein_lm import LLR_THRESHOLD
 from modules.utils.association import fisher_exact_greater_p
 
@@ -489,19 +491,72 @@ def write_front_matter(draft: Draft, organism: str, project_root: Path) -> None:
                "the Results section.")
 
 
+def write_tool_versions(draft: Draft, project_root: Path) -> None:
+    """The version table, read off the environments rather than typed in.
+
+    Where two environments hold different versions of the same tool, the one
+    that did the work is named and the others are listed as a discrepancy --
+    a reader who finds two versions on the machine needs to know which one
+    produced the numbers."""
+    rows = _rows(project_root / "output" / "manuscript" / VERSIONS_FILE)
+    if not rows:
+        note = draft.mark(1, "Tool versions were not collected",
+                          "Run the version collector (modules/manuscript/tool_versions.py) so the "
+                          "Methods names a real version for every tool, instead of leaving them blank.",
+                          "output/manuscript/tool_versions.tsv", kind="A")
+        draft.para(f"No tool versions were recorded for this run. {note}")
+        return
+
+    missing = [row for row in rows if not row.get("version")]
+    conflicts = [row for row in rows if row.get("other_versions")]
+
+    draft.para("Software versions were read from the package metadata of the environments that ran each "
+               "step, not recorded by hand. Each tool is listed with the environment that did its work.")
+    draft.lines.append("| tool | version | role | environment |")
+    draft.lines.append("|---|---|---|---|")
+    for row in rows:
+        version = row.get("version") or "not installed"
+        draft.lines.append(f"| {row['tool']} | {version} | {row.get('role', '')} | "
+                           f"`{row.get('environment', '')}` |")
+    draft.blank()
+    draft.number("tools_versioned", len(rows) - len(missing),
+                 "output/manuscript/" + VERSIONS_FILE)
+
+    if conflicts:
+        note = draft.mark(
+            1, "The same tool is installed at different versions in different environments",
+            "The version named above is the one in the environment that ran the step. Confirm that "
+            "each step really used the environment listed, because another version of the same tool "
+            "is present on this machine and a reader who finds it will ask which one produced the "
+            "numbers.", "output/manuscript/" + VERSIONS_FILE, kind="A")
+        listed = "; ".join(f"{row['tool']} ({row['other_versions']})" for row in conflicts[:6])
+        draft.para(
+            f"{draft.number('tools_with_version_conflicts', len(conflicts), 'output/manuscript/' + VERSIONS_FILE)} "
+            f"of these tools are also installed at a different version in another environment on the "
+            f"same machine: {listed}"
+            + ("; the rest are in the table's discrepancy column" if len(conflicts) > 6 else "")
+            + f". {note}")
+
+    if missing:
+        note = draft.mark(1, "A tool named in the Methods is not installed",
+                          "Either the step that uses this tool was not run, or it ran from somewhere "
+                          "the collector does not look. Resolve which, and remove the tool from the "
+                          "Methods if it took no part in this analysis.",
+                          "output/manuscript/" + VERSIONS_FILE, kind="A")
+        draft.para("Not found on this machine: "
+                   + ", ".join(row["tool"] for row in missing) + f". {note}")
+
+
 def write_methods(draft: Draft, organism: str, project_root: Path) -> None:
     out = project_root / "output"
     draft.heading("Methods")
-    version_note = draft.mark(1, "Tool versions", "Fill in the exact version of every tool from the "
-                              "environment that produced this run (conda list in each env).", "", kind="A")
     cite_note = draft.mark(1, "Primary citation for every tool named in the Methods",
                            "Each tool named below needs its primary publication cited at first mention, "
                            "and the pipeline itself needs a citable reference (a preprint DOI or an "
-                           "archived release). The pipeline knows the tool names and versions but not "
-                           "their papers.", "", kind="C")
-    draft.para(f"All analyses were run with the genomepipe pipeline. {version_note}{cite_note} Versions "
-               "below are those recorded for this project; where a version is not recorded on disk it is "
-               "left as a placeholder.")
+                           "archived release). The pipeline reads the tool names and versions off the "
+                           "environments that ran them, but it does not know their papers.", "", kind="C")
+    draft.para(f"All analyses were run with the genomepipe pipeline. {cite_note}")
+    write_tool_versions(draft, project_root)
 
     qc = _rows(out / "qc" / "qc_report.tsv")
     if qc:
@@ -930,7 +985,10 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
                    f"genomes and arose in "
                    f"{draft.number('top_determinant_gains', top.get('gains', ''), 'output/resistance_emergence/determinant_origins.tsv')} "
                    f"independent events (observed/expected gains "
-                   f"{draft.number('top_determinant_ratio', top.get('gains_ratio', ''), 'output/resistance_emergence/determinant_origins.tsv')}, "
+                   f"{draft.number('top_determinant_ratio', top.get('gains_ratio', ''), 'output/resistance_emergence/determinant_origins.tsv')} "
+                   f"against a null of {top.get('expected_gains_random', '')} expected when carriage is "
+                   f"shuffled over the tips, permutation p = "
+                   f"{draft.number('top_determinant_p', top.get('p_clonal', ''), 'output/resistance_emergence/determinant_origins.tsv')}, "
                    f"largest single clade {top.get('largest_clade', '')} genomes), i.e. it emerged repeatedly "
                    f"rather than spreading from one ancestor. {interp_note}")
 
@@ -1013,7 +1071,7 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
             draft.bullet(f"**{row.get('phenotype', '')}**: {row.get('cases', '')} cases vs "
                          f"{row.get('controls', '')} controls, "
                          f"{draft.number('gwas_hits_' + row.get('phenotype', ''), row.get('hits', ''), 'output/gwas/gwas_summary.tsv')} "
-                         f"unitigs below the threshold of {row.get('threshold', '')}")
+                         f"unitigs below the Bonferroni-corrected significance threshold of p = {row.get('threshold', '')}")
         draft.blank()
         annotated = _rows(out / "gwas" / "hits_annotated.tsv")
         if annotated:
@@ -1288,6 +1346,111 @@ class ManuscriptSummary:
     marks_by_kind: dict[str, int] = field(default_factory=dict)
 
 
+# ------------------------------------------- rigour of the Results sections
+
+# Which figure belongs to which Results subsection. Declared in one place so
+# the Results text and the figure files cannot drift apart, and so a
+# subsection with no figure is visible as a gap rather than hidden.
+FIGURE_FOR_SECTION = {
+    "Dataset": ("figure1_dataset.svg", 1, ""),
+    "Population structure": ("figure0_tree.svg", 2, ""),
+    "Genotypic calls against measured susceptibility": ("figure5_validation.svg", 3, "a"),
+    # The same figure's second panel is the determinant-dose result, so that
+    # subsection points at the panel rather than going unillustrated.
+    "How much resistance one determinant buys": ("figure5_validation.svg", 3, "b"),
+    "Repeated emergence of resistance": ("figure2_emergence.svg", 4, "a"),
+    # Panel b of the same figure is exactly the single-country question, which
+    # is the paper's central claim and must not go unillustrated.
+    "Whether each emergence stayed in one country": ("figure2_emergence.svg", 4, "b"),
+    "Antibiotic consumption and resistance": ("figure4_consumption.svg", 5, ""),
+    "Variants associated beyond population structure": ("figure3_gwas.svg", 6, ""),
+}
+
+# Subsections that describe the collection rather than test anything. They
+# still say so in the text -- a reader must not have to guess whether a
+# passage is a claim -- and the author is asked to confirm the intent. This
+# list is not a way to silence the check: a subsection that makes any claim
+# about resistance does not belong here.
+DESCRIPTIVE_SECTIONS = frozenset({"Dataset", "Pangenome", "Sequence typing"})
+
+# What counts as a test statistic. A count or a percentage is not one: a
+# Results subsection that reports only "n of m genomes carried X" has
+# described the data without testing anything, and a reviewer will say so.
+_STATISTIC = re.compile(
+    r"\bp\s*(?:=|<|>|value|\d)|\bR2\b|\bR\^?2\b|significance threshold"
+    r"|odds ratio|\bOR\s*=|95\s*per cent confidence|95%\s*CI|confidence interval"
+    r"|Spearman|Pearson|adjusted Rand|silhouette|sensitivity|specificity"
+    r"|Fisher|Bonferroni|permutation|against a null|when .* shuffled",
+    re.IGNORECASE)
+_FIGURE_REF = re.compile(r"\bFigure\s+\d+", re.IGNORECASE)
+
+
+def results_subsections(lines: list[str]) -> list[tuple[str, int, int]]:
+    """(title, first line, last line) for each `###` block inside Results."""
+    try:
+        start = lines.index("## Results")
+    except ValueError:
+        return []
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].startswith("## ")), len(lines))
+    heads = [i for i in range(start, end) if lines[i].startswith("### ")]
+    spans = []
+    for position, head in enumerate(heads):
+        stop = heads[position + 1] if position + 1 < len(heads) else end
+        spans.append((lines[head][4:].strip(), head, stop))
+    return spans
+
+
+def enforce_results_rigour(draft: Draft) -> None:
+    """Every Results subsection must carry a test statistic and point at a
+    figure. Where one is missing the subsection is marked, so the gap appears
+    in the author's list instead of surviving to a reviewer.
+
+    This runs after the Results are written, and edits the text in reverse
+    order so that earlier line numbers stay valid.
+    """
+    spans = results_subsections(draft.lines)
+    held = draft.section
+    for title, head, stop in reversed(spans):
+        body = "\n".join(draft.lines[head + 1:stop])
+        draft.section = title
+        additions: list[str] = []
+
+        figure = FIGURE_FOR_SECTION.get(title)
+        if figure and not _FIGURE_REF.search(body):
+            name, number, panel = figure
+            where = f"Figure {number}{panel}" if panel else f"Figure {number}"
+            additions.append(f"This result is shown in {where} (`{name}`).")
+        elif not figure:
+            note = draft.mark(2, "No figure supports this subsection",
+                              "Either make a figure for this result and register it in "
+                              "FIGURE_FOR_SECTION, or fold the subsection into one that has a "
+                              "figure. A Results subsection with no figure is usually a "
+                              "paragraph that belongs somewhere else.",
+                              "output/manuscript/figures/", kind="A")
+            additions.append(f"No figure accompanies this subsection. {note}")
+
+        if not _STATISTIC.search(body):
+            if title in DESCRIPTIVE_SECTIONS:
+                note = draft.mark(1, "Subsection declared descriptive",
+                                  "This subsection is reported as describing the collection rather than "
+                                  "testing a hypothesis, so it carries no statistic by design. Confirm "
+                                  "that is what you intend here, and that nothing in it reads as a "
+                                  "claim.", "", kind="W")
+                additions.append("This subsection is descriptive: it reports what the collection "
+                                 f"contains and makes no statistical claim. {note}")
+            else:
+                note = draft.mark(2, "No test statistic in this subsection",
+                                  "This subsection reports counts without testing anything. Add the "
+                                  "test and its statistic, or add the subsection to "
+                                  "DESCRIPTIVE_SECTIONS if it genuinely makes no claim.", "", kind="A")
+                additions.append(f"This subsection reports no test statistic. {note}")
+
+        if additions:
+            draft.lines[stop:stop] = additions + [""]
+    draft.section = held
+
+
 def write_review_summary(draft: Draft) -> None:
     """Every marked passage, grouped by what it needs rather than by where it
     sits in the text -- so the author's list and the pipeline's list are two
@@ -1348,10 +1511,14 @@ def _write_tsv(path: Path, header: tuple[str, ...], rows: list[tuple[str, ...]])
 def run_manuscript_draft(project_root: Path) -> ManuscriptSummary:
     """Writes manuscript.md plus its review checklist and number audit."""
     organism = read_organism(project_root)
+    # Collected here rather than read from an older file: a version table that
+    # lags the environment is worse than none.
+    run_tool_versions(project_root)
     draft = Draft()
     write_front_matter(draft, organism, project_root)
     write_methods(draft, organism, project_root)
     write_results(draft, organism, project_root)
+    enforce_results_rigour(draft)
     write_discussion(draft, organism, project_root)
     write_limitations(draft, project_root)
     write_back_matter(draft, project_root)
