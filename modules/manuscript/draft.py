@@ -45,6 +45,7 @@ from modules.epidemiology.resistance_trends import (
 from modules.phylogenomics.population_structure import LINEAGE_RANGE, is_country
 from modules.phylogenomics.recombination import OUTPUT_DIR as RECOMBINATION_DIR
 from modules.manuscript.tool_versions import VERSIONS_FILE, run_tool_versions
+from modules.manuscript.review_packet import build_packet, read_findings
 from modules.pangenomics.ppanggolin_screen import describe_parameters as ppanggolin_parameters
 from modules.phylogenomics.iqtree_screen import parse_run_details
 from modules.qc.filtering import CRITERIA_FILE
@@ -69,15 +70,20 @@ KIND_MEANING = {
     "C": "CITATION -- needs a reference",
     "W": "WRITING -- a decision or an explanation only the author can give",
     "X": "UNSUPPORTED -- the data do not carry this claim as written; a reviewer will challenge it",
+    "S": "SUGGESTED -- raised by a review of the draft, not by the pipeline; verify before acting",
 }
 KIND_OWNER = {
+    # A review's findings are a reading of the draft, not a measurement of it.
+    # They are the author's to judge, and they are listed last, because an
+    # unverified suggestion must never outrank something the pipeline measured.
+    "S": "author, after verifying the suggestion",
     "A": "pipeline",
     "K": "author, with the literature",
     "C": "author, with the literature",
     "W": "author",
     "X": "author",
 }
-KIND_ORDER = ("X", "A", "K", "C", "W")
+KIND_ORDER = ("X", "A", "K", "C", "W", "S")
 MEASURED_FILE = "measured_phenotypes.tsv"
 MANUSCRIPT_FILE = "manuscript.md"
 CHECKLIST_FILE = "review_checklist.tsv"
@@ -1774,6 +1780,40 @@ def enforce_results_rigour(draft: Draft) -> None:
     draft.section = held
 
 
+def write_review_findings(draft: Draft, project_root: Path) -> None:
+    """Findings returned by a reviewer, rendered as marks.
+
+    They are rendered, never applied: a returned file is data about the
+    draft, not an instruction to it. Nothing here edits a sentence, changes a
+    number or adds a citation -- each finding becomes a mark the author
+    accepts or rejects, which is the same path every other mark takes.
+    """
+    findings, freshness = read_findings(project_root)
+    if not findings:
+        return
+
+    draft.heading("Raised by review", 3)
+    draft.para(
+        f"{len(findings)} finding(s) came back from a review of the draft"
+        + (f", {freshness}" if freshness else "")
+        + ". A review is a reading, not a measurement: it is not reproducible, so none of it has "
+          "been written into the text. Each finding is a mark below, to accept or reject.")
+    held = draft.section
+    for finding in findings:
+        # The mark is filed under the section the finding is ABOUT, not under
+        # this one, so the checklist sorts it next to the text it concerns.
+        draft.section = finding.section
+        note = draft.mark(finding.severity, finding.claim,
+                          finding.what_to_check
+                          + (f' Quoted from the draft: "{finding.quote}"' if finding.quote else "")
+                          + (" (This was returned against an earlier draft, so check the quoted "
+                             "sentence is still there.)" if finding.stale else ""),
+                          finding.source, kind="S")
+        draft.bullet(f"**{finding.section}** -- {finding.claim} {note}")
+    draft.section = held
+    draft.blank()
+
+
 def write_review_summary(draft: Draft) -> None:
     """Every marked passage, grouped by what it needs rather than by where it
     sits in the text -- so the author's list and the pipeline's list are two
@@ -1845,6 +1885,7 @@ def run_manuscript_draft(project_root: Path) -> ManuscriptSummary:
     write_discussion(draft, organism, project_root)
     write_limitations(draft, project_root)
     write_back_matter(draft, project_root)
+    write_review_findings(draft, project_root)
     write_review_summary(draft)
 
     out_dir = project_root / "output" / "manuscript"
@@ -1859,6 +1900,9 @@ def run_manuscript_draft(project_root: Path) -> ManuscriptSummary:
                                 key=lambda n: (KIND_ORDER.index(n.kind), -n.level, n.marker_id))])
     _write_tsv(out_dir / NUMBERS_FILE, ("key", "value", "source"),
                [(n.key, n.value, n.source) for n in draft.numbers])
+    # Built from the draft that was just written, so the packet a reviewer
+    # picks up is never a run behind the manuscript it asks about.
+    build_packet(project_root)
     return ManuscriptSummary(
         out_dir,
         sum(1 for line in draft.lines if line.startswith("#")),

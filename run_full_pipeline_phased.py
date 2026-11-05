@@ -111,7 +111,8 @@ from modules.phylogenomics.recombination import run_recombination_analysis  # no
 from modules.epidemiology.resistance_emergence import run_resistance_emergence  # noqa: E402
 from modules.gwas.annotate_hits import run_hit_analysis  # noqa: E402
 from modules.gwas.pyseer_screen import run_pyseer_gwas  # noqa: E402
-from modules.manuscript.draft import run_manuscript_draft  # noqa: E402
+from modules.manuscript.draft import run_manuscript_draft
+from modules.manuscript.review_packet import build_packet  # noqa: E402
 from modules.manuscript.figures import run_figures  # noqa: E402
 from modules.ml_prediction.protein_lm import run_protein_lm  # noqa: E402
 from modules.epidemiology.sample_metadata import write_project_epi_metadata  # noqa: E402
@@ -721,6 +722,17 @@ def stage_manuscript(config: Path) -> None:
     print(f"Manuscript: {summary.headings} section heading(s), {summary.numbers} number(s) with sources, "
           f"review marks: {marks[3]} critical, {marks[2]} methodological, {marks[1]} to verify; "
           f"output: {summary.output_dir}")
+    print("  by kind: " + ", ".join(f"{kind} {count}" for kind, count in summary.marks_by_kind.items()
+                                    if count))
+    # Assembled by run_manuscript_draft itself, so it is never a run behind.
+    packet = build_packet(config.parents[1])
+    if packet is not None:
+        if packet.missing and packet.missing[0].startswith("packet held"):
+            print(f"  review packet: {packet.missing[0]} -- clear "
+                  f"{packet.packet_dir / 'review_findings.tsv'} to rebuild it")
+        else:
+            print(f"  review packet: {packet.evidence_files} evidence file(s) for draft "
+                  f"{packet.fingerprint}; read {packet.packet_dir / 'README.md'} to review it")
 
 
 def _build_phase_functions(

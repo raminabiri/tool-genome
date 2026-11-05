@@ -559,3 +559,34 @@ def test_a_figure_nobody_cites_is_marked(tmp_path):
     summary = run_manuscript_draft(root)
     claims = {n.claim for n in _notes(summary)}
     assert "A figure exists that no Results section cites" in claims
+
+
+def test_a_review_finding_becomes_a_mark_and_never_text(tmp_path):
+    """A review is a reading, not a measurement. It may raise a mark; it may
+    not write a sentence into the paper."""
+    from modules.manuscript.review_packet import FINDINGS_FILE, PACKET_DIR, build_packet
+
+    root = _minimal_project(tmp_path)
+    run_manuscript_draft(root)
+    packet = root / "output" / "manuscript" / PACKET_DIR
+    build_packet(root, force=True)
+    (packet / FINDINGS_FILE).write_text(
+        "section\tseverity\tclaim\twhat_to_check\tsource\tquote\n"
+        "Dataset\t3\tThe denominator is wrong\tRecount it.\tout/qc.tsv\tsome sentence\n",
+        encoding="utf-8")
+
+    summary = run_manuscript_draft(root)
+    assert summary.marks_by_kind["S"] == 1
+    notes = _notes(summary)
+    finding = next(n for n in notes if n.kind == "S")
+    assert finding.claim == "The denominator is wrong"
+    text = (summary.output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    assert "Raised by review" in text
+    # the finding appears as a mark, not as a claim of the paper's own
+    assert "not reproducible" in text
+
+
+def test_suggested_marks_sort_last_so_they_never_outrank_a_measurement(tmp_path):
+    from modules.manuscript.draft import KIND_ORDER
+    assert KIND_ORDER[-1] == "S"
+    assert KIND_ORDER.index("S") > KIND_ORDER.index("X")
