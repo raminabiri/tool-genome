@@ -56,6 +56,31 @@ def plan_panaroo(gff_paths: tuple[Path, ...], config: PanarooConfig) -> PanarooP
     return PanarooPlan(gff_paths=gff_paths, output_dir=config.output_root, command=tuple(command))
 
 
+COMMAND_FILE = "panaroo_command.txt"
+
+
+def write_command(plan: PanarooPlan, output_root: Path) -> Path:
+    """Record the exact command, so the Methods quotes what ran rather than
+    what the code would run today. The two drift as soon as a default moves."""
+    output_root.mkdir(parents=True, exist_ok=True)
+    path = output_root / COMMAND_FILE
+    path.write_text(" ".join(plan.command) + "\n", encoding="utf-8")
+    return path
+
+
+def describe_parameters(config: PanarooConfig) -> list[tuple[str, str]]:
+    """The options this pipeline sets, named for a Methods section. Anything
+    not listed was left at Panaroo's own default for the recorded version --
+    said explicitly, because "default" is only reproducible next to a version."""
+    return [
+        ("clean mode", config.clean_mode),
+        ("invalid CDS", "dropped (--remove-invalid-genes)" if config.remove_invalid_genes
+                        else "kept"),
+        ("sequence identity and coverage thresholds", "Panaroo defaults for the version above"),
+        ("gene family alignment", "Panaroo default"),
+    ]
+
+
 @dataclass(frozen=True)
 class PanarooResult:
     executed: bool

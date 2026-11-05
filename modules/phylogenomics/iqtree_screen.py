@@ -161,3 +161,31 @@ def parse_best_fit_model(iqtree_report: Path | None) -> str | None:
         if line.startswith("Model of substitution:"):
             return line.split(":", 1)[1].strip()
     return None
+
+
+def parse_run_details(iqtree_report: Path | None) -> dict[str, str]:
+    """The facts a Methods section must state, read off IQ-TREE's own report.
+
+    The model, the bootstrap scheme and the alignment the tree was actually
+    built from are all printed by IQ-TREE; typing them into the manuscript by
+    hand is how a Methods section comes to describe a run that never happened.
+    """
+    if iqtree_report is None or not iqtree_report.is_file():
+        return {}
+    details: dict[str, str] = {}
+    for line in iqtree_report.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("Type of analysis:"):
+            details["analysis"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Input data:"):
+            details["input"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Model of substitution:"):
+            details.setdefault("model", line.split(":", 1)[1].strip())
+        elif line.startswith("Best-fit model according to"):
+            details["model"] = line.split(":", 1)[1].strip()
+            details["model_selection"] = line.split("according to", 1)[1].split(":", 1)[0].strip()
+        elif line.startswith("Rate parameter R:") or line.startswith("State frequencies:"):
+            details.setdefault("rates", line.strip())
+    if "ultrafast bootstrap" in details.get("analysis", ""):
+        details["support"] = details["analysis"].split("ultrafast bootstrap", 1)[1].strip(" ()")
+        details["support_method"] = "ultrafast bootstrap (UFBoot2)"
+    return details

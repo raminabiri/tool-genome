@@ -494,3 +494,68 @@ def test_the_real_project_results_all_carry_a_figure_and_a_statistic_or_are_mark
                      or _STATISTIC.search(body))
         assert has_figure, title
         assert has_claim, title
+
+
+def test_methods_quote_the_model_iqtree_actually_used(tmp_path):
+    """The Methods used to state a hardcoded GTR+G4 while the run reported
+    GTR+F+G4. The model must be read off IQ-TREE's own report."""
+    root = _minimal_project(tmp_path)
+    phylo = root / "output" / "phylogeny"
+    phylo.mkdir(parents=True, exist_ok=True)
+    (phylo / "tree.treefile").write_text("((a:0.1,b:0.1):0.1,c:0.1);\n")
+    (phylo / "tree.iqtree").write_text(
+        "Type of analysis: tree reconstruction + ultrafast bootstrap (1000 replicates)\n"
+        "Input data: 1526 sequences with 1138553 nucleotide sites\n"
+        "Model of substitution: GTR+F+G4\n")
+    summary = run_manuscript_draft(root)
+    text = (summary.output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    assert "GTR+F+G4" in text
+    assert "1000 replicates" in text
+    assert "GTR+G4," not in text
+
+
+def test_a_missing_iqtree_report_is_marked_not_guessed(tmp_path):
+    root = _minimal_project(tmp_path)
+    phylo = root / "output" / "phylogeny"
+    phylo.mkdir(parents=True, exist_ok=True)
+    (phylo / "tree.treefile").write_text("((a:0.1,b:0.1):0.1,c:0.1);\n")
+    summary = run_manuscript_draft(root)
+    assert any("substitution model" in n.claim.lower() for n in _notes(summary))
+
+
+def _notes(summary):
+    import csv as _csv
+    with (summary.output_dir / CHECKLIST_FILE).open(encoding="utf-8") as handle:
+        rows = list(_csv.DictReader(handle, delimiter="\t"))
+
+    class _Note:
+        def __init__(self, row):
+            self.claim = row["claim"]
+            self.kind = row["kind"]
+    return [_Note(r) for r in rows]
+
+
+def test_a_cited_figure_that_was_never_written_is_marked(tmp_path, monkeypatch):
+    """A Results section pointing at a figure file that does not exist is a
+    broken reference the author would otherwise find at submission."""
+    import modules.manuscript.draft as draft_module
+
+    root = _minimal_project(tmp_path)
+    figures = root / "output" / "manuscript" / "figures"
+    figures.mkdir(parents=True, exist_ok=True)
+    (figures / "figure1_dataset.svg").write_text("<svg/>", encoding="utf-8")
+    monkeypatch.setitem(draft_module.FIGURE_FOR_SECTION, "Dataset",
+                        ("figure_that_does_not_exist.svg", 1, ""))
+    summary = run_manuscript_draft(root)
+    claims = {n.claim for n in _notes(summary)}
+    assert "A figure the Results cites is not on disk" in claims
+
+
+def test_a_figure_nobody_cites_is_marked(tmp_path):
+    root = _minimal_project(tmp_path)
+    figures = root / "output" / "manuscript" / "figures"
+    figures.mkdir(parents=True, exist_ok=True)
+    (figures / "figure99_stray.svg").write_text("<svg/>", encoding="utf-8")
+    summary = run_manuscript_draft(root)
+    claims = {n.claim for n in _notes(summary)}
+    assert "A figure exists that no Results section cites" in claims

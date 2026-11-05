@@ -5,6 +5,7 @@ thresholds. Callers provide thresholds appropriate to the organism/project.
 """
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from .qc_report import GenomeQCRecord
 from .quality_assessment import QualityAssessment
@@ -78,3 +79,48 @@ def filter_genome(
         reasons.append("completeness_contamination_metrics_missing")
 
     return GenomeFilterResult(qc.genome_id, not reasons, tuple(reasons))
+
+
+CRITERIA_FILE = "qc_criteria.tsv"
+
+
+def describe_criteria(criteria: GenomeFilterCriteria | None = None) -> list[tuple[str, str]]:
+    """(criterion, value) for every acceptance rule, applied or not.
+
+    A Methods section has to say what was required of an assembly. Leaving a
+    criterion out because it was not set reads as though it was never
+    considered, so an unset one is written as "not applied" rather than
+    omitted -- that a threshold was deliberately absent is itself a
+    methodological choice the author owns.
+    """
+    criteria = criteria or GenomeFilterCriteria()
+    labels = {
+        "require_qc_pass": "assembly must pass the QC checks",
+        "min_total_bases": "minimum assembly length (bp)",
+        "min_sequence_count": "minimum contig count",
+        "max_sequence_count": "maximum contig count",
+        "min_n50": "minimum N50 (bp)",
+        "min_gc_percent": "minimum GC content (%)",
+        "max_gc_percent": "maximum GC content (%)",
+        "require_quality_label": "required quality label",
+        "require_completeness": "minimum completeness (%)",
+        "max_contamination": "maximum contamination (%)",
+        "require_completeness_metrics": "completeness metrics required",
+    }
+    rows = []
+    for field_name, label in labels.items():
+        value = getattr(criteria, field_name, None)
+        if value is None or value is False:
+            rows.append((label, "not applied"))
+        elif value is True:
+            rows.append((label, "yes"))
+        else:
+            rows.append((label, str(value)))
+    return rows
+
+
+def write_criteria(output: Path, criteria: GenomeFilterCriteria | None = None) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["criterion\tvalue"]
+    lines.extend(f"{name}\t{value}" for name, value in describe_criteria(criteria))
+    output.write_text("\n".join(lines) + "\n", encoding="utf-8")

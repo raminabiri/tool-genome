@@ -26,6 +26,7 @@ from modules.annotation.manifest import (
 )
 from modules.annotation.output_summary import (
     build_summary_row,
+    merge_annotation_summary,
     write_annotation_summary,
 )
 from modules.annotation.output_validator import validate_annotation_output
@@ -1106,9 +1107,13 @@ def run_existing_project(
         )
 
     if summary_rows:
+        # Merged, not overwritten: a phase that annotates a subset must not
+        # shrink the project-wide summary to that subset (see
+        # merge_annotation_summary's docstring).
+        summary_file = annotation_root / "annotation_summary.tsv"
         write_annotation_summary(
-            tuple(summary_rows),
-            annotation_root / "annotation_summary.tsv",
+            merge_annotation_summary(summary_file, tuple(summary_rows)),
+            summary_file,
         )
 
         gene_catalog = build_gene_catalog(

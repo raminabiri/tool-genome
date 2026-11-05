@@ -109,3 +109,23 @@ def execute_ppanggolin(gff_paths: tuple[Path, ...], config: PpanggolinConfig) ->
     shutil.copyfile(out_dir / "matrix.csv", root / "gene_presence_absence.csv")
     write_summary_statistics(rtab, root / "summary_statistics.txt")
     return PanarooResult(executed=True, returncode=0, stderr=tail)
+
+
+def describe_parameters(config: PpanggolinConfig | None = None) -> list[tuple[str, str]]:
+    """The options this pipeline sets for `ppanggolin all`, named for a
+    Methods section.
+
+    Everything not listed is PPanGGOLiN's own default for the recorded
+    version. That is said explicitly rather than left out: "default settings"
+    only means something next to a version number, which the version table
+    supplies.
+    """
+    config = config or PpanggolinConfig(output_root=Path("."))
+    return [
+        ("workflow", "`ppanggolin all` (annotation input, MMseqs2 clustering, graph partitioning)"),
+        ("input", "the pipeline's own GFF annotations, not re-annotated by the tool"),
+        ("gene family clustering", "MMseqs2 at PPanGGOLiN's default identity and coverage"),
+        ("partitioning", "PPanGGOLiN's default persistent/shell/cloud partitioning"),
+        ("flat files", "suppressed (--no_flat_files) and derived from the presence/absence matrix"),
+        ("carriage bands reported", "99-100% core, 95-99% soft core, 15-95% shell, 0-15% cloud"),
+    ]

@@ -118,3 +118,55 @@ def write_annotation_summary(rows: tuple[AnnotationSummaryRow, ...], output: Pat
         ]
         lines.append("\t".join(values))
     output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def merge_annotation_summary(existing: Path,
+                             rows: tuple[AnnotationSummaryRow, ...]) -> tuple[AnnotationSummaryRow, ...]:
+    """Rows for THIS run, plus every genome already in the file on disk.
+
+    Real bug this exists for: a later phase re-runs annotation over a subset
+    (the complete-genome subset, say) with reuse_existing_annotation=True and
+    rewrites the summary from that subset alone. The per-genome output
+    directories are untouched and still hold every genome, but the summary --
+    which is what the manuscript counts -- silently shrinks to the subset, so
+    the paper reports a fraction of the genomes that were actually annotated.
+
+    Rows from this run win on a collision, because they were just computed.
+    """
+    if not existing.is_file():
+        return rows
+
+    import csv as _csv
+
+    fresh = {row.genome_id for row in rows}
+    kept: list[AnnotationSummaryRow] = list(rows)
+    with existing.open(newline="", encoding="utf-8", errors="replace") as handle:
+        reader = _csv.DictReader(handle, delimiter="\t")
+        structural = {"genome_id", "tool", "executed", "returncode", "valid", "protein_count",
+                      "gff_path", "genbank_path", "protein_path", "nucleotide_path"}
+        for record in reader:
+            genome_id = record.get("genome_id", "")
+            if not genome_id or genome_id in fresh:
+                continue
+            counts = {}
+            for key, value in record.items():
+                if key in structural or not value:
+                    continue
+                try:
+                    counts[key] = int(value)
+                except ValueError:
+                    continue
+            kept.append(AnnotationSummaryRow(
+                genome_id=genome_id,
+                tool=record.get("tool", ""),
+                executed=record.get("executed", "") == "True",
+                returncode=int(record["returncode"]) if record.get("returncode") else None,
+                valid=(record.get("valid") == "True") if record.get("valid") else None,
+                feature_counts=counts,
+                protein_count=int(record["protein_count"]) if record.get("protein_count") else 0,
+                gff_path=Path(record["gff_path"]) if record.get("gff_path") else None,
+                genbank_path=Path(record["genbank_path"]) if record.get("genbank_path") else None,
+                protein_path=Path(record["protein_path"]) if record.get("protein_path") else None,
+                nucleotide_path=Path(record["nucleotide_path"]) if record.get("nucleotide_path") else None,
+            ))
+    return tuple(sorted(kept, key=lambda row: row.genome_id))

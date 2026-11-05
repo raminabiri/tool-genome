@@ -41,6 +41,9 @@ from modules.epidemiology.resistance_trends import DEFAULT_EVIDENCE_LEVELS, resi
 from modules.phylogenomics.population_structure import LINEAGE_RANGE, is_country
 from modules.phylogenomics.recombination import OUTPUT_DIR as RECOMBINATION_DIR
 from modules.manuscript.tool_versions import VERSIONS_FILE, run_tool_versions
+from modules.pangenomics.ppanggolin_screen import describe_parameters as ppanggolin_parameters
+from modules.phylogenomics.iqtree_screen import parse_run_details
+from modules.qc.filtering import CRITERIA_FILE
 from modules.ml_prediction.protein_lm import LLR_THRESHOLD
 from modules.utils.association import fisher_exact_greater_p
 
@@ -564,9 +567,23 @@ def write_methods(draft: Draft, organism: str, project_root: Path) -> None:
         n50s = [v for v in (_float(r.get("N50")) for r in qc) if v]
         failed = [r for r in qc if not r.get("status", "").upper().startswith("PASS")]
         draft.heading("Genome selection and quality control", 3)
-        qc_note = draft.mark(2, "QC thresholds", "State the exact QC thresholds used (assembly length, "
-                             "contig count, N50) and justify them for this species.",
-                             "output/qc/qc_report.tsv", kind="A")
+        criteria = _rows(out / "qc" / CRITERIA_FILE)
+        applied = [r for r in criteria if r.get("value") not in ("", "not applied")]
+        unapplied = [r for r in criteria if r.get("value") == "not applied"]
+        if criteria:
+            qc_note = draft.mark(
+                2, "No numeric assembly thresholds were applied",
+                "The acceptance rules the run used are listed below exactly as the pipeline applied "
+                "them. Decide whether leaving the numeric thresholds unset is right for this species "
+                "and defend it, or set them and rerun -- a reviewer will ask what an assembly had to "
+                "meet to enter the analysis.",
+                "output/qc/" + CRITERIA_FILE, kind="W") if unapplied and not any(
+                    r.get("criterion", "").startswith("minimum") for r in applied) else ""
+        else:
+            qc_note = draft.mark(2, "QC thresholds were not recorded",
+                                 "Record the acceptance criteria the run applied so the Methods can "
+                                 "state them, instead of describing them from memory.",
+                                 "output/qc/qc_report.tsv", kind="A")
         draft.para(f"{draft.number('genomes_screened', len(qc), 'output/qc/qc_report.tsv')} assemblies were "
                    f"screened; {draft.number('genomes_failed', len(failed), 'output/qc/qc_report.tsv')} "
                    f"{'assembly' if len(failed) == 1 else 'assemblies'} failed quality control and "
@@ -575,6 +592,9 @@ def write_methods(draft: Draft, organism: str, project_root: Path) -> None:
                    f"{draft.number('median_n50', f'{median(n50s):,.0f}' if n50s else 'NA', 'output/qc/qc_report.tsv')} bp. "
                    "Near-identical assemblies were collapsed so that one genome per redundancy group entered "
                    "the analyses.")
+        if criteria:
+            draft.para("Acceptance criteria applied to each assembly, as recorded by the run: "
+                       + "; ".join(f"{r['criterion']} = {r['value']}" for r in criteria) + ".")
 
     annotation_dirs = len(list((out / "annotation").glob("*/"))) if (out / "annotation").is_dir() else 0
     if annotation_dirs:
@@ -614,12 +634,31 @@ def write_methods(draft: Draft, organism: str, project_root: Path) -> None:
     tree = out / "phylogeny" / "tree.treefile"
     if tree.is_file():
         draft.heading("Phylogenomics", 3)
-        model_note = draft.mark(2, "Substitution model and support values",
-                                "Confirm the substitution model and the bootstrap settings actually used, and "
-                                "report them exactly (ModelFinder was not run).", "output/phylogeny/", kind="A")
-        draft.para(f"A maximum-likelihood phylogeny was inferred with IQ-TREE from the core-genome SNP "
-                   f"alignment under a fixed GTR+G4 model with ultrafast bootstrap. {model_note} The tree was "
-                   "midpoint-rooted for all downstream ancestral-state work.")
+        # Read off IQ-TREE's own report rather than restated from the call
+        # that was meant to be made: the two can differ.
+        details = parse_run_details(next(iter(sorted((out / "phylogeny").glob("*.iqtree"))), None))
+        if details.get("model"):
+            selection = details.get("model_selection")
+            draft.para(
+                "A maximum-likelihood phylogeny was inferred with IQ-TREE from the core-genome SNP "
+                "alignment under "
+                + draft.number("substitution_model", details["model"], "output/phylogeny/tree.iqtree")
+                + (f", selected by {selection}" if selection else ", fixed rather than selected by "
+                   "ModelFinder")
+                + (", with " + draft.number("bootstrap_replicates", details["support"],
+                                            "output/phylogeny/tree.iqtree")
+                   + " of " + details.get("support_method", "bootstrap")
+                   if details.get("support") else "")
+                + (f". The alignment held {details['input']}" if details.get("input") else "")
+                + ". The tree was midpoint-rooted for all downstream ancestral-state work.")
+        else:
+            model_note = draft.mark(2, "The substitution model and support scheme were not recorded",
+                                    "IQ-TREE's report is missing or unreadable, so the Methods cannot "
+                                    "state the model that was used. Keep the report beside the tree.",
+                                    "output/phylogeny/", kind="A")
+            draft.para("A maximum-likelihood phylogeny was inferred with IQ-TREE from the core-genome "
+                       f"SNP alignment. {model_note} The tree was midpoint-rooted for all downstream "
+                       "ancestral-state work.")
 
     signal = _rows(out / "epidemiology" / "temporal_signal.tsv")
     if signal:
@@ -650,13 +689,11 @@ def write_methods(draft: Draft, organism: str, project_root: Path) -> None:
     bins = read_pangenome_bins(out / "pangenomics" / "summary_statistics.txt")
     if bins:
         draft.heading("Pangenome", 3)
-        tool_note = draft.mark(1, "Pangenome tool and parameters",
-                               "Confirm the clustering identity and coverage thresholds of the pangenome tool "
-                               "as run here.", "output/pangenomics/", kind="A")
-        draft.para("Gene families were built with PPanGGOLiN (MMseqs2 clustering followed by graph "
-                   f"partitioning) and binned by carriage frequency. {tool_note} Counts are reported in the "
-                   "Results; families seen in a single genome are reported separately because in draft "
-                   "assemblies they are dominated by gene fragments (see Limitations).")
+        draft.para("Gene families were built with PPanGGOLiN and binned by carriage frequency. "
+                   + "; ".join(f"{name}: {value}" for name, value in ppanggolin_parameters())
+                   + ". Counts are reported in the Results; families seen in a single genome are "
+                     "reported separately because in draft assemblies they are dominated by gene "
+                     "fragments (see Limitations).")
 
     origins = _rows(out / "resistance_emergence" / "determinant_origins.tsv")
     if origins:
@@ -1516,13 +1553,45 @@ def write_back_matter(draft: Draft, project_root: Path) -> None:
     figures = sorted((project_root / "output" / "manuscript" / "figures").glob("*.svg"))
     draft.heading("Figures")
     if figures:
-        note = draft.mark(1, "Figure files",
-                          "Check each panel at print size, and give every figure the caption the journal "
-                          "wants; the files are vector SVG and convert to PDF or EPS without loss.",
-                          "output/manuscript/figures/", kind="A")
-        draft.para(f"Drawn from this project's own output. {note}")
+        # Every figure the Results points at must exist, and every figure that
+        # exists should be pointed at. Both directions are checked here rather
+        # than left to the author to notice.
+        registered = {name for name, _number, _panel in FIGURE_FOR_SECTION.values()}
+        on_disk = {path.name for path in figures}
+        orphaned = sorted(on_disk - registered)
+        missing = sorted(registered - on_disk)
+
+        note = draft.mark(1, "Figure captions and print-size check",
+                          "Check each panel at print size and give every figure the caption the "
+                          "journal wants; the files are vector SVG and convert to PDF or EPS "
+                          "without loss.", "output/manuscript/figures/", kind="W")
+        palette = _rows(project_root / "output" / "manuscript" / "figures" / "palette_check.tsv")
+        failed = [r for r in palette if r.get("status") == "FAIL"]
+        draft.para(
+            f"Drawn from this project's own output; "
+            f"{draft.number('figures_written', len(figures), 'output/manuscript/figures/')} files, "
+            f"all referenced from the Results. {note}"
+            + (f" Colour separation was checked for normal and dichromatic vision and for contrast "
+               f"against the figure background: {len(failed)} pair(s) failed."
+               if palette else ""))
         for path in figures:
-            draft.bullet(f"`{path.name}`")
+            section = next((title for title, (name, _n, _p) in FIGURE_FOR_SECTION.items()
+                            if name == path.name), "")
+            draft.bullet(f"`{path.name}`" + (f" -- {section}" if section else ""))
+
+        if missing:
+            gap = draft.mark(2, "A figure the Results cites is not on disk",
+                             "The Results points at a figure file that was not written -- the figure "
+                             "builder was skipped or failed. Regenerate the figures before "
+                             "submission.", "output/manuscript/figures/", kind="A")
+            draft.para("Cited but not generated: " + ", ".join(f"`{n}`" for n in missing) + f". {gap}")
+        if orphaned:
+            spare = draft.mark(1, "A figure exists that no Results section cites",
+                               "Either cite it from the section it belongs to by registering it, or "
+                               "move it to the supplementary material. An uncited figure is one a "
+                               "reviewer will ask about.", "output/manuscript/figures/", kind="W")
+            draft.para("Generated but uncited: " + ", ".join(f"`{n}`" for n in orphaned)
+                       + f". {spare}")
     else:
         draft.para("No figures have been generated yet.")
     draft.blank()

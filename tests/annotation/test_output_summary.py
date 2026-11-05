@@ -99,3 +99,45 @@ def test_build_summary_row_and_write_tsv(tmp_path: Path):
     assert lines[0].split("\t")[:5] == ["genome_id", "tool", "executed", "returncode", "valid"]
     assert "CDS" in lines[0].split("\t")
     assert lines[1].split("\t")[0] == "G001"
+
+
+def test_merging_keeps_genomes_that_this_run_did_not_touch(tmp_path):
+    """Real bug: a later phase re-annotated the complete-genome subset and
+    rewrote the summary from it, so the project-wide table shrank from 9,480
+    genomes to 1,526 while every output directory was still on disk."""
+    from modules.annotation.output_summary import (
+        AnnotationSummaryRow,
+        merge_annotation_summary,
+        write_annotation_summary,
+    )
+
+    first = tuple(AnnotationSummaryRow(
+        genome_id=f"g{i}", tool="bakta", executed=True, returncode=0, valid=True,
+        feature_counts={"CDS": 1500 + i}, protein_count=1500 + i,
+        gff_path=None, genbank_path=None, protein_path=None, nucleotide_path=None,
+    ) for i in range(5))
+    summary = tmp_path / "annotation_summary.tsv"
+    write_annotation_summary(first, summary)
+
+    rerun = (AnnotationSummaryRow(
+        genome_id="g2", tool="bakta", executed=False, returncode=0, valid=True,
+        feature_counts={"CDS": 9999}, protein_count=9999,
+        gff_path=None, genbank_path=None, protein_path=None, nucleotide_path=None,
+    ),)
+    merged = merge_annotation_summary(summary, rerun)
+
+    assert [row.genome_id for row in merged] == ["g0", "g1", "g2", "g3", "g4"]
+    # the rerun's own row wins, the others survive untouched
+    assert next(r for r in merged if r.genome_id == "g2").protein_count == 9999
+    assert next(r for r in merged if r.genome_id == "g0").feature_counts["CDS"] == 1500
+
+
+def test_merging_with_no_existing_file_returns_the_new_rows(tmp_path):
+    from modules.annotation.output_summary import AnnotationSummaryRow, merge_annotation_summary
+
+    rows = (AnnotationSummaryRow(
+        genome_id="g1", tool="bakta", executed=True, returncode=0, valid=True,
+        feature_counts={"CDS": 10}, protein_count=10,
+        gff_path=None, genbank_path=None, protein_path=None, nucleotide_path=None,
+    ),)
+    assert merge_annotation_summary(tmp_path / "missing.tsv", rows) == rows
