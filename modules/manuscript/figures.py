@@ -13,6 +13,8 @@ distribution over positions is a strip. No panel carries two y-scales.
 
 from __future__ import annotations
 
+import math
+
 import csv
 from collections import Counter
 from dataclasses import dataclass
@@ -36,6 +38,10 @@ from modules.manuscript.svg import (
 )
 
 FIGURE_DIR = "figures"
+
+# A class carried by fewer than this fraction of genomes gets no panel of its
+# own: a flat line on an empty axis is not a result.
+MIN_PANEL_PREVALENCE = 0.01
 
 
 def _rows(path: Path) -> list[dict[str, str]]:
@@ -420,6 +426,117 @@ def figure_tree(project_root: Path, out_dir: Path, determinants: int = 6) -> Pat
     return figure.save(out_dir / "figure0_tree.svg", "Core-genome tree")
 
 
+def figure_trends(project_root: Path, out_dir: Path) -> Path | None:
+    """Genotypic resistance against collection year, one panel per drug class.
+
+    Small multiples rather than one panel with five hues: the classes differ
+    by an order of magnitude in prevalence, so a shared y-axis would flatten
+    the rare ones into the baseline, and five lines in one frame is exactly
+    where colour stops being readable.
+
+    Each point is a year, drawn with its area proportional to how many
+    genomes that year holds, because a single-genome year and a 400-genome
+    year must not look alike. The fitted odds ratio per year is printed on
+    the panel, so the picture and the test cannot disagree.
+    """
+    root = project_root / "output" / "resistance_trends"
+    yearly = _rows(root / "prevalence_by_year.tsv")
+    if not yearly:
+        return None
+    fits = {r["drug_class"]: r for r in _rows(root / "trends.tsv") if r.get("country") == "ALL"}
+
+    by_class: dict[str, list[tuple[int, float, int]]] = {}
+    for row in yearly:
+        if row.get("country") != "ALL":
+            continue
+        year, n = _int(row.get("year")), _int(row.get("n"))
+        prevalence = _float(row.get("prevalence"))
+        if not year or not n or prevalence is None:
+            continue
+        by_class.setdefault(row.get("drug_class", ""), []).append((year, 100 * prevalence, n))
+
+    # Panels are a scarce resource: a class carried by almost no genome is a
+    # flat line at zero that teaches nothing, so significance and then size of
+    # the rise decide who gets one, and the leading panel is the result the
+    # Results text leads with.
+    def fitted(cls: str) -> tuple[int, float]:
+        fit = fits.get(cls, {})
+        p_value = _float(fit.get("p_value"))
+        odds = _float(fit.get("odds_ratio_per_year")) or 0.0
+        return (1 if p_value is not None and p_value < 0.05 else 0, odds)
+
+    classes = [(cls, points) for cls, points in by_class.items()
+               if len(points) >= 5 and _float(fits.get(cls, {}).get("p_value")) is not None
+               and (_float(fits.get(cls, {}).get("prevalence")) or 0) >= MIN_PANEL_PREVALENCE]
+    classes.sort(key=lambda item: (-fitted(item[0])[0], -fitted(item[0])[1]))
+    classes = classes[:6]
+    if not classes:
+        return None
+
+    columns = min(len(classes), 3)
+    rows_n = (len(classes) + columns - 1) // columns
+    figure = Figure(110 + columns * 250, 80 + rows_n * 250)
+    all_years = [year for _cls, points in classes for year, _p, _n in points]
+    span = (min(all_years), max(all_years))
+    biggest = max(n for _cls, points in classes for _y, _p, n in points) or 1
+
+    for index, (cls, points) in enumerate(classes):
+        column, row_index = index % columns, index // columns
+        panel = Panel(100 + column * 250, 80 + row_index * 250, 180, 170)
+        fit = fits.get(cls, {})
+        odds, p_value = _float(fit.get("odds_ratio_per_year")), _float(fit.get("p_value"))
+        significant = p_value is not None and p_value < 0.05
+        subtitle = (f"{'+' if odds > 1 else ''}{(odds - 1) * 100:.1f}%/year, p {p_value:.2g}"
+                    if odds and p_value is not None else "not fitted")
+        if odds and p_value is not None and not significant:
+            subtitle = f"no trend (p {p_value:.2g})"
+        figure.panel_title(panel, cls.title(), subtitle)
+
+        ceiling = max(max(prevalence for _y, prevalence, _n in points), 5.0)
+        to_x = scale(span, (panel.left, panel.right))
+        to_y = scale((0, ceiling), (panel.bottom, panel.top))
+        ticks = nice_ticks(0, ceiling, 3)
+        figure.y_axis(panel, to_y, ticks, "% resistant" if column == 0 else "", lambda v: f"{v:g}")
+        figure.x_axis(panel, to_x, nice_ticks(span[0], span[1], 3), "collection year",
+                      lambda v: f"{int(v)}")
+
+        for year, prevalence, n in sorted(points):
+            # area, not radius, carries the sample size
+            radius = 1.6 + 4.4 * (n / biggest) ** 0.5
+            figure.circle(to_x(year), to_y(prevalence), radius,
+                          categorical(0) if significant else MARK_SOFT)
+
+        # The curve drawn is the curve that was fitted: the regression's own
+        # intercept and centring year come from trends.tsv, so the picture
+        # cannot quietly disagree with the test printed above it.
+        intercept = _float(fit.get("intercept"))
+        centre = _float(fit.get("year_centre"))
+        if odds and significant and intercept is not None and centre is not None:
+            slope = math.log(odds)
+            first = min(year for year, _p, _n in points)
+            last = max(year for year, _p, _n in points)
+            steps = 60
+            path = []
+            for step in range(steps + 1):
+                year = first + (last - first) * step / steps
+                value = 100 / (1 + math.exp(-(intercept + slope * (year - centre))))
+                path.append(f"{'M' if step == 0 else 'L'}{to_x(year):.1f},"
+                            f"{to_y(min(value, ceiling)):.1f}")
+            figure.path("".join(path), categorical(1), 2)
+
+    # Only what the figure actually draws: a legend entry with nothing to
+    # point at sends the reader looking for a mark that is not there.
+    entries = []
+    if any(_float(fits.get(cls, {}).get("p_value")) < 0.05 for cls, _points in classes):
+        entries.append(("year with a fitted rise", categorical(0)))
+        entries.append(("fitted logistic trend", categorical(1)))
+    if any(_float(fits.get(cls, {}).get("p_value")) >= 0.05 for cls, _points in classes):
+        entries.append(("no significant trend", MARK_SOFT))
+    entries.append(("point area = genomes that year", MARK_SOFT))
+    figure.legend_row(100, 80 + rows_n * 250 - 24, entries, gap=175)
+    return figure.save(out_dir / "figure6_trends.svg", "Resistance over time")
+
+
 @dataclass(frozen=True)
 class FigureSummary:
     output_dir: Path
@@ -433,7 +550,7 @@ def run_figures(project_root: Path) -> FigureSummary:
     """Every figure the project's data supports."""
     out_dir = project_root / "output" / "manuscript" / FIGURE_DIR
     builders = (figure_tree, figure_dataset, figure_emergence, figure_gwas,
-                figure_consumption, figure_validation)
+                figure_consumption, figure_validation, figure_trends)
     written, skipped = [], []
     for builder in builders:
         try:

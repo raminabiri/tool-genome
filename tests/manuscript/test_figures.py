@@ -56,16 +56,19 @@ def _project(tmp_path: Path) -> Path:
 
 
 def test_each_figure_is_skipped_when_its_input_is_missing(tmp_path):
+    """Every builder must return None on a bare project rather than raise or
+    write an empty figure. The count comes from the builder list itself, so
+    adding a figure cannot leave this test asserting a stale number."""
     root = tmp_path / "bare"
     out = root / "figures"
-    assert fig.figure_dataset(root, out) is None
-    assert fig.figure_emergence(root, out) is None
-    assert fig.figure_consumption(root, out) is None
-    assert fig.figure_gwas(root, out) is None
-    assert fig.figure_tree(root, out) is None
+    builders = [name for name in dir(fig)
+                if name.startswith("figure_") and callable(getattr(fig, name))]
+    assert len(builders) >= 7
+    for name in builders:
+        assert getattr(fig, name)(root, out) is None, name
     summary = fig.run_figures(root)
     assert summary.written == ()
-    assert len(summary.skipped) == 6
+    assert len(summary.skipped) == len(builders)
 
 
 def test_dataset_figure_is_drawn_from_the_metadata(tmp_path):

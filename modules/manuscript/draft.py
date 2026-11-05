@@ -828,6 +828,75 @@ def write_population_structure(draft: Draft, out: Path, lineages: list[dict[str,
             f"negative result there is not evidence against it. {bias_note}")
 
 
+def write_prevalence_trend(draft: Draft, out: Path) -> None:
+    """Whether genotypic resistance rose over the sampling period.
+
+    A paper about the emergence of resistance has to say whether resistance
+    rose, and by how much per year, not only what its overall prevalence was.
+    The pipeline already fits the logistic regression of resistance on
+    collection year (modules/epidemiology/resistance_trends.py); this reads
+    the fit rather than describing the counts again.
+    """
+    rows = [row for row in _rows(out / "resistance_trends" / "trends.tsv")
+            if row.get("country") == "ALL" and row.get("p_value")]
+    if not rows:
+        return
+
+    def rate(row: dict[str, str]) -> float:
+        return _float(row.get("odds_ratio_per_year")) or 0.0
+
+    rising = sorted((r for r in rows if _float(r.get("p_value")) < 0.05 and rate(r) > 1),
+                    key=lambda r: -rate(r))
+    falling = [r for r in rows if _float(r.get("p_value")) < 0.05 and rate(r) < 1]
+    flat = [r for r in rows if _float(r.get("p_value")) >= 0.05]
+
+    bias_note = draft.mark(
+        3, "A rising trend in public genomes may be rising interest, not rising resistance",
+        "Genomes were not sampled to measure prevalence: which isolates get sequenced changes "
+        "over time, and resistant isolates attract sequencing. State this as the central threat to "
+        "the temporal claim, and if possible repeat the fit within a single country and a single "
+        "sequencing programme, where the sampling frame is closer to constant.",
+        "output/resistance_trends/trends.tsv", kind="X")
+
+    draft.para(
+        "Resistance was regressed on collection year for each class by logistic regression, giving "
+        "the change in the odds of resistance per year across the "
+        f"{draft.number('trend_genomes', rows[0].get('n_genomes', ''), 'output/resistance_trends/trends.tsv')} "
+        f"dated genomes from {rows[0].get('first_year', '')} to {rows[0].get('last_year', '')}. "
+        f"{bias_note}")
+
+    for row in rising + falling:
+        cls = row.get("drug_class", "")
+        direction = "rose" if rate(row) > 1 else "fell"
+        percent = abs(rate(row) - 1) * 100
+        draft.bullet(
+            f"**{cls}** {direction}: odds ratio "
+            f"{draft.number(f'trend_or_{cls}', row.get('odds_ratio_per_year', ''), 'output/resistance_trends/trends.tsv')} "
+            f"per year (95 per cent confidence interval {row.get('or_ci_low', '')} to "
+            f"{row.get('or_ci_high', '')}, p = "
+            f"{draft.number(f'trend_p_{cls}', row.get('p_value', ''), 'output/resistance_trends/trends.tsv')}), "
+            f"that is {percent:.1f} per cent per year, from a prevalence of "
+            f"{100 * (_float(row.get('prevalence')) or 0):.1f} per cent over the whole period")
+    draft.blank()
+
+    if flat:
+        draft.para("No significant change over time: "
+                   + ", ".join(sorted(r.get("drug_class", "") for r in flat))
+                   + ". For the classes whose prevalence is near zero this is a statement about "
+                     "power, not about stability.")
+
+    thin = [r for r in (rising + falling) if (_float(r.get("prevalence")) or 0) < 0.01]
+    if thin:
+        note = draft.mark(
+            2, "A significant trend on a near-absent phenotype",
+            "A class carried by well under one per cent of genomes can reach significance on a "
+            "handful of calls. Either report these with their absolute counts beside the odds "
+            "ratio or leave them out of the narrative.", "output/resistance_trends/trends.tsv",
+            kind="W")
+        draft.para("Significant but carried by under one per cent of genomes: "
+                   + ", ".join(sorted(r.get("drug_class", "") for r in thin)) + f". {note}")
+
+
 def write_results(draft: Draft, organism: str, project_root: Path) -> None:
     out = project_root / "output"
     draft.heading("Results")
@@ -876,6 +945,7 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
         if zero:
             draft.para(f"No genome carried an accepted determinant for: {', '.join(sorted(zero))}. These "
                        "classes have no variation and cannot enter any association test.")
+        write_prevalence_trend(draft, out)
 
     agreements = measured_vs_genotypic(project_root)
     if agreements:
@@ -1353,6 +1423,7 @@ class ManuscriptSummary:
 # subsection with no figure is visible as a gap rather than hidden.
 FIGURE_FOR_SECTION = {
     "Dataset": ("figure1_dataset.svg", 1, ""),
+    "Resistance prevalence": ("figure6_trends.svg", 7, ""),
     "Population structure": ("figure0_tree.svg", 2, ""),
     "Genotypic calls against measured susceptibility": ("figure5_validation.svg", 3, "a"),
     # The same figure's second panel is the determinant-dose result, so that

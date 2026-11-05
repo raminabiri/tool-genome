@@ -200,6 +200,11 @@ class TrendRow:
     or_ci_low: float
     or_ci_high: float
     p_value: float
+    intercept: float
+    """Log-odds of resistance at `year_centre`. With the slope this is the
+    whole fitted curve, so a figure can draw the model that was actually fitted
+    instead of approximating it from the overall prevalence."""
+    year_centre: float
     projection_year: int
     projected_prevalence: float
     projection_ci_low: float
@@ -232,6 +237,7 @@ def _trend_for(samples: list[Sample], flags: np.ndarray, cls: str, country: str,
                 first_year=int(years.min()) if n else 0, last_year=int(years.max()) if n else 0,
                 prevalence=float(flags.mean()) if n else math.nan)
     empty = dict(odds_ratio_per_year=math.nan, or_ci_low=math.nan, or_ci_high=math.nan, p_value=math.nan,
+                 intercept=math.nan, year_centre=math.nan,
                  projection_year=projection_year, projected_prevalence=math.nan,
                  projection_ci_low=math.nan, projection_ci_high=math.nan)
     if n < min_genomes or distinct_years < min_years:
@@ -253,7 +259,9 @@ def _trend_for(samples: list[Sample], flags: np.ndarray, cls: str, country: str,
     slope, se = float(fit.coef[1]), math.sqrt(float(fit.cov[1, 1]))
     p_value = float(2 * norm.sf(abs(slope / se))) if se > 0 else math.nan
     values = dict(odds_ratio_per_year=math.exp(slope), or_ci_low=math.exp(slope - Z95 * se),
-                  or_ci_high=math.exp(slope + Z95 * se), p_value=p_value, projection_year=projection_year)
+                  or_ci_high=math.exp(slope + Z95 * se), p_value=p_value,
+                  intercept=float(fit.coef[0]), year_centre=centre,
+                  projection_year=projection_year)
     notes = ["genotypic; sequenced genomes are not a random sample"]
     if adjust_country:
         values.update(projected_prevalence=math.nan, projection_ci_low=math.nan, projection_ci_high=math.nan)
