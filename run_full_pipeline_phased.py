@@ -105,7 +105,8 @@ from modules.amr.amrfinder_support import resolve_amrfinder_database, resolve_am
 from modules.amr.point_mutations import catalog_dir_for, load_catalog  # noqa: E402
 from modules.epidemiology.resistance_trends import run_resistance_trends  # noqa: E402
 from modules.epidemiology.phylogeography import run_phylogeography  # noqa: E402
-from modules.epidemiology.root_to_tip import run_temporal_signal  # noqa: E402
+from modules.epidemiology.root_to_tip import run_temporal_signal
+from modules.phylogenomics.population_structure import run_population_structure  # noqa: E402
 from modules.epidemiology.resistance_emergence import run_resistance_emergence  # noqa: E402
 from modules.gwas.annotate_hits import run_hit_analysis  # noqa: E402
 from modules.gwas.pyseer_screen import run_pyseer_gwas  # noqa: E402
@@ -603,8 +604,28 @@ PHASE_LABELS = {
 def stage_resistance_emergence(config: Path, full_ids: tuple[str, ...]) -> None:
     """Independent origins vs clonal spread of each resistance determinant
     on the tree, plus the optional country-level antibiotic-consumption link
-    (modules/epidemiology/resistance_emergence.py). Reads output on disk."""
+    (modules/epidemiology/resistance_emergence.py). Reads output on disk.
+
+    Population structure runs FIRST and here rather than in the phylogeny
+    phase, for two reasons: it needs the sampling metadata this stage has
+    just refreshed in order to test its groups against geography, and every
+    geographic claim the phases below make has to be read against the
+    sampling bias it reports."""
     refresh_epi_metadata(config, full_ids)
+    structure_summary = run_population_structure(config.parents[1])
+    if structure_summary is not None:
+        lineage = structure_summary.lineage
+        print(f"Population structure: {structure_summary.tips} genome(s) in the tree -- "
+              + (f"{lineage.groups} lineage(s), silhouette {lineage.silhouette:.3f}, "
+                 f"largest holds {lineage.largest_group}" if lineage else
+                 "no defensible grouping found")
+              + f"; {structure_summary.chaining}")
+        for row in structure_summary.concordance:
+            print(f"  {row.level}: adjusted Rand vs continent {row.adjusted_rand:.3f}, "
+                  f"purity {row.purity:.3f} -- {row.verdict}")
+        print(f"  sampling bias: {structure_summary.countries_dropped} of "
+              f"{structure_summary.countries_total} countries are absent from the tree "
+              f"entirely -- see {structure_summary.output_dir / 'sampling_bias.tsv'}")
     summary = run_resistance_emergence(config.parents[1], sensitivity_exclude=CONSUMPTION_SENSITIVITY_EXCLUDE)
     print(f"Resistance emergence: {summary.determinants} determinant(s) on the tree -- "
           f"{summary.clonal} clonal spread, {summary.repeated} repeated emergence; "

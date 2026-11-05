@@ -1,8 +1,12 @@
 import csv
 from pathlib import Path
 
+import pytest
+
 from modules.manuscript.draft import (
     CHECKLIST_FILE,
+    Draft,
+    KIND_ORDER,
     esm_cutoff_sensitivity,
     MANUSCRIPT_FILE,
     MARK,
@@ -77,16 +81,54 @@ def test_every_number_is_written_with_its_source_file(tmp_path):
     assert summary.numbers == len(rows)
 
 
-def test_checklist_lists_one_row_per_mark_hardest_first(tmp_path):
+def test_checklist_groups_by_kind_then_hardest_first(tmp_path):
+    """The checklist is a work list, so it is ordered by what each mark needs
+    first and by urgency only within that -- an unsupported claim before a
+    missing citation, and the hardest of each kind at the top."""
     root = _minimal_project(tmp_path)
     summary = run_manuscript_draft(root)
     rows = list(csv.DictReader((summary.output_dir / CHECKLIST_FILE).open(encoding="utf-8"), delimiter="\t"))
     assert len(rows) == sum(summary.marks_by_level.values())
-    levels = [int(row["level"]) for row in rows]
-    assert levels == sorted(levels, reverse=True)
+
+    kinds = [row["kind"] for row in rows]
+    assert kinds == sorted(kinds, key=KIND_ORDER.index)
+    for kind in set(kinds):
+        levels = [int(row["level"]) for row in rows if row["kind"] == kind]
+        assert levels == sorted(levels, reverse=True)
+
     assert all(row["what_to_check"] and row["marks"] == MARK * int(row["level"]) for row in rows)
+    assert all(row["tag"] == f"[{row['kind']}{row['level']}]" for row in rows)
+    assert all(row["kind_meaning"] and row["who_acts"] for row in rows)
     text = (summary.output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
     assert all(f"[{row['marker_id']}]" in text for row in rows)
+
+
+def test_every_mark_carries_a_known_kind(tmp_path):
+    root = _minimal_project(tmp_path)
+    summary = run_manuscript_draft(root)
+    assert set(summary.marks_by_kind) == set(KIND_ORDER)
+    assert sum(summary.marks_by_kind.values()) == sum(summary.marks_by_level.values())
+
+
+def test_an_unknown_kind_is_refused():
+    """A typo in a kind must fail loudly rather than quietly produce a mark
+    nobody can act on."""
+    draft = Draft()
+    draft.heading("Results")
+    with pytest.raises(ValueError, match="unknown mark kind"):
+        draft.mark(2, "claim", "what to check", kind="Z")
+
+
+def test_the_review_summary_splits_the_pipelines_work_from_the_authors(tmp_path):
+    root = _minimal_project(tmp_path)
+    summary = run_manuscript_draft(root)
+    text = (summary.output_dir / MANUSCRIPT_FILE).read_text(encoding="utf-8")
+    assert "Still the pipeline's to do" in text
+    assert "The author's to do" in text
+    pipeline_section = text.split("Still the pipeline's to do")[1].split("The author's to do")[0]
+    # nothing the author alone can do may appear in the pipeline's list
+    assert "[W" not in pipeline_section
+    assert "[X" not in pipeline_section
 
 
 def test_prevalence_uses_the_aggregate_rows_so_genomes_are_not_counted_twice(tmp_path):

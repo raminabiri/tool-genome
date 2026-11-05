@@ -19,7 +19,11 @@ from dataclasses import dataclass
 from math import log10
 from pathlib import Path
 
+from modules.manuscript.palette_check import check_palette
 from modules.manuscript.svg import (
+    CATEGORICAL_SLOTS,
+    SURFACE,
+    categorical,
     INK,
     INK_SOFT,
     MARK_SOFT,
@@ -398,9 +402,13 @@ def figure_tree(project_root: Path, out_dir: Path, determinants: int = 6) -> Pat
         segments.append(f"M{x1:.1f},{y1:.1f}L{x1:.1f},{y2:.1f}L{x2:.1f},{y2:.1f}")
     figure.path("".join(segments), INK_SOFT, 0.35)
 
+    # One hue for the whole matrix. Each column carries its own label directly
+    # above it, so colour here would encode nothing that position does not
+    # already encode -- and cycling a palette across more columns than it has
+    # hues gives two determinants the same colour, which does mislead.
     for column, (determinant, nodes) in enumerate(top):
         x = panel.right + 24 + column * column_width
-        colour = PALETTE[column % len(PALETTE)]
+        colour = categorical(0)
         figure.text(x + 4, panel.top - 8, determinant, 8, INK_SOFT, anchor="start", rotate=-55)
         for node in nodes:
             figure.rect(x, to_y(y_of[node]) - tip_gap / 2, column_width - 3,
@@ -417,6 +425,8 @@ class FigureSummary:
     output_dir: Path
     written: tuple[str, ...]
     skipped: tuple[str, ...]
+    palette_failures: int = 0
+    palette_warnings: int = 0
 
 
 def run_figures(project_root: Path) -> FigureSummary:
@@ -432,4 +442,18 @@ def run_figures(project_root: Path) -> FigureSummary:
             skipped.append(f"{builder.__name__}: {exc}")
             continue
         (written if result else skipped).append(result.name if result else builder.__name__)
-    return FigureSummary(out_dir, tuple(written), tuple(skipped))
+
+    # The palette is checked on every run, not once by hand: a figure that a
+    # colour-blind reader cannot read is a figure the journal will send back,
+    # and the check is arithmetic, so there is no reason to trust memory.
+    report = check_palette(PALETTE[:CATEGORICAL_SLOTS], SURFACE)
+    scatter = check_palette(SCATTER_PALETTE, SURFACE, adjacent_only=False)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "palette_check.tsv").write_text(
+        "# categorical slots used in order\n" + report.as_table()
+        + "# scatter palette, every pair in play at once\n" + scatter.as_table(),
+        encoding="utf-8")
+    failures = len(report.failures) + len(scatter.failures)
+    warnings = (len(report.conditional) + len(scatter.conditional)
+                + sum(1 for c in report.contrasts if c.status == "WARN"))
+    return FigureSummary(out_dir, tuple(written), tuple(skipped), failures, warnings)

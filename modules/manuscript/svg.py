@@ -29,6 +29,26 @@ PALETTE = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100",
 # Scatter, bubble and small-multiple panels put every pair in play at once,
 # where only the first three slots clear the separation floors.
 SCATTER_PALETTE = PALETTE[:3]
+# Slots 6 and 7 collapse to a perceptual distance of 3.5 under tritanopia
+# (modules/manuscript/palette_check.py, run by run_figures), so taking hues in
+# order stops at six. Beyond that, colour is the wrong encoding: use position,
+# shape, a direct label or small multiples instead of inventing a seventh hue.
+CATEGORICAL_SLOTS = 6
+
+
+def categorical(index: int) -> str:
+    """The index-th categorical hue, in fixed order, never cycled.
+
+    Cycling would hand two different series the same colour, and running past
+    CATEGORICAL_SLOTS would hand them two colours a colour-blind reader cannot
+    tell apart. Both are silent mistakes in a printed figure, so both raise
+    here instead."""
+    if not 0 <= index < CATEGORICAL_SLOTS:
+        raise IndexError(
+            f"categorical slot {index} is out of the validated range 0-{CATEGORICAL_SLOTS - 1}; "
+            "fold the remaining categories into one, or separate them by something other "
+            "than colour")
+    return PALETTE[index]
 SURFACE = "#fcfcfb"
 INK = "#0b0b0b"
 INK_SOFT = "#52514e"
