@@ -586,7 +586,12 @@ def test_a_review_finding_becomes_a_mark_and_never_text(tmp_path):
     assert "not reproducible" in text
 
 
-def test_suggested_marks_sort_last_so_they_never_outrank_a_measurement(tmp_path):
+def test_unverified_marks_sort_after_everything_the_pipeline_measured(tmp_path):
+    """A suggestion from a review, and prose nobody has checked, must never
+    appear above a defect the pipeline measured."""
     from modules.manuscript.draft import KIND_ORDER
-    assert KIND_ORDER[-1] == "S"
-    assert KIND_ORDER.index("S") > KIND_ORDER.index("X")
+
+    measured = {"X", "A", "K", "C", "W"}
+    unverified = {"S", "D"}
+    assert set(KIND_ORDER) == measured | unverified
+    assert max(KIND_ORDER.index(k) for k in measured) < min(KIND_ORDER.index(k) for k in unverified)

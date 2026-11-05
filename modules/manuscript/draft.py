@@ -45,6 +45,14 @@ from modules.epidemiology.resistance_trends import (
 from modules.phylogenomics.population_structure import LINEAGE_RANGE, is_country
 from modules.phylogenomics.recombination import OUTPUT_DIR as RECOMBINATION_DIR
 from modules.manuscript.tool_versions import VERSIONS_FILE, run_tool_versions
+from modules.manuscript.completion import (
+    AUDIT_FILE,
+    BRIEF_FILE,
+    COMPLETION_FILE,
+    audit_completion,
+    completion_brief,
+    write_audit,
+)
 from modules.manuscript.review_packet import build_packet, read_findings
 from modules.pangenomics.ppanggolin_screen import describe_parameters as ppanggolin_parameters
 from modules.phylogenomics.iqtree_screen import parse_run_details
@@ -71,19 +79,22 @@ KIND_MEANING = {
     "W": "WRITING -- a decision or an explanation only the author can give",
     "X": "UNSUPPORTED -- the data do not carry this claim as written; a reviewer will challenge it",
     "S": "SUGGESTED -- raised by a review of the draft, not by the pipeline; verify before acting",
+    "D": "DRAFTED PROSE -- written by hand or by a model in the completion file, not generated "
+         "from the data; every number and every reference in it is the author's to confirm",
 }
 KIND_OWNER = {
     # A review's findings are a reading of the draft, not a measurement of it.
     # They are the author's to judge, and they are listed last, because an
     # unverified suggestion must never outrank something the pipeline measured.
     "S": "author, after verifying the suggestion",
+    "D": "author, who owns every sentence of it",
     "A": "pipeline",
     "K": "author, with the literature",
     "C": "author, with the literature",
     "W": "author",
     "X": "author",
 }
-KIND_ORDER = ("X", "A", "K", "C", "W", "S")
+KIND_ORDER = ("X", "A", "K", "C", "W", "S", "D")
 MEASURED_FILE = "measured_phenotypes.tsv"
 MANUSCRIPT_FILE = "manuscript.md"
 CHECKLIST_FILE = "review_checklist.tsv"
@@ -1814,6 +1825,88 @@ def write_review_findings(draft: Draft, project_root: Path) -> None:
     draft.blank()
 
 
+def write_completion_audit(draft: Draft, project_root: Path) -> None:
+    """What the written sections contain, and what the machine found in them.
+
+    The prose itself stays in its own file -- it is not reproduced here and
+    never enters the generated manuscript. What enters is the audit: a number
+    that is not in numbers.tsv, and anything shaped like a citation. Those are
+    the two failures a careful human reader cannot be relied on to catch, the
+    first because an invented number looks like every other number in the
+    sentence, and the second because a plausible reference is the easiest
+    thing in the world to invent and the hardest to notice.
+    """
+    audit = audit_completion(project_root)
+    completion_brief(project_root)
+    if audit is None:
+        note = draft.mark(
+            2, "The sections that need writing have not been written",
+            f"The pipeline leaves the interpretation, the framing and the comparison with "
+            f"published work to a person. `{BRIEF_FILE}` lists what is missing and the evidence "
+            f"for each; the prose goes in `{COMPLETION_FILE}`, which is audited on the next run "
+            f"and never merged into this manuscript.",
+            "output/manuscript/" + BRIEF_FILE, kind="W")
+        draft.heading("Sections still to be written", 3)
+        draft.para(
+            "The Discussion, the framing, the comparison with published work and the clinical "
+            f"implications are not generated: they need a library and a judgement. {note}")
+        return
+
+    draft.heading("Drafted prose and its audit", 3)
+    draft.para(
+        f"{draft.number('completion_words', audit.words, 'output/manuscript/' + COMPLETION_FILE)} "
+        f"words have been drafted in `{COMPLETION_FILE}`, covering "
+        + (", ".join(audit.sections) if audit.sections else "no section")
+        + ". That file is kept separate from this manuscript and is not generated from the "
+          "data, so every sentence in it is the author's to own. It was checked mechanically "
+          "against the numbers this pipeline recorded.")
+
+    if audit.missing_sections:
+        note = draft.mark(2, "Sections that still have no prose",
+                          "Write them, or decide deliberately that the paper does not need "
+                          f"them. `{BRIEF_FILE}` lists the evidence available for each.",
+                          "output/manuscript/" + BRIEF_FILE, kind="W")
+        draft.para("Not yet written: " + ", ".join(audit.missing_sections) + f". {note}")
+
+    if audit.unverified_numbers:
+        note = draft.mark(
+            3, "A number in the drafted prose is not one this pipeline produced",
+            "Each number below appears in the written sections but not in numbers.tsv. Either "
+            "it came from the literature -- in which case it needs a reference and should be "
+            "marked as external -- or it was computed somewhere the pipeline cannot see, or it "
+            "is wrong. A number that cannot be traced to a source file must not reach a "
+            "reviewer.", "output/manuscript/" + AUDIT_FILE, kind="D")
+        draft.para(
+            f"{draft.number('completion_unverified_numbers', len(audit.unverified_numbers), 'output/manuscript/' + AUDIT_FILE)} "
+            f"number(s) in the drafted prose do not appear in `{NUMBERS_FILE}`. {note}")
+        for row in audit.unverified_numbers[:10]:
+            draft.bullet(f"**{row.detail}** in *{row.section}*: \"{row.excerpt}\"")
+        draft.blank()
+
+    if audit.citations:
+        note = draft.mark(
+            3, "The drafted prose contains something shaped like a citation",
+            "The completion file is meant to carry `[CITE: ...]` placeholders, not references. "
+            "Check every one of these against the actual paper before it goes anywhere: a "
+            "reference that was generated rather than read is wrong far more often than it "
+            "looks, and it is unrecoverable once submitted.",
+            "output/manuscript/" + AUDIT_FILE, kind="D")
+        draft.para(
+            f"{draft.number('completion_citations', len(audit.citations), 'output/manuscript/' + AUDIT_FILE)} "
+            f"passage(s) look like a reference rather than a placeholder. {note}")
+        for row in audit.citations[:10]:
+            draft.bullet(f"`{row.detail}` in *{row.section}*: \"{row.excerpt}\"")
+        draft.blank()
+
+    if audit.clean:
+        draft.para("No untraceable number and nothing citation-shaped was found in the drafted "
+                   "prose. That is a check on its numbers, not on its reasoning.")
+    if audit.placeholders:
+        draft.para(
+            f"{draft.number('completion_placeholders', audit.placeholders, 'output/manuscript/' + COMPLETION_FILE)} "
+            f"`[CITE: ...]` placeholder(s) are waiting for a reference the author supplies.")
+
+
 def write_review_summary(draft: Draft) -> None:
     """Every marked passage, grouped by what it needs rather than by where it
     sits in the text -- so the author's list and the pipeline's list are two
@@ -1886,6 +1979,7 @@ def run_manuscript_draft(project_root: Path) -> ManuscriptSummary:
     write_limitations(draft, project_root)
     write_back_matter(draft, project_root)
     write_review_findings(draft, project_root)
+    write_completion_audit(draft, project_root)
     write_review_summary(draft)
 
     out_dir = project_root / "output" / "manuscript"
@@ -1903,6 +1997,9 @@ def run_manuscript_draft(project_root: Path) -> ManuscriptSummary:
     # Built from the draft that was just written, so the packet a reviewer
     # picks up is never a run behind the manuscript it asks about.
     build_packet(project_root)
+    completion = audit_completion(project_root)
+    if completion is not None:
+        write_audit(completion, out_dir / AUDIT_FILE)
     return ManuscriptSummary(
         out_dir,
         sum(1 for line in draft.lines if line.startswith("#")),
