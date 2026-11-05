@@ -106,7 +106,8 @@ from modules.amr.point_mutations import catalog_dir_for, load_catalog  # noqa: E
 from modules.epidemiology.resistance_trends import run_resistance_trends  # noqa: E402
 from modules.epidemiology.phylogeography import run_phylogeography  # noqa: E402
 from modules.epidemiology.root_to_tip import run_temporal_signal
-from modules.phylogenomics.population_structure import run_population_structure  # noqa: E402
+from modules.phylogenomics.population_structure import run_population_structure
+from modules.phylogenomics.recombination import run_recombination_analysis  # noqa: E402
 from modules.epidemiology.resistance_emergence import run_resistance_emergence  # noqa: E402
 from modules.gwas.annotate_hits import run_hit_analysis  # noqa: E402
 from modules.gwas.pyseer_screen import run_pyseer_gwas  # noqa: E402
@@ -597,7 +598,8 @@ PHASE_LABELS = {
     14: "Resistance Emergence & Spread",
     15: "Population-aware GWAS (pyseer)",
     16: "Protein Language Model (ESM-2)",
-    17: "Manuscript Draft",
+    17: "Recombination (Gubbins)",
+    18: "Manuscript Draft",
 }
 
 
@@ -679,6 +681,32 @@ def stage_protein_lm(config: Path, full_ids: tuple[str, ...]) -> None:
           f"{summary.missense_lof} damaging-missense call(s); output: {summary.output_dir}")
 
 
+def stage_recombination(config: Path) -> None:
+    """Gubbins on the whole-genome core alignment, then the independent-origins
+    test re-run on the recombination-filtered tree
+    (modules/phylogenomics/recombination.py).
+
+    Its own phase, and deliberately late, because it is the most expensive
+    step in the pipeline: Gubbins rebuilds the tree on every iteration, so on
+    a collection of this size it runs for many hours. Everything before it
+    stands on its own; this phase says whether the tree-based claims survive
+    recombination, which for a recombining species is the first question a
+    reviewer asks."""
+    print("--- Recombination (Gubbins) -- this phase runs for hours to days on a large alignment ---")
+    result = run_recombination_analysis(config.parents[1], threads=CPUS,
+                                        log=lambda m: print(m, flush=True))
+    if result.summary is None:
+        print("Recombination: no Gubbins output to summarise -- see output/recombination/gubbins.log")
+        return
+    s = result.summary
+    print(f"Recombination: {s.blocks} imported block(s) over {s.branches} branch(es); "
+          f"r/m {s.r_over_m}; {s.recombinant_sites} of {s.alignment_sites} sites "
+          f"({s.recombinant_fraction:.1%}) called recombinant -- {s.verdict}")
+    if result.comparison:
+        print(f"  independent origins re-tested on the filtered tree: "
+              f"{result.survived} determinant(s) survive the correction, {result.changed} change")
+
+
 def stage_manuscript(config: Path) -> None:
     """The paper itself, as far as the data decides it: Methods, Results and
     Limitations from the other stages' real output, with a review mark
@@ -715,7 +743,8 @@ def _build_phase_functions(
         14: lambda: stage_resistance_emergence(config, full_ids),
         15: lambda: stage_gwas(config),
         16: lambda: stage_protein_lm(config, full_ids),
-        17: lambda: stage_manuscript(config),
+        17: lambda: stage_recombination(config),
+        18: lambda: stage_manuscript(config),
     }
 
 

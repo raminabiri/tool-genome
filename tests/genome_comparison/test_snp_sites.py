@@ -112,3 +112,30 @@ def test_execute_snp_sites_reruns_when_input_changed(tmp_path: Path):
     os.utime(alignment, (marker_time + 10, marker_time + 10))
 
     assert execute_snp_sites(fake).executed is True
+
+
+def test_execute_snp_sites_reuses_when_marker_and_input_share_a_timestamp(tmp_path: Path):
+    """Real bug: the reuse check used a strict ">", so a marker written in the
+    same filesystem tick as the input counted as stale. Under load that re-ran
+    snp-sites on a multi-gigabyte alignment and restarted IQ-TREE with it."""
+    import os
+
+    alignment = tmp_path / "core.full.aln"
+    alignment.write_text(">a\nACGT\n")
+    plan = plan_snp_sites(alignment, SnpSitesConfig(output_root=tmp_path / "core"))
+    writes_outputs = plan.__class__(
+        alignment=plan.alignment,
+        snp_alignment_file=plan.snp_alignment_file,
+        constant_sites_file=plan.constant_sites_file,
+        snp_command=("touch", str(plan.snp_alignment_file)),
+        constant_sites_command=("touch", str(plan.constant_sites_file)),
+    )
+    assert execute_snp_sites(writes_outputs).executed is True
+
+    # force the marker and the input to exactly the same nanosecond
+    marker = next(p for p in (tmp_path / "core").iterdir() if p.name.endswith(".done"))
+    stamp = alignment.stat().st_mtime_ns
+    os.utime(marker, ns=(stamp, stamp))
+    assert marker.stat().st_mtime_ns == alignment.stat().st_mtime_ns
+
+    assert execute_snp_sites(writes_outputs).executed is False

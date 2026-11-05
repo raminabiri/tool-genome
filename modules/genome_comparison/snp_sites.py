@@ -84,7 +84,14 @@ def execute_snp_sites(plan: SnpSitesPlan, timeout: int | None = None) -> SnpSite
     marker = _done_marker(plan)
     if (
         marker.is_file() and plan.snp_alignment_file.is_file() and plan.constant_sites_file.is_file()
-        and plan.alignment.is_file() and marker.stat().st_mtime > plan.alignment.stat().st_mtime
+        # ">=", not ">": the marker is written only after the work finished, so
+        # a marker stamped in the same filesystem tick as the input is still
+        # valid. With a strict ">" an equal timestamp -- common under heavy I/O,
+        # and on filesystems with coarse resolution -- silently re-ran snp-sites
+        # on a multi-gigabyte alignment and took IQ-TREE down with it. Nanoseconds
+        # because st_mtime is a float and loses precision on large timestamps.
+        and plan.alignment.is_file()
+        and marker.stat().st_mtime_ns >= plan.alignment.stat().st_mtime_ns
     ):
         return SnpSitesResult(executed=False, snp_returncode=0, constant_sites_returncode=0, stderr="")
     marker.unlink(missing_ok=True)

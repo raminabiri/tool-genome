@@ -39,6 +39,7 @@ from modules.epidemiology.resistance_emergence import (
 )
 from modules.epidemiology.resistance_trends import DEFAULT_EVIDENCE_LEVELS, resistance_by_genome
 from modules.phylogenomics.population_structure import LINEAGE_RANGE, is_country
+from modules.phylogenomics.recombination import OUTPUT_DIR as RECOMBINATION_DIR
 from modules.manuscript.tool_versions import VERSIONS_FILE, run_tool_versions
 from modules.ml_prediction.protein_lm import LLR_THRESHOLD
 from modules.utils.association import fisher_exact_greater_p
@@ -897,6 +898,83 @@ def write_prevalence_trend(draft: Draft, out: Path) -> None:
                    + ", ".join(sorted(r.get("drug_class", "") for r in thin)) + f". {note}")
 
 
+def write_recombination(draft: Draft, project_root: Path) -> None:
+    """Whether the tree-based claims survive a recombination correction.
+
+    When the correction has not been run this says so and marks it, rather
+    than staying silent: for a recombining species an uncorrected tree is the
+    first thing a reviewer challenges, and a missing analysis that nobody
+    mentions reads as one nobody thought of.
+    """
+    out = project_root / "output" / RECOMBINATION_DIR
+    rows = _rows(out / "recombination_summary.tsv")
+    if not rows:
+        note = draft.mark(
+            3, "The tree has not been corrected for recombination",
+            "Every claim made from the tree -- independent origins, local emergence, the lineage "
+            "scheme -- assumes shared sequence means shared ancestry. In a recombining species it "
+            "can mean a recent import instead. Run the recombination phase and re-test the "
+            "convergence result on the filtered tree, or state in the Limitations that the "
+            "correction was not done and why.", "output/recombination/", kind="A")
+        draft.para("No recombination correction was applied to the tree used for the analyses above. "
+                   f"{note}")
+        return
+
+    row = rows[0]
+    fraction = _float(row.get("recombinant_fraction")) or 0.0
+    draft.para(
+        "Recombination was detected with Gubbins on the whole-genome core alignment, which flags "
+        "stretches carrying an unusually dense set of substitutions on a single branch and removes "
+        "them before rebuilding the tree. It found "
+        f"{draft.number('recombination_blocks', row.get('blocks', ''), 'output/recombination/recombination_summary.tsv')} "
+        f"imported block(s) across "
+        f"{draft.number('recombination_branches', row.get('branches', ''), 'output/recombination/recombination_summary.tsv')} "
+        f"branches, removing "
+        f"{draft.number('recombinant_fraction', f'{100 * fraction:.1f}%', 'output/recombination/recombination_summary.tsv')} "
+        f"of the alignment, with a genome-wide r/m of "
+        f"{draft.number('r_over_m', row.get('r_over_m', ''), 'output/recombination/recombination_summary.tsv')} "
+        f"-- that is, {row.get('r_over_m', '')} times as much divergence arriving by recombination as "
+        f"by point mutation. Verdict: {row.get('verdict', '')}.")
+
+    comparison = _rows(out / "origins_vs_recombination.tsv")
+    if not comparison:
+        note = draft.mark(2, "Recombination was measured but the claims were not re-tested",
+                          "Re-run the independent-origins test on the recombination-filtered tree and "
+                          "report both answers. Measuring recombination without re-testing leaves the "
+                          "original claim exactly where it was.", "output/recombination/", kind="A")
+        draft.para(f"The tree-based results were not re-tested on the filtered tree. {note}")
+        return
+
+    survived = [r for r in comparison if r.get("survives") == "survives the correction"]
+    changed = [r for r in comparison if r.get("survives") != "survives the correction"]
+    note = draft.mark(
+        3, "What the recombination correction does to the central claim",
+        "State both answers, not the more convenient one. A determinant whose repeated emergence "
+        "survives the correction is strong evidence; one that changes must be reported as changing, "
+        "and the paper's claim has to follow the corrected tree.",
+        "output/recombination/origins_vs_recombination.tsv", kind="X")
+    draft.para(
+        f"The independent-origins test was then re-run on the recombination-filtered tree, with the "
+        f"same determinants, the same exclusion list and the same permutation null, so that only the "
+        f"tree differed. Of "
+        f"{draft.number('origins_retested', len(comparison), 'output/recombination/origins_vs_recombination.tsv')} "
+        f"determinants, "
+        f"{draft.number('origins_surviving_recombination', len(survived), 'output/recombination/origins_vs_recombination.tsv')} "
+        f"kept their pattern and "
+        f"{draft.number('origins_changing_recombination', len(changed), 'output/recombination/origins_vs_recombination.tsv')} "
+        f"changed. {note}")
+
+    if changed:
+        draft.para("Determinants whose pattern changed once imported sequence was removed:")
+        for entry in sorted(changed, key=lambda r: -abs(_int(r.get("gains_change")) or 0))[:8]:
+            draft.bullet(
+                f"**{entry.get('determinant', '')}** ({entry.get('drug_class', '')}): "
+                f"{entry.get('gains_raw', '')} independent gains on the raw tree, "
+                f"{entry.get('gains_filtered', '')} on the filtered tree "
+                f"({entry.get('pattern_raw', '')} to {entry.get('pattern_filtered', '')})")
+        draft.blank()
+
+
 def write_results(draft: Draft, organism: str, project_root: Path) -> None:
     out = project_root / "output"
     draft.heading("Results")
@@ -1065,6 +1143,9 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
     geography = _rows(out / "resistance_emergence" / "determinant_geography.tsv")
     structure = _rows(out / "resistance_emergence" / "country_structure.tsv")
     if geography:
+        draft.heading("Recombination and whether the tree supports these claims", 3)
+        write_recombination(draft, project_root)
+
         draft.heading("Whether each emergence stayed in one country", 3)
         if structure:
             row = structure[0]
