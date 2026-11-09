@@ -979,20 +979,34 @@ def write_recombination(draft: Draft, project_root: Path) -> None:
         return
 
     row = rows[0]
-    fraction = _float(row.get("recombinant_fraction")) or 0.0
+    union = _float(row.get("recombinant_fraction")) or 0.0
+    per_branch = _float(row.get("branch_fraction_median")) or 0.0
+    source = "output/recombination/recombination_summary.tsv"
     draft.para(
-        "Recombination was detected with Gubbins on the whole-genome core alignment, which flags "
-        "stretches carrying an unusually dense set of substitutions on a single branch and removes "
-        "them before rebuilding the tree. It found "
-        f"{draft.number('recombination_blocks', row.get('blocks', ''), 'output/recombination/recombination_summary.tsv')} "
-        f"imported block(s) across "
-        f"{draft.number('recombination_branches', row.get('branches', ''), 'output/recombination/recombination_summary.tsv')} "
-        f"branches, removing "
-        f"{draft.number('recombinant_fraction', f'{100 * fraction:.1f}%', 'output/recombination/recombination_summary.tsv')} "
-        f"of the alignment, with a genome-wide r/m of "
-        f"{draft.number('r_over_m', row.get('r_over_m', ''), 'output/recombination/recombination_summary.tsv')} "
-        f"-- that is, {row.get('r_over_m', '')} times as much divergence arriving by recombination as "
-        f"by point mutation. Verdict: {row.get('verdict', '')}.")
+        "Recombination was detected with Gubbins, which flags stretches carrying an unusually "
+        "dense set of substitutions on a single branch and removes them before rebuilding the "
+        "tree. It found "
+        f"{draft.number('recombination_blocks', row.get('blocks', ''), source)} imported block(s) "
+        f"across {draft.number('recombination_branches', row.get('branches', ''), source)} branches.")
+    scale_note = draft.mark(
+        2, "Two different recombination fractions, which must not be conflated",
+        "The union is the share of the alignment imported on ANY branch anywhere in the tree; "
+        "for a recombining species it approaches the whole genome and says nothing about whether "
+        "a tree is usable. The per-branch figure is what decides that. Quote the per-branch "
+        "number wherever the tree's validity is at issue.", source, kind="W")
+    draft.para(
+        "Two fractions follow from that and they mean different things. Taken as a union over the "
+        "whole tree, "
+        f"{draft.number('recombinant_fraction_union', f'{100 * union:.1f}%', source)} of the "
+        "alignment sits inside at least one imported block. But a typical single branch carries "
+        f"only {draft.number('recombinant_fraction_branch', f'{100 * per_branch:.2f}%', source)} "
+        f"of its own genome as imported sequence (at most "
+        f"{100 * (_float(row.get('branch_fraction_max')) or 0):.1f}% on any branch), and the "
+        f"genome-wide r/m is "
+        f"{draft.number('r_over_m', row.get('r_over_m', ''), source)} -- that is, recombination "
+        f"contributes {row.get('r_over_m', '')} times as much substitution as point mutation. "
+        f"{scale_note}")
+    draft.para(f"Verdict: {row.get('verdict', '')}.")
 
     comparison = _rows(out / "origins_vs_recombination.tsv")
     if not comparison:
@@ -1011,16 +1025,32 @@ def write_recombination(draft: Draft, project_root: Path) -> None:
         "survives the correction is strong evidence; one that changes must be reported as changing, "
         "and the paper's claim has to follow the corrected tree.",
         "output/recombination/origins_vs_recombination.tsv", kind="X")
+    source = "output/recombination/origins_vs_recombination.tsv"
+    # The correction runs on a subsample, so the raw tree is pruned to the same
+    # tips before the two are compared -- otherwise the comparison measures the
+    # subsampling rather than the recombination.
+    origins = _rows(project_root / "output" / "resistance_emergence" / "determinant_origins.tsv")
+    untestable = max(len(origins) - len(comparison), 0)
     draft.para(
-        f"The independent-origins test was then re-run on the recombination-filtered tree, with the "
-        f"same determinants, the same exclusion list and the same permutation null, so that only the "
-        f"tree differed. Of "
-        f"{draft.number('origins_retested', len(comparison), 'output/recombination/origins_vs_recombination.tsv')} "
-        f"determinants, "
-        f"{draft.number('origins_surviving_recombination', len(survived), 'output/recombination/origins_vs_recombination.tsv')} "
-        f"kept their pattern and "
-        f"{draft.number('origins_changing_recombination', len(changed), 'output/recombination/origins_vs_recombination.tsv')} "
-        f"changed. {note}")
+        "The independent-origins test was then re-run on the recombination-filtered tree. Both "
+        "runs used the same determinants, the same exclusion list, the same permutation null and "
+        "the same set of genomes -- the uncorrected tree was pruned to the tips the correction "
+        "kept -- so that the topology was the only difference between them. Of "
+        f"{draft.number('origins_retested', len(comparison), source)} determinants with enough "
+        f"carriers to test at that size, "
+        f"{draft.number('origins_surviving_recombination', len(survived), source)} kept their "
+        f"pattern and "
+        f"{draft.number('origins_changing_recombination', len(changed), source)} changed. {note}")
+    if untestable:
+        power = draft.mark(
+            2, "Determinants the correction could not re-test",
+            "These fell below the carrier threshold in the subsample the correction was run on, "
+            "so the correction says nothing about them either way. Do not present them as having "
+            "survived it.", source, kind="W")
+        draft.para(
+            f"{draft.number('origins_untestable_after_correction', untestable, source)} further "
+            f"determinant(s) carried too few genomes in the subsample to be re-tested, and are "
+            f"neither confirmed nor overturned by the correction. {power}")
 
     if changed:
         draft.para("Determinants whose pattern changed once imported sequence was removed:")

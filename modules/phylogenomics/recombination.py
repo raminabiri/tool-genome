@@ -44,9 +44,16 @@ OUTPUT_DIR = "recombination"
 PREFIX = "gubbins"
 DEFAULT_ENV = "gubbins_env"
 
-# Above this share of the alignment removed as imported, the "clonal frame"
-# left behind is too small to carry a phylogeny, and saying so is the result.
-NO_CLONAL_FRAME = 0.5
+# Above this share of a TYPICAL BRANCH's genome arriving as imported sequence,
+# the clonal frame left behind is too small to carry a phylogeny.
+#
+# Measured per branch, not as a union over the tree. The union counts a
+# position as recombinant if any branch anywhere imported it, so on a
+# recombining species it approaches the whole genome while each individual
+# lineage stays almost clonal -- two very different situations that the union
+# cannot tell apart. Reading the union as "no clonal frame" is how this module
+# first reported a species that in fact has one.
+NO_CLONAL_FRAME = 0.25
 # r/m above this means recombination, not mutation, drives divergence.
 RECOMBINATION_DOMINATES = 1.0
 
@@ -57,7 +64,15 @@ class RecombinationSummary:
     taxa: int
     alignment_sites: int
     recombinant_sites: int
+    """Positions covered by at least one recombination block ANYWHERE in the
+    tree, as a union. Across a whole species this approaches the genome
+    length and says little about any one lineage."""
     recombinant_fraction: float
+    branch_fraction_median: float
+    """The fraction of its own genome a typical branch carries as imported
+    sequence. This, not the union, is what decides whether a clonal frame
+    survives for the lineages the analyses actually use."""
+    branch_fraction_max: float
     blocks: int
     r_over_m: float
     branches: int
@@ -246,10 +261,20 @@ def run_gubbins(project_root: Path, threads: int = 12, tree_builder: str = "fast
 # --------------------------------------------------------------- reading it
 
 def read_per_branch(path: Path) -> list[dict[str, str]]:
+    """Gubbins names this file `.csv` and writes it tab-separated.
+
+    Trusting the extension put the whole line in one field, every column
+    lookup missed, and r/m came out as a clean, plausible 0.0 -- a wrong
+    number that looks exactly like a real one. The delimiter is sniffed from
+    the header instead of assumed.
+    """
     if not path.is_file():
         return []
     with path.open(newline="", encoding="utf-8", errors="replace") as handle:
-        return list(csv.DictReader(handle))
+        header = handle.readline()
+        delimiter = "\t" if header.count("\t") > header.count(",") else ","
+        handle.seek(0)
+        return list(csv.DictReader(handle, delimiter=delimiter))
 
 
 def _number(row: dict[str, str], *names: str) -> float:
@@ -276,8 +301,12 @@ def r_over_m(rows: list[dict[str, str]]) -> tuple[float, int]:
     recombination = mutation = 0.0
     counted = 0
     for row in rows:
-        r = _number(row, "Num of SNPs Inside Recombinations", "Num of Substitutions Inside Recombinations")
-        m = _number(row, "Num of SNPs Outside Recombinations", "Num of Substitutions Outside Recombinations")
+        r = _number(row, "Number of SNPs Inside Recombinations",
+                    "Num of SNPs Inside Recombinations",
+                    "Num of Substitutions Inside Recombinations")
+        m = _number(row, "Number of SNPs Outside Recombinations",
+                    "Num of SNPs Outside Recombinations",
+                    "Num of Substitutions Outside Recombinations")
         if r or m:
             counted += 1
         recombination += r
@@ -292,6 +321,49 @@ def count_blocks(gff: Path) -> int:
         return 0
     return sum(1 for line in gff.read_text(encoding="utf-8", errors="replace").splitlines()
                if line.strip() and not line.startswith("#"))
+
+
+def recombinant_union(gff: Path) -> int:
+    """Alignment positions inside at least one recombination block, counted
+    once however many branches imported them."""
+    if not gff.is_file():
+        return 0
+    intervals = []
+    for line in gff.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) < 5:
+            continue
+        try:
+            intervals.append((int(fields[3]), int(fields[4])))
+        except ValueError:
+            continue
+    intervals.sort()
+    total = 0
+    start = end = None
+    for first, last in intervals:
+        if end is None or first > end:
+            if end is not None:
+                total += end - start + 1
+            start, end = first, last
+        else:
+            end = max(end, last)
+    if end is not None:
+        total += end - start + 1
+    return total
+
+
+def branch_fractions(rows: list[dict[str, str]]) -> list[float]:
+    """Per branch, the share of its own genome that arrived by recombination."""
+    out = []
+    for row in rows:
+        length = _number(row, "Genome Length")
+        imported = _number(row, "Bases in Recombinations Excluding Gaps",
+                           "Bases in Recombinations Including Gaps")
+        if length > 0:
+            out.append(imported / length)
+    return sorted(out)
 
 
 def alignment_shape(path: Path) -> tuple[int, int]:
@@ -315,16 +387,21 @@ def alignment_shape(path: Path) -> tuple[int, int]:
     return taxa, sites
 
 
-def verdict(recombinant_fraction: float, ratio: float) -> str:
-    if recombinant_fraction >= NO_CLONAL_FRAME:
-        return (f"no usable clonal frame -- {recombinant_fraction:.0%} of the alignment is called "
-                "recombinant, so a bifurcating tree summarises this species rather than models it")
+def verdict(branch_fraction: float, ratio: float) -> str:
+    """The judgement rests on the typical branch and on r/m, never on the
+    union: a species can have almost every position imported somewhere in its
+    tree while each lineage remains clonal enough to carry a phylogeny."""
+    if branch_fraction >= NO_CLONAL_FRAME:
+        return (f"no usable clonal frame -- the typical branch carries {branch_fraction:.0%} of "
+                "its genome as imported sequence, so a bifurcating tree summarises this species "
+                "rather than models it")
     if ratio >= RECOMBINATION_DOMINATES:
         return (f"recombination dominates (r/m {ratio:.2f}) -- tree-based claims need the "
                 "recombination-filtered tree, not the raw one")
     if ratio > 0:
-        return (f"recombination present but not dominant (r/m {ratio:.2f}) -- tree-based claims "
-                "are defensible, with the correction reported")
+        return (f"recombination present but not dominant (r/m {ratio:.2f}; the typical branch "
+                f"imports {branch_fraction:.2%} of its genome) -- tree-based claims are "
+                "defensible, with the correction reported")
     return "no recombination detected"
 
 
@@ -336,28 +413,31 @@ def summarise(project_root: Path) -> RecombinationSummary | None:
         return None
 
     ratio, branches = r_over_m(rows)
-    blocks = count_blocks(out_dir / f"{PREFIX}.recombination_predictions.gff")
-    filtered = out_dir / f"{PREFIX}.filtered_polymorphic_sites.fasta"
+    gff = out_dir / f"{PREFIX}.recombination_predictions.gff"
+    blocks = count_blocks(gff)
     tree = out_dir / f"{PREFIX}.final_tree.tre"
 
-    taxa, kept_sites = alignment_shape(filtered)
-    # The denominator must be the alignment Gubbins was given, not the full
-    # one: comparing a subsample's kept sites against the whole collection's
-    # would report a fraction removed that was never computed.
+    # The denominator is the alignment Gubbins was given, because the GFF's
+    # coordinates are in that alignment's frame.
     used = out_dir / "alignment_used.txt"
     source = project_root / "output" / "variants" / "core" / "core.full.aln"
     if used.is_file():
         recorded = used.read_text(encoding="utf-8").splitlines()
         if recorded and Path(recorded[0]).is_file():
             source = Path(recorded[0])
-    _taxa, total_sites = alignment_shape(source) if source.is_file() else (0, 0)
-    recombinant = max(total_sites - kept_sites, 0) if total_sites else 0
-    fraction = recombinant / total_sites if total_sites else 0.0
+    taxa, total_sites = alignment_shape(source) if source.is_file() else (0, 0)
+
+    union = recombinant_union(gff)
+    fraction = min(union / total_sites, 1.0) if total_sites else 0.0
+    per_branch = branch_fractions(rows)
+    median = per_branch[len(per_branch) // 2] if per_branch else 0.0
+    widest = per_branch[-1] if per_branch else 0.0
 
     return RecombinationSummary(
-        out_dir, taxa, total_sites, recombinant, round(fraction, 4), blocks,
+        out_dir, taxa, total_sites, union, round(fraction, 4),
+        round(median, 5), round(widest, 4), blocks,
         round(ratio, 4) if ratio != float("inf") else float("inf"), branches,
-        tree if tree.is_file() else None, verdict(fraction, ratio))
+        tree if tree.is_file() else None, verdict(median, ratio))
 
 
 def write_summary(summary: RecombinationSummary, output: Path) -> None:
@@ -369,6 +449,51 @@ def write_summary(summary: RecombinationSummary, output: Path) -> None:
 
 
 # ------------------------------------- the question the correction is for
+
+def prune_tree(tree, keep: set[str]):
+    """The same tree with only `keep`'s tips, internal nodes collapsed.
+
+    The correction is run on a subsample, so the filtered tree has fewer tips
+    than the raw one. Comparing the two directly then measures the
+    subsampling, not the recombination: a determinant simply falls below the
+    carrier threshold in the smaller tree and reads as "changed". Pruning the
+    raw tree to the same tips removes that confound and leaves the topology
+    as the only difference, which is what the comparison claims to test.
+    """
+    from modules.epidemiology.resistance_emergence import Tree
+
+    kept_below: dict[int, list[int]] = {}
+    for node in tree.postorder:
+        if not tree.children[node]:
+            name = tree.name[node]
+            kept_below[node] = [node] if name in keep else []
+        else:
+            kept_below[node] = [n for child in tree.children[node]
+                                for n in kept_below.get(child, [])]
+
+    parent, children, length, name = [-1], [[]], [0.0], [None]
+
+    def copy(node: int, into: int, extra: float) -> None:
+        """Walk down, skipping nodes that carry no kept tip and collapsing
+        nodes left with a single child, adding their branch length on."""
+        survivors = [child for child in tree.children[node] if kept_below.get(child)]
+        for child in survivors:
+            edge = tree.length[child] + extra
+            if not tree.children[child]:
+                parent.append(into); children.append([]); length.append(edge)
+                name.append(tree.name[child])
+                children[into].append(len(parent) - 1)
+            elif len([c for c in tree.children[child] if kept_below.get(c)]) == 1:
+                copy(child, into, edge)          # collapse: one child only
+            else:
+                parent.append(into); children.append([]); length.append(edge)
+                name.append(None)
+                children[into].append(len(parent) - 1)
+                copy(child, len(parent) - 1, 0.0)
+
+    copy(0, 0, 0.0)
+    return Tree(parent, children, length, name)
+
 
 @dataclass(frozen=True)
 class OriginComparison:
@@ -432,12 +557,17 @@ def compare_origins(project_root: Path, evidence_levels=None, min_carriers: int 
 
     epi = read_epi(project_root / "output" / "epidemiology" / "epi_metadata.tsv")
 
-    def origins(path: Path):
-        tree = midpoint_root(parse_newick(path.read_text(encoding="utf-8")))
+    filtered = midpoint_root(parse_newick(filtered_tree.read_text(encoding="utf-8")))
+    shared = set(filtered.tips())
+    raw = midpoint_root(parse_newick(raw_tree.read_text(encoding="utf-8")))
+    if set(raw.tips()) != shared:
+        raw = prune_tree(raw, shared)
+
+    def origins(tree):
         rows, _clusters = emergence_tables(tree, resistance, epi, min_carriers, permutations)
         return {row.determinant: row for row in rows}
 
-    raw, filtered = origins(raw_tree), origins(filtered_tree)
+    raw, filtered = origins(raw), origins(filtered)
 
     rows = []
     for determinant in sorted(set(raw) | set(filtered)):

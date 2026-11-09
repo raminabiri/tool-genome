@@ -108,24 +108,36 @@ def test_summarise_returns_none_without_statistics(tmp_path: Path):
     assert summarise(tmp_path) is None
 
 
-def test_summarise_reports_the_fraction_removed(tmp_path: Path):
+def test_summarise_measures_the_union_and_the_typical_branch(tmp_path: Path):
+    """Two different numbers, both reported: how much of the alignment was
+    imported SOMEWHERE in the tree, and how much a typical branch carries.
+    The first is near one for any recombining species; only the second says
+    whether a clonal frame survives."""
     out = tmp_path / "output" / OUTPUT_DIR
     out.mkdir(parents=True)
     (out / f"{PREFIX}.per_branch_statistics.csv").write_text(
-        "Node,Num of SNPs Inside Recombinations,Num of SNPs Outside Recombinations\n"
-        "n1,60,40\n", encoding="utf-8")
-    (out / f"{PREFIX}.filtered_polymorphic_sites.fasta").write_text(
-        ">a\nACGT\n>b\nACGT\n", encoding="utf-8")
+        "Node\tNumber of SNPs Inside Recombinations\tNumber of SNPs Outside Recombinations\t"
+        "Genome Length\tBases in Recombinations Excluding Gaps\n"
+        "n1\t60\t40\t1000\t10\n"
+        "n2\t60\t40\t1000\t30\n", encoding="utf-8")
+    (out / f"{PREFIX}.recombination_predictions.gff").write_text(
+        "##gff-version 3\n"
+        "x\t.\t.\t1\t4\t.\t.\t.\t.\n"
+        "x\t.\t.\t3\t6\t.\t.\t.\t.\n", encoding="utf-8")
     core = tmp_path / "output" / "variants" / "core"
     core.mkdir(parents=True)
     (core / "core.full.aln").write_text(">a\n" + "A" * 10 + "\n>b\n" + "A" * 10 + "\n",
                                         encoding="utf-8")
+
     summary = summarise(tmp_path)
     assert summary.alignment_sites == 10
-    assert summary.recombinant_sites == 6
+    assert summary.recombinant_sites == 6          # union of 1-4 and 3-6, not 4+4
     assert summary.recombinant_fraction == pytest.approx(0.6)
+    assert summary.branch_fraction_median == pytest.approx(0.03)
+    assert summary.branch_fraction_max == pytest.approx(0.03)
     assert summary.r_over_m == pytest.approx(1.5)
-    assert "no usable clonal frame" in summary.verdict
+    # the union is 60% but the typical branch imports 3%, so the frame survives
+    assert "no usable clonal frame" not in summary.verdict
 
 
 def test_compare_origins_needs_both_trees(tmp_path: Path):
@@ -151,3 +163,107 @@ def test_empty_comparison_writes_an_empty_file_not_a_header(tmp_path: Path):
 
 def test_read_per_branch_tolerates_a_missing_file(tmp_path: Path):
     assert read_per_branch(tmp_path / "nope.csv") == []
+
+
+# ---------------------------- the two bugs that produced plausible wrong numbers
+
+def test_the_per_branch_file_is_tab_separated_despite_its_csv_name(tmp_path: Path):
+    """Real bug: Gubbins names the file .csv and writes tabs. Reading it as
+    CSV put the whole line in one field, every column lookup missed, and r/m
+    came out as a clean 0.0 -- a wrong number indistinguishable from a real
+    one."""
+    path = tmp_path / "gubbins.per_branch_statistics.csv"
+    path.write_text(
+        "Node\tTotal SNPs\tNumber of SNPs Inside Recombinations\t"
+        "Number of SNPs Outside Recombinations\n"
+        "n1\t150\t50\t100\n", encoding="utf-8")
+    rows = read_per_branch(path)
+    assert len(rows) == 1
+    assert rows[0]["Number of SNPs Inside Recombinations"] == "50"
+    assert r_over_m(rows)[0] == pytest.approx(0.5)
+
+
+def test_a_genuinely_comma_separated_file_still_parses(tmp_path: Path):
+    path = tmp_path / "stats.csv"
+    path.write_text("Node,Number of SNPs Inside Recombinations,"
+                    "Number of SNPs Outside Recombinations\nn1,30,10\n", encoding="utf-8")
+    assert r_over_m(read_per_branch(path))[0] == pytest.approx(3.0)
+
+
+def test_the_modern_column_spelling_is_read(tmp_path: Path):
+    """Gubbins 3.x writes "Number of ..."; the reader only knew "Num of ..."."""
+    rows = [{"Number of SNPs Inside Recombinations": "40",
+             "Number of SNPs Outside Recombinations": "10"}]
+    assert r_over_m(rows)[0] == pytest.approx(4.0)
+
+
+def test_recombinant_union_merges_overlapping_blocks(tmp_path: Path):
+    """Counting every block's length would double-count positions that many
+    branches imported, and can exceed the genome length."""
+    from modules.phylogenomics.recombination import recombinant_union
+
+    gff = tmp_path / "r.gff"
+    gff.write_text("##gff-version 3\n"
+                   "x\t.\t.\t1\t100\t.\t.\t.\t.\n"
+                   "x\t.\t.\t50\t200\t.\t.\t.\t.\n"      # overlaps the first
+                   "x\t.\t.\t500\t600\t.\t.\t.\t.\n", encoding="utf-8")
+    assert recombinant_union(gff) == 200 + 101
+
+
+def test_branch_fractions_use_each_branch_own_genome_length():
+    from modules.phylogenomics.recombination import branch_fractions
+
+    rows = [
+        {"Genome Length": "1000", "Bases in Recombinations Excluding Gaps": "100"},
+        {"Genome Length": "1000", "Bases in Recombinations Excluding Gaps": "500"},
+        {"Genome Length": "0", "Bases in Recombinations Excluding Gaps": "5"},  # skipped
+    ]
+    assert branch_fractions(rows) == [0.1, 0.5]
+
+
+def test_verdict_rests_on_the_typical_branch_not_the_union():
+    """The bug this encodes: a species where almost every position is imported
+    somewhere in the tree, but each lineage is nearly clonal, has a perfectly
+    usable clonal frame. Judging it on the union said the opposite."""
+    assert "not dominant" in verdict(0.0013, 0.024)
+    assert "no usable clonal frame" in verdict(0.40, 0.024)
+    assert "dominates" in verdict(0.01, 2.5)
+
+
+def test_pruning_keeps_the_tips_and_collapses_the_rest():
+    """The confound this removes: the correction runs on a subsample, so
+    comparing its tree against the full one measures the subsampling, not the
+    recombination -- a determinant simply falls below the carrier threshold
+    and reads as 'changed'."""
+    from modules.epidemiology.resistance_emergence import midpoint_root, parse_newick
+    from modules.phylogenomics.recombination import prune_tree
+
+    tree = midpoint_root(parse_newick(
+        "(((a:0.1,b:0.1):0.2,(c:0.1,d:0.1):0.2):0.3,(e:0.1,f:0.1):0.3);"))
+    pruned = prune_tree(tree, {"a", "c", "e"})
+    assert set(pruned.tips()) == {"a", "c", "e"}
+    # every internal node left behind must still have at least two children
+    for node, kids in enumerate(pruned.children):
+        assert len(kids) != 1, f"node {node} was left with a single child"
+
+
+def test_pruning_adds_the_collapsed_branch_lengths_on():
+    """A collapsed node's branch must not vanish, or the pruned tree is
+    shorter than the clade it stands for."""
+    from modules.epidemiology.resistance_emergence import midpoint_root, parse_newick
+    from modules.phylogenomics.recombination import prune_tree
+
+    tree = midpoint_root(parse_newick("((a:0.1,b:0.1):0.5,(c:0.1,d:0.1):0.5);"))
+    pruned = prune_tree(tree, {"a", "c"})
+    tips = pruned.tips()
+    total = sum(pruned.length[node] for node in tips.values())
+    assert total == pytest.approx(1.2)   # 0.1+0.5 for each surviving tip
+
+
+def test_pruning_a_tree_to_all_its_tips_changes_nothing():
+    from modules.epidemiology.resistance_emergence import midpoint_root, parse_newick
+    from modules.phylogenomics.recombination import prune_tree
+
+    tree = midpoint_root(parse_newick("((a:0.1,b:0.1):0.2,(c:0.1,d:0.1):0.2);"))
+    pruned = prune_tree(tree, set(tree.tips()))
+    assert set(pruned.tips()) == set(tree.tips())
