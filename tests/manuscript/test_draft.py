@@ -438,9 +438,14 @@ def test_an_existing_figure_reference_is_not_duplicated():
 
 
 def test_a_subsection_with_no_figure_at_all_is_marked():
+    """Uses a heading that is in neither registry, so the test keeps testing
+    the rule rather than the current contents of FIGURE_FOR_SECTION."""
+    title = "A subsection nothing is registered for"
+    assert title not in FIGURE_FOR_SECTION and title not in DESCRIPTIVE_SECTIONS
+
     draft = Draft()
     draft.heading("Results")
-    draft.heading("Protein language model scores", 3)
+    draft.heading(title, 3)
     draft.para("Scores were low for many genomes (p = 0.01).")
     enforce_results_rigour(draft)
     assert any(n.claim == "No figure supports this subsection" for n in draft.notes)

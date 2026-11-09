@@ -537,6 +537,79 @@ def figure_trends(project_root: Path, out_dir: Path) -> Path | None:
     return figure.save(out_dir / "figure6_trends.svg", "Resistance over time")
 
 
+def figure_protein_lm(project_root: Path, out_dir: Path) -> Path | None:
+    """What the loss-of-function calls get right against measured phenotype.
+
+    Two panels, because the interesting comparison is between predictors
+    rather than inside one. Panel a is sensitivity against specificity, so a
+    predictor that buys sensitivity by calling everything positive sits
+    visibly in the corner where it belongs. Panel b is the 2x2 outcome of
+    each predictor as a stacked bar, which is the same information a reader
+    would otherwise have to reconstruct from four numbers in a table.
+    """
+    rows = _rows(project_root / "output" / "protein_lm" / "lof_validation.tsv")
+    if not rows:
+        return None
+
+    figure = Figure(940, 110 + 46 * len(rows) + 56)
+    left = Panel(110, 70, 240, 240)
+    figure.panel_title(left, "a", "Sensitivity against specificity")
+    to_x = scale((0, 1), (left.left, left.right))
+    to_y = scale((0, 1), (left.bottom, left.top))
+    figure.y_axis(left, to_y, [0, 0.5, 1.0], "sensitivity", lambda v: f"{v:g}")
+    figure.x_axis(left, to_x, [0, 0.5, 1.0], "specificity", lambda v: f"{v:g}")
+    # the diagonal a coin would sit on
+    figure.line(to_x(0), to_y(1), to_x(1), to_y(0), MARK_SOFT, 1)
+
+    # Colour separates what the model contributed from what the sequence
+    # already showed -- the one comparison the panel exists to make.
+    evidences = []
+    for row in rows:
+        if row.get("evidence") not in evidences:
+            evidences.append(row.get("evidence"))
+    # Numbered, not named: six labels on a 240px square collide whatever the
+    # offsets, and the numbers key straight to the rows of panel b.
+    for index, row in enumerate(rows, start=1):
+        sensitivity = _float(row.get("sensitivity")) or 0.0
+        specificity = _float(row.get("specificity")) or 0.0
+        colour = categorical(evidences.index(row.get("evidence")))
+        figure.circle(to_x(specificity), to_y(sensitivity), 6, colour)
+        figure.text(to_x(specificity), to_y(sensitivity) + 3, str(index), 8, SURFACE,
+                    anchor="middle")
+    figure.legend_row(left.left - 10, left.bottom + 46,
+                      [(name, categorical(index)) for index, name in enumerate(evidences)],
+                      gap=140)
+
+    right = Panel(500, 70, 330, 46 * len(rows))
+    figure.panel_title(right, "b", f"Calls against measured phenotype (n = {rows[0].get('genomes', '')})")
+    total = _int(rows[0].get("genomes")) or 1
+    to_w = scale((0, total), (right.left, right.right))
+    parts = [("true_positive", "correctly called resistant"),
+             ("false_positive", "susceptible, called resistant"),
+             ("false_negative", "resistant, missed"),
+             ("true_negative", "correctly called susceptible")]
+    for index, row in enumerate(rows):
+        y = right.top + index * 46
+        figure.text(right.left - 8, y + 12, f"{index + 1}. " + row.get("predictor", ""),
+                    8, INK, anchor="end")
+        x = right.left
+        for slot, (field, _label) in enumerate(parts):
+            count = _int(row.get(field)) or 0
+            width = to_w(count) - right.left
+            if width <= 0:
+                continue
+            # a 2px gap between segments, as the mark spec asks
+            figure.rect(x, y + 18, max(width - 2, 1), 14, categorical(slot))
+            x += width
+        figure.text(right.right + 6, y + 29,
+                    f"PPV {100 * (_float(row.get('ppv')) or 0):.0f}%", 8, INK_SOFT, anchor="start")
+    base = right.top + 46 * len(rows) + 20
+    entries = [(label, categorical(slot)) for slot, (_f, label) in enumerate(parts)]
+    figure.legend_row(right.left, base, entries[:2], gap=200)
+    figure.legend_row(right.left, base + 18, entries[2:], gap=200)
+    return figure.save(out_dir / "figure7_protein_lm.svg", "Loss-of-function calls against phenotype")
+
+
 @dataclass(frozen=True)
 class FigureSummary:
     output_dir: Path
@@ -550,7 +623,8 @@ def run_figures(project_root: Path) -> FigureSummary:
     """Every figure the project's data supports."""
     out_dir = project_root / "output" / "manuscript" / FIGURE_DIR
     builders = (figure_tree, figure_dataset, figure_emergence, figure_gwas,
-                figure_consumption, figure_validation, figure_trends)
+                figure_consumption, figure_validation, figure_trends,
+                figure_protein_lm)
     written, skipped = [], []
     for builder in builders:
         try:

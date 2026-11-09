@@ -57,6 +57,7 @@ from modules.manuscript.review_packet import build_packet, read_findings
 from modules.pangenomics.ppanggolin_screen import describe_parameters as ppanggolin_parameters
 from modules.phylogenomics.iqtree_screen import parse_run_details
 from modules.qc.filtering import CRITERIA_FILE
+from modules.ml_prediction.lof_validation import VALIDATION_FILE
 from modules.ml_prediction.protein_lm import LLR_THRESHOLD
 from modules.utils.association import fisher_exact_greater_p
 
@@ -1159,6 +1160,82 @@ def write_missing_calls(draft: Draft, out: Path) -> None:
     draft.blank()
 
 
+def _fmt_p(value: object) -> str:
+    """Two significant figures. A p value printed to seventeen digits reads as
+    precision the test does not have."""
+    number = _float(value)
+    return f"{number:.2g}" if number is not None else str(value or "")
+
+
+def write_lof_validation(draft: Draft, project_root: Path) -> None:
+    """The model's calls against measured susceptibility.
+
+    This is the one place the protein-language-model axis can stop being a
+    prediction and become a measurement, and it answers the objection the
+    rest of that section carries: a log-likelihood ratio is not evidence of
+    resistance until something independent says so.
+    """
+    rows = _rows(project_root / "output" / "protein_lm" / VALIDATION_FILE)
+    if not rows:
+        return
+
+    best = max(rows, key=lambda r: (_float(r.get("ppv")) or 0, _float(r.get("specificity")) or 0))
+    sequence_only = [r for r in rows if r.get("evidence") == "sequence only"]
+    model_based = [r for r in rows if r.get("evidence") != "sequence only"]
+
+    draft.para(
+        f"These calls were held against measured susceptibility for the "
+        f"{draft.number('lof_validation_genomes', rows[0].get('genomes', ''), 'output/protein_lm/' + VALIDATION_FILE)} "
+        f"genomes in this collection with a measured "
+        f"{rows[0].get('drug_class', '').lower()} phenotype, of which "
+        f"{rows[0].get('measured_resistant', '')} were resistant. No cut-off was tuned against the "
+        f"phenotype; the calls are as the scoring phase produced them. This result is shown in "
+        f"Figure 8.")
+
+    for row in rows:
+        draft.bullet(
+            f"**{row.get('predictor', '')}** ({row.get('evidence', '')}): sensitivity "
+            f"{100 * (_float(row.get('sensitivity')) or 0):.0f} per cent, specificity "
+            f"{100 * (_float(row.get('specificity')) or 0):.0f} per cent, positive predictive value "
+            f"{100 * (_float(row.get('ppv')) or 0):.0f} per cent, odds ratio "
+            f"{row.get('odds_ratio', '')}, p = "
+            f"{_fmt_p(row.get('p_value'))} -- {row.get('reading', '')}")
+    draft.blank()
+
+    if sequence_only and model_based:
+        best_sequence = max(sequence_only, key=lambda r: _float(r.get("ppv")) or 0)
+        best_model = max(model_based, key=lambda r: _float(r.get("ppv")) or 0)
+        note = draft.mark(
+            2, "How much the language model adds over reading the sequence",
+            "A truncation is visible in the sequence and owes nothing to the model. Compare the "
+            "two rows before describing the model as the thing that found these genomes, and say "
+            "in the text which part of the performance is the model's.",
+            "output/protein_lm/" + VALIDATION_FILE, kind="W")
+        draft.para(
+            "The comparison that matters is between what the sequence already shows and what the "
+            "model adds. The best purely sequence-based call "
+            f"({best_sequence.get('predictor', '')}) reaches a positive predictive value of "
+            f"{draft.number('lof_ppv_sequence', f"{100 * (_float(best_sequence.get('ppv')) or 0):.0f}%", 'output/protein_lm/' + VALIDATION_FILE)} "
+            f"at {100 * (_float(best_sequence.get('sensitivity')) or 0):.0f} per cent sensitivity, "
+            f"while the best call using the model ({best_model.get('predictor', '')}) reaches "
+            f"{draft.number('lof_ppv_model', f"{100 * (_float(best_model.get('ppv')) or 0):.0f}%", 'output/protein_lm/' + VALIDATION_FILE)} "
+            f"at {100 * (_float(best_model.get('sensitivity')) or 0):.0f} per cent. {note}")
+
+    weak = [r for r in rows if (_float(r.get("specificity")) or 0) < 0.5]
+    if weak:
+        note = draft.mark(
+            3, "A predictor that calls most susceptible genomes positive",
+            "Each predictor listed here has specificity below one half: it labels the majority of "
+            "genomes that are measurably susceptible as losses of function. Do not use these as "
+            "evidence of resistance anywhere in the paper, whatever their p value -- a low p on a "
+            "non-specific test means only that the groups differ, not that the call is usable.",
+            "output/protein_lm/" + VALIDATION_FILE, kind="X")
+        draft.para(
+            "Not every call survives this: "
+            + ", ".join(r.get("predictor", "") for r in weak)
+            + f" label more than half of the measurably susceptible genomes positive. {note}")
+
+
 def write_results(draft: Draft, organism: str, project_root: Path) -> None:
     out = project_root / "output"
     draft.heading("Results")
@@ -1468,6 +1545,7 @@ def write_results(draft: Draft, organism: str, project_root: Path) -> None:
                     f"at LLR < {c:.0f} ({100 * count / total:.0f}%)" for c, count in counts)
                 draft.bullet(f"**{gene}** ({total} intact genomes with a substitution): {parts}")
             draft.blank()
+        write_lof_validation(draft, project_root)
 
 
 def write_discussion(draft: Draft, organism: str, project_root: Path) -> None:
@@ -1723,6 +1801,7 @@ class ManuscriptSummary:
 FIGURE_FOR_SECTION = {
     "Dataset": ("figure1_dataset.svg", 1, ""),
     "Resistance prevalence": ("figure6_trends.svg", 7, ""),
+    "Protein language model scores": ("figure7_protein_lm.svg", 8, ""),
     "Population structure": ("figure0_tree.svg", 2, ""),
     "Genotypic calls against measured susceptibility": ("figure5_validation.svg", 3, "a"),
     # The same figure's second panel is the determinant-dose result, so that

@@ -114,6 +114,7 @@ from modules.gwas.pyseer_screen import run_pyseer_gwas  # noqa: E402
 from modules.manuscript.draft import run_manuscript_draft
 from modules.manuscript.review_packet import build_packet  # noqa: E402
 from modules.manuscript.figures import run_figures  # noqa: E402
+from modules.ml_prediction.lof_validation import run_lof_validation
 from modules.ml_prediction.protein_lm import run_protein_lm  # noqa: E402
 from modules.epidemiology.sample_metadata import write_project_epi_metadata  # noqa: E402
 
@@ -680,6 +681,16 @@ def stage_protein_lm(config: Path, full_ids: tuple[str, ...]) -> None:
                              blast_conda_env=GENOMEPIPE_TOOLS_ENV, esm_conda_env="esm_env")
     print(f"Protein LM: {summary.genomes} genome(s), genes {', '.join(summary.genes)}; "
           f"{summary.missense_lof} damaging-missense call(s); output: {summary.output_dir}")
+    # The scores mean nothing on their own; where measured phenotypes exist,
+    # hold the calls against them rather than asserting them.
+    validation = run_lof_validation(config.parents[1])
+    if validation is None:
+        print("  no measured phenotype for this class -- calls left unvalidated")
+    else:
+        best = max(validation.rows, key=lambda r: r.ppv)
+        print(f"  validated against {validation.genomes} measured {validation.drug_class} "
+              f"phenotype(s): best predictor '{best.predictor}' reaches PPV {best.ppv:.2f}, "
+              f"specificity {best.specificity:.2f} (p {best.p_value:.2g})")
 
 
 def stage_recombination(config: Path) -> None:
