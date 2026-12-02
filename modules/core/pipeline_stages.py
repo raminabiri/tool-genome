@@ -42,6 +42,17 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
         },
     ),
     PipelineStage(
+        key="antimicrobial_peptides",
+        label="Antimicrobial Peptide Candidates (Macrel)",
+        # Off by default: requires Macrel in its own environment and
+        # reports in-silico candidates, not experimentally validated activity.
+        enabled_by_default=False,
+        kwargs={
+            "execute_antimicrobial_peptides": True,
+            "amp_conda_env": "macrel_env",
+        },
+    ),
+    PipelineStage(
         key="virulence",
         label="Virulence & Pathogenicity (VFDB + IslandPath)",
         enabled_by_default=True,

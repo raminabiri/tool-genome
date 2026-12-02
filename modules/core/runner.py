@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass
 import time
 from datetime import datetime, timezone
@@ -63,6 +64,12 @@ from modules.amr.abricate_screen import (
 from modules.amr.mechanism_keywords import (
     screen_gene_catalog_for_mechanisms,
     write_mechanism_hits,
+)
+from modules.antimicrobial_peptides.hits import parse_amp_predictions, write_amp_candidates
+from modules.antimicrobial_peptides.screen import (
+    AMPScreenConfig,
+    execute_amp_screen,
+    plan_amp_screen,
 )
 from modules.virulence.hits import (
     build_virulence_gene_matrix,
@@ -285,6 +292,9 @@ class PipelineRunResult:
     amr_failed: int = 0
     point_mutation_hits_found: int = 0
     mechanism_hits_found: int = 0
+    antimicrobial_peptides_screened: int = 0
+    antimicrobial_peptide_candidates_found: int = 0
+    antimicrobial_peptides_failed: int = 0
     virulence_screened: int = 0
     virulence_genes_found: int = 0
     pathogenicity_islands_found: int = 0
@@ -378,6 +388,8 @@ def run_existing_project(
     amr_extra_abricate_databases: tuple[str, ...] = (),
     amr_mutation_catalog: Path | None = None,
     reuse_existing_amr: bool = False,
+    execute_antimicrobial_peptides: bool = False,
+    amp_conda_env: str | None = None,
     # Phases 3-7 (virulence, TA, defense, mobile elements, MLST): skip a
     # genome's tool run when an earlier run already completed it (see
     # modules/utils/step_reuse.py), so a crash/reboot resumes the phase.
@@ -1285,6 +1297,82 @@ def run_existing_project(
         write_mechanism_hits(mechanism_hits, amr_root / "mechanism_hits.tsv")
 
     # -------------------------------------------------
+    # Antimicrobial peptide candidate prediction (opt-in)
+    #
+    # Macrel predicts small ORFs directly from standardized nucleotide
+    # contigs; predictions are computational candidates, not validated
+    # antimicrobial activity.
+    # -------------------------------------------------
+
+    step_reuse = StepReuse(reuse_existing_outputs)
+    antimicrobial_peptides_screened = 0
+    antimicrobial_peptide_candidates_found = 0
+    antimicrobial_peptides_failed = 0
+
+    if execute_antimicrobial_peptides:
+        amp_root = output_root / "antimicrobial_peptides"
+        amp_config = AMPScreenConfig(
+            output_root=amp_root / "macrel",
+            conda_env=amp_conda_env,
+        )
+        all_amp_candidates = []
+        amp_summary = []
+
+        for index, result in enumerate(accepted, 1):
+            logger.info(
+                "Antimicrobial peptide prediction %d/%d: %s starting...",
+                index,
+                len(accepted),
+                result.genome_id,
+            )
+            plan = plan_amp_screen(
+                result.genome_id,
+                standardized_root / f"{result.genome_id}.fna",
+                amp_config,
+            )
+            execution_results = []
+
+            def execute():
+                amp_result = execute_amp_screen(plan)
+                execution_results.append(amp_result)
+                return amp_result
+
+            returncode = step_reuse.run(plan.output_file, execute)
+            antimicrobial_peptides_screened += 1
+
+            if returncode != 0:
+                antimicrobial_peptides_failed += 1
+                logger.warning(
+                    "Antimicrobial peptide prediction %d/%d: %s FAILED (exit %s): %s",
+                    index,
+                    len(accepted),
+                    result.genome_id,
+                    returncode,
+                    execution_results[-1].stderr.strip().splitlines()[-1:] if execution_results else "",
+                )
+                amp_summary.append((result.genome_id, 0, ""))
+                continue
+
+            candidates = parse_amp_predictions(result.genome_id, plan.output_file)
+            all_amp_candidates.extend(candidates)
+            amp_summary.append((result.genome_id, len(candidates), str(plan.output_file)))
+            logger.info(
+                "Antimicrobial peptide prediction %d/%d: %s finished (%d candidate(s))",
+                index,
+                len(accepted),
+                result.genome_id,
+                len(candidates),
+            )
+
+        all_amp_candidates = tuple(all_amp_candidates)
+        antimicrobial_peptide_candidates_found = len(all_amp_candidates)
+        write_amp_candidates(all_amp_candidates, amp_root / "amp_candidates.tsv")
+        with (amp_root / "amp_summary.tsv").open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+            writer.writerow(("genome_id", "candidate_count", "macrel_prediction_file"))
+            writer.writerows(amp_summary)
+
+    # -------------------------------------------------
     # 15. Virulence & pathogenicity screening (opt-in)
     #
     # VFDB screening runs directly against the standardized genome FASTA
@@ -1299,8 +1387,6 @@ def run_existing_project(
     all_islands: tuple = ()
     all_virulence_hits: tuple = ()
     virulence_matrix: dict = {}
-
-    step_reuse = StepReuse(reuse_existing_outputs)
 
     if execute_virulence:
         virulence_root = output_root / "virulence"
@@ -2554,6 +2640,9 @@ def run_existing_project(
         amr_failed=amr_failed,
         point_mutation_hits_found=point_mutation_hits_found,
         mechanism_hits_found=mechanism_hits_found,
+        antimicrobial_peptides_screened=antimicrobial_peptides_screened,
+        antimicrobial_peptide_candidates_found=antimicrobial_peptide_candidates_found,
+        antimicrobial_peptides_failed=antimicrobial_peptides_failed,
         virulence_screened=virulence_screened,
         virulence_genes_found=virulence_genes_found,
         pathogenicity_islands_found=pathogenicity_islands_found,

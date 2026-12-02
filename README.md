@@ -67,6 +67,12 @@ Two further real considerations for a large collection specifically, both of whi
 - **NCBI-deposited collections can contain real, literal duplicates.** The same underlying assembly is often deposited under both a GenBank accession (`GCA_...`) and a RefSeq accession (`GCF_...`, NCBI's own additionally-curated copy of the same GCA submission) — two different `genome_id`s (so the existing exact-ID duplicate check does not catch them) that are nonetheless the same real genome. `modules.qc.duplicates.select_non_redundant_genome_ids` finds these real GCA/GCF pairs by their shared accession digits and keeps one representative per pair (GCF preferred, since it carries NCBI's extra QC) — worth running once up front and passing the result as `genome_ids` to every stage, since a duplicate pair left in also means a real, spurious ~zero-distance leaf pair in any tree built downstream, not just wasted compute.
 - **A core-genome alignment (and a tree/pangenome built from one) is a single joint computation over however many genomes/taxa it is given** — unlike the embarrassingly-parallel per-genome stages above, splitting it into batches does not help, and neither does more CPU threads (which cut wall-clock time, not peak memory). `variants_core_genome_ids` lets `execute_variants`'s real per-genome snippy calls still run over every genome while scoping snippy-core's merge (and therefore what phylogeny sees) to a smaller, deliberately-chosen subset — e.g. only genomes at a real `Complete Genome` assembly level (`modules.qc.assembly_classification`), a principled, quality-driven cut (fragmented drafts also genuinely degrade core-alignment/gene-family-clustering accuracy, not just their size) rather than an arbitrary one. `phylogeny_use_snp_sites=True` additionally reduces the alignment IQ-TREE actually loads to its real variable columns via `snp-sites` (bundled with snippy, no new install), passing the real invariant-site counts through IQ-TREE's own `-fconst` flag rather than discarding that information.
 
+## Optional antimicrobial-peptide prediction
+
+The wizard offers **Antimicrobial Peptide Candidates (Macrel)** as an opt-in stage. It runs Macrel's contig mode directly on standardized genome FASTA files, so annotation is not required. The stage is off by default and needs Macrel installed in the `macrel_env` conda environment (for example: `conda create -n macrel_env -c conda-forge -c bioconda macrel`).
+
+Results are written to `output/antimicrobial_peptides/amp_candidates.tsv`, `amp_summary.tsv`, and one compressed Macrel prediction table per genome under `output/antimicrobial_peptides/macrel/`. These are **in-silico predicted candidates**, not experimentally confirmed antimicrobial activity; Macrel also reports a hemolysis prediction.
+
 ## Design principles
 
 These principles are enforced by convention and code review rather than by automated tooling, and are therefore stated explicitly below:
@@ -88,7 +94,7 @@ QC & standardization
       ↓
 Annotation (Prokka / Bakta)
       ↓
-AMR · virulence · toxin-antitoxin · defense systems · mobile elements
+AMR · predicted antimicrobial peptides · virulence · toxin-antitoxin · defense systems · mobile elements
       ↓
 Typing · variant calling · phylogenomics · pangenomics
       ↓
@@ -222,7 +228,7 @@ projects/<name>/
   output/
     qc/, standardized/, provenance/
     annotation/<genome_id>/     the tool's own output files + manifest.json
-    amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/, phylogeny/,
+    amr/, antimicrobial_peptides/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/, phylogeny/,
     plasmid_hgt/, epidemiology/, pangenomics/, pfge/
 ```
 
@@ -291,11 +297,14 @@ Genomepipe wraps real external bioinformatics tools rather than reimplementing t
 | Environment | Tools |
 |---|---|
 | `genomepipe_tools` | Prokka, Bakta, AMRFinderPlus, abricate (CARD/VFDB/PlasmidFinder/...), BLAST+, HMMER, minced, NCBI `datasets` CLI, sra-tools |
+| `macrel_env` | Macrel (optional antimicrobial peptide candidate prediction) |
 | `islandpath_env` | IslandPath-DIMOB |
 | `mlst_env` | `mlst` (pinned to `mlst=2.23.0` — see limitations) |
 | `snippy_env` | `snippy` + `snippy-core` (bundles its own bwa, samtools, bcftools, freebayes, SnpEff 5.0, snp-sites) |
 | `iqtree_env` | `iqtree` 3.1.3 |
 | `panaroo_env` | `panaroo` 1.8.0 (a large, mixed Perl+Python dependency footprint — see limitations) |
+
+Install the optional Macrel environment with `conda create -n macrel_env -c conda-forge -c bioconda macrel`.
 
 No new environment or install was needed for PFGE simulation (Phase 15): it uses Biopython's `Bio.Restriction` module, already installed for Phase 12's tree parsing, which bundles its own real REBASE-derived database of 1,088 real restriction enzymes with exact cut positions.
 
@@ -325,6 +334,7 @@ modules/
   standardization/          FASTA/header normalization, genome ID assignment
   annotation/               Prokka/Bakta wrapping, gene catalog, functional annotation
   amr/                      AMRFinderPlus, CARD/abricate, mechanism-keyword screening
+  antimicrobial_peptides/  Macrel prediction of antimicrobial peptide candidates from contigs
   virulence/                VFDB/abricate, IslandPath-DIMOB, profile comparison
   toxin_antitoxin/          TADB/BLAST, Pfam-HMM domain screening, pairing
   defense/                  minced (CRISPR arrays), Pfam-HMM Cas/R-M domain screening, profile matrix

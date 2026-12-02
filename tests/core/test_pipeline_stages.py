@@ -29,3 +29,11 @@ def test_toxin_antitoxin_stage_exists_but_not_default():
     assert "toxin_antitoxin" in keys
     assert keys["toxin_antitoxin"].enabled_by_default is False
     assert keys["toxin_antitoxin"].kwargs["execute_toxin_antitoxin"] is True
+
+
+def test_antimicrobial_peptide_stage_is_optional():
+    stages = {stage.key: stage for stage in PIPELINE_STAGES}
+    stage = stages["antimicrobial_peptides"]
+    assert stage.enabled_by_default is False
+    assert stage.kwargs["execute_antimicrobial_peptides"] is True
+    assert stage.kwargs["amp_conda_env"] == "macrel_env"

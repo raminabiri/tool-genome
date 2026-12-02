@@ -69,6 +69,12 @@ cd genomepipe
 - **مجموعه‌های دانلودشده از NCBI می‌تونن تکراری واقعی داشته باشن.** یک اسمبلی واقعی اغلب هم با یک accession از نوع GenBank (`GCA_...`) و هم یک accession از نوع RefSeq (`GCF_...`، نسخهٔ با کیوریشن اضافیِ خودِ NCBI روی همون submission GCA) ثبت می‌شه — دو تا `genome_id` متفاوت (پس چک تکراریِ فعلیِ مبتنی بر تطابق دقیق ID اصلاً تشخیصش نمی‌ده) که در واقع همون یه ژنومن. `modules.qc.duplicates.select_non_redundant_genome_ids` این جفت‌های واقعی GCA/GCF رو از روی رقم‌های مشترک accession پیدا می‌کنه و فقط یکی رو نگه می‌داره (ترجیح با GCF، چون کیوریشن اضافیِ NCBI رو داره) — ارزش داره یک‌بار از قبل اجرا بشه و نتیجه‌اش به‌عنوان `genome_ids` به همهٔ مراحل داده بشه، چون یک جفت تکراری که کنار گذاشته نشه یعنی یک جفت برگ با فاصلهٔ تقریباً صفر و کاذب توی هر درختی که بعداً ساخته بشه، نه فقط هدررفت محاسباتی.
 - **یک alignment core-genome (و درخت/pangenome که از روش ساخته می‌شه) یک محاسبهٔ مشترک و یک‌جا روی هر تعداد ژنوم/taxon هست که بهش داده بشه** — برخلاف مراحل per-genome بالا که کاملاً موازی‌پذیرن، تقسیم‌کردنش به بسته کمکی نمی‌کنه، و افزایش threads هم کمکی نمی‌کنه (اون فقط زمان اجرا رو کم می‌کنه، نه پیک مصرف حافظه رو). `variants_core_genome_ids` باعث می‌شه فراخوانی‌های واقعیِ per-genome خودِ `execute_variants` (با snippy) هنوز روی همهٔ ژنوم‌ها اجرا بشن، ولی merge نهاییِ snippy-core (و در نتیجه چیزی که phylogeny می‌بینه) به یک زیرمجموعهٔ کوچیک‌تر و عمداً انتخاب‌شده محدود بشه — مثلاً فقط ژنوم‌هایی که سطح assembly واقعی‌شون `Complete Genome` است (`modules.qc.assembly_classification`)، یک برش اصولی و کیفیت‌محور (اسمبلی‌های draft قطعه‌قطعه واقعاً دقت core-alignment/خوشه‌بندی خانوادهٔ ژنی رو هم پایین میارن، نه فقط حجمشون رو بالا می‌برن)، نه یک برش دلبخواهی. `phylogeny_use_snp_sites=True` هم علاوه بر این، alignment ای که IQ-TREE واقعاً می‌خونه رو به ستون‌های واقعاً متغیرش از طریق `snp-sites` (همراه snippy، بدون نصب جدید) کوچیک می‌کنه، و تعداد واقعی جایگاه‌های ثابت رو از طریق فلگ خودِ IQ-TREE یعنی `-fconst` منتقل می‌کنه، نه این‌که اون اطلاعات دور ریخته بشه.
 
+## پیش‌بینی اختیاری پپتیدهای ضدمیکروبی
+
+در wizard مرحلهٔ **Antimicrobial Peptide Candidates (Macrel)** به‌صورت اختیاری در دسترس است. این مرحله حالت contig در Macrel را مستقیم روی FASTA استانداردشدهٔ ژنوم اجرا می‌کند، بنابراین به annotation وابسته نیست. به‌طور پیش‌فرض خاموش است و نیاز دارد Macrel در محیط conda با نام `macrel_env` نصب شده باشد؛ برای نمونه: `conda create -n macrel_env -c conda-forge -c bioconda macrel`.
+
+خروجی‌ها در `output/antimicrobial_peptides/amp_candidates.tsv`، `amp_summary.tsv` و یک جدول فشردهٔ پیش‌بینی Macrel برای هر ژنوم در `output/antimicrobial_peptides/macrel/` نوشته می‌شوند. این‌ها **کاندیداهای پیش‌بینی‌شدهٔ محاسباتی** هستند، نه فعالیت ضدمیکروبیِ تاییدشدهٔ آزمایشگاهی؛ Macrel پیش‌بینی همولیز را نیز گزارش می‌کند.
+
 ## اصول طراحی
 
 این اصول با قرارداد و بازبینی کد اجرا می‌شوند، نه با یک ابزار خودکار — و به همین دلیل در ادامه صریح بیان می‌شوند:
@@ -94,7 +100,7 @@ QC و استانداردسازی
       ↓
 Annotation (Prokka / Bakta)
       ↓
-AMR · ویرولانس · توکسین-آنتی‌توکسین · سیستم‌های دفاعی · عناصر متحرک
+AMR · پپتیدهای ضدمیکروبی پیش‌بینی‌شده · ویرولانس · توکسین-آنتی‌توکسین · سیستم‌های دفاعی · عناصر متحرک
       ↓
 تایپینگ · فراخوانی واریانت · فیلوژنومیک · پان‌ژنومیک
       ↓
@@ -229,7 +235,7 @@ projects/<name>/
   output/
     qc/, standardized/, provenance/
     annotation/<genome_id>/     فایل‌های خروجی خودِ ابزار + manifest.json
-    amr/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/, phylogeny/,
+    amr/, antimicrobial_peptides/, virulence/, toxin_antitoxin/, defense/, mobile_elements/, typing/, variants/, phylogeny/,
     plasmid_hgt/, epidemiology/, pangenomics/, pfge/
 ```
 
@@ -298,11 +304,14 @@ projects/<name>/
 | محیط | ابزارها |
 |---|---|
 | `genomepipe_tools` | Prokka، Bakta، AMRFinderPlus، abricate (CARD/VFDB/PlasmidFinder/...)، BLAST+، HMMER، minced، خط‌فرمان `datasets` NCBI، sra-tools |
+| `macrel_env` | Macrel (پیش‌بینی اختیاری کاندیداهای پپتید ضدمیکروبی) |
 | `islandpath_env` | IslandPath-DIMOB |
 | `mlst_env` | `mlst` (پین‌شده روی `mlst=2.23.0` — به محدودیت‌ها مراجعه کنید) |
 | `snippy_env` | `snippy` + `snippy-core` (به‌همراه bwa، samtools، bcftools، freebayes، SnpEff 5.0، snp-sites خودش) |
 | `iqtree_env` | `iqtree` نسخهٔ 3.1.3 |
 | `panaroo_env` | `panaroo` نسخهٔ 1.8.0 (زنجیرهٔ وابستگی بزرگ و ترکیبی از Perl+Python — به محدودیت‌ها مراجعه کنید) |
+
+محیط اختیاری Macrel را با دستور `conda create -n macrel_env -c conda-forge -c bioconda macrel` نصب کنید.
 
 برای شبیه‌سازی PFGE (فاز ۱۵) هیچ محیط یا نصب جدیدی لازم نبود: از ماژول `Bio.Restriction` خودِ Biopython استفاده می‌کند (که از فاز ۱۲ برای پارس درخت از قبل نصب بود)، که دیتابیس واقعی مشتق‌شده از REBASE با ۱,۰۸۸ آنزیم برشی واقعی و جایگاه دقیق برش هرکدام را با خودش دارد.
 
@@ -332,6 +341,7 @@ modules/
   standardization/          نرمال‌سازی FASTA/header، تخصیص شناسهٔ ژنوم
   annotation/               wrap کردن Prokka/Bakta، کاتالوگ ژن، annotation عملکردی
   amr/                      AMRFinderPlus، CARD/abricate، جست‌وجوی کلیدواژه‌ای مکانیزم
+  antimicrobial_peptides/  پیش‌بینی کاندیداهای پپتید ضدمیکروبی از contigها با Macrel
   virulence/                VFDB/abricate، IslandPath-DIMOB، مقایسهٔ پروفایل
   toxin_antitoxin/          TADB/BLAST، غربالگری دامنهٔ Pfam-HMM، جفت‌سازی
   defense/                  minced (آرایه‌های CRISPR)، غربالگری دامنهٔ Pfam-HMM برای Cas/R-M، ماتریس پروفایل

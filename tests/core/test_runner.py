@@ -1,3 +1,4 @@
+import gzip
 import json
 from pathlib import Path
 
@@ -6,6 +7,7 @@ import pytest
 import modules.core.runner as runner_module
 from modules.amr.abricate_screen import AbricateScreenResult
 from modules.amr.screen import AMRScreenResult
+from modules.antimicrobial_peptides.screen import AMPScreenResult
 from modules.annotation.annotation_qc import AnnotationQCCriteria
 from modules.annotation.executor import AnnotationRunResult
 from modules.annotation.output_validator import AnnotationValidationResult
@@ -474,6 +476,36 @@ def test_runner_executes_amr_screen_and_writes_outputs(tmp_path: Path, monkeypat
     assert "blaX" in matrix_lines[0]
     report_lines = (amr_dir / "amr_report.tsv").read_text(encoding="utf-8").splitlines()
     assert "BETA-LACTAM" in report_lines[1]
+
+
+def test_runner_executes_antimicrobial_peptide_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project = tmp_path / "demo"
+    config = _write_minimal_project(project)
+
+    def fake_execute_amp_screen(plan, timeout=None):
+        plan.output_file.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(plan.output_file, "wt", encoding="utf-8") as handle:
+            handle.write(
+                "# Macrel version 1.2\n"
+                "Access\tSequence\tAMP_family\tAMP_probability\tHemolytic\tHemolytic_probability\n"
+                "pep1\tMKKLL\tCDP\t0.97\tNonHemo\t0.03\n"
+            )
+        return AMPScreenResult(genome_id=plan.genome_id, returncode=0, stderr="")
+
+    monkeypatch.setattr(runner_module, "execute_amp_screen", fake_execute_amp_screen)
+
+    result = run_existing_project(config, execute_antimicrobial_peptides=True)
+
+    assert result.antimicrobial_peptides_screened == 1
+    assert result.antimicrobial_peptide_candidates_found == 1
+    assert result.antimicrobial_peptides_failed == 0
+
+    amp_root = project / "output" / "antimicrobial_peptides"
+    candidates = (amp_root / "amp_candidates.tsv").read_text(encoding="utf-8").splitlines()
+    assert len(candidates) == 2
+    assert "MKKLL" in candidates[1]
+    summary = (amp_root / "amp_summary.tsv").read_text(encoding="utf-8").splitlines()
+    assert summary[1].split("\t")[1] == "1"
 
 
 def test_runner_writes_amr_association_when_phenotypes_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
