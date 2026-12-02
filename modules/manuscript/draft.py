@@ -1813,6 +1813,9 @@ FIGURE_FOR_SECTION = {
     "Whether each emergence stayed in one country": ("figure2_emergence.svg", 4, "b"),
     "Antibiotic consumption and resistance": ("figure4_consumption.svg", 5, ""),
     "Variants associated beyond population structure": ("figure3_gwas.svg", 6, ""),
+    "Recombination and whether the tree supports these claims": ("figure8_recombination.svg", 9, ""),
+    "Pangenome": ("figure9_pangenome.svg", 10, ""),
+    "Sequence typing": ("figure10_sequence_typing.svg", 11, ""),
 }
 
 # Subsections that describe the collection rather than test anything. They

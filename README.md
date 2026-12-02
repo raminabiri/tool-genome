@@ -69,7 +69,9 @@ Two further real considerations for a large collection specifically, both of whi
 
 ## Optional antimicrobial-peptide prediction
 
-The wizard offers **Antimicrobial Peptide Candidates (Macrel)** as an opt-in stage. It runs Macrel's contig mode directly on standardized genome FASTA files, so annotation is not required. The stage is off by default and needs Macrel installed in the `macrel_env` conda environment (for example: `conda create -n macrel_env -c conda-forge -c bioconda macrel`).
+The interactive wizard and dashboard offer **Antimicrobial Peptide Candidates (Macrel)** as an opt-in stage. It runs Macrel's contig mode directly on standardized genome FASTA files, so annotation is not required. The stage is off by default and needs Macrel installed in the `macrel_env` conda environment (for example: `conda create -n macrel_env -c conda-forge -c bioconda macrel`).
+
+This is an optional software module, separate from the numbered manuscript-roadmap milestones.
 
 Results are written to `output/antimicrobial_peptides/amp_candidates.tsv`, `amp_summary.tsv`, and one compressed Macrel prediction table per genome under `output/antimicrobial_peptides/macrel/`. These are **in-silico predicted candidates**, not experimentally confirmed antimicrobial activity; Macrel also reports a hemolysis prediction.
 

@@ -610,6 +610,139 @@ def figure_protein_lm(project_root: Path, out_dir: Path) -> Path | None:
     return figure.save(out_dir / "figure7_protein_lm.svg", "Loss-of-function calls against phenotype")
 
 
+def figure_recombination(project_root: Path, out_dir: Path) -> Path | None:
+    summary = _rows(project_root / "output" / "recombination" / "recombination_summary.tsv")
+    origins = _rows(project_root / "output" / "recombination" / "origins_vs_recombination.tsv")
+    if not summary or not origins:
+        return None
+
+    result = summary[0]
+    ordered = sorted(origins, key=lambda row: -_int(row.get("carriers_raw")))
+    if not ordered:
+        return None
+
+    changed = sum(row.get("survives") != "survives the correction" for row in ordered)
+    figure = Figure(1040, 480)
+    left = Panel(170, 90, 300, 220)
+    ratio = _float(result.get("r_over_m"))
+    branches = _int(result.get("branches"))
+    ratio_label = f"{ratio:g}" if ratio is not None else "n/a"
+    figure.panel_title(left, "a", f"Recombination signal; r/m {ratio_label} across {branches} branches")
+    fractions = [
+        ("Whole-tree union", 100 * (_float(result.get("recombinant_fraction")) or 0)),
+        ("Median branch", 100 * (_float(result.get("branch_fraction_median")) or 0)),
+        ("Maximum branch", 100 * (_float(result.get("branch_fraction_max")) or 0)),
+    ]
+    _bars(figure, left, fractions, PALETTE[0], "alignment sites (%)", lambda value: f"{value:.2f}%")
+
+    right = Panel(620, 90, 340, 26 * len(ordered))
+    figure.panel_title(
+        right,
+        "b",
+        f"Resistance origins before/after correction; {changed} pattern(s) changed",
+    )
+    max_gains = max(
+        1,
+        *(_int(row.get("gains_raw")) for row in ordered),
+        *(_int(row.get("gains_filtered")) for row in ordered),
+    )
+    to_x = scale((0, max_gains), (right.left, right.right))
+    figure.x_axis(right, to_x, nice_ticks(0, max_gains, 4), "independent gains")
+    for index, row in enumerate(ordered):
+        y = right.top + index * 26 + 13
+        raw = _int(row.get("gains_raw"))
+        filtered = _int(row.get("gains_filtered"))
+        figure.text(right.left - 8, y + 3, row.get("determinant", ""), 8, INK_SOFT, anchor="end")
+        figure.line(to_x(raw), y, to_x(filtered), y, MARK_SOFT, 2)
+        figure.circle(to_x(raw), y, 4, PALETTE[0])
+        figure.circle(to_x(filtered), y, 4, PALETTE[1])
+    figure.legend_row(
+        right.left,
+        right.bottom + 35,
+        [("original tree", PALETTE[0]), ("recombination-filtered tree", PALETTE[1])],
+        gap=190,
+    )
+    return figure.save(out_dir / "figure8_recombination.svg", "Recombination correction")
+
+
+def figure_pangenome(project_root: Path, out_dir: Path) -> Path | None:
+    stats = _rows(project_root / "output" / "pangenomics" / "pangenome_stats.tsv")
+    if not stats:
+        return None
+    counts = [
+        ("Core", _int(stats[0].get("core_genes")), PALETTE[0]),
+        ("Soft core", _int(stats[0].get("soft_core_genes")), PALETTE[1]),
+        ("Shell", _int(stats[0].get("shell_genes")), PALETTE[2]),
+        ("Cloud", _int(stats[0].get("cloud_genes")), PALETTE[3]),
+    ]
+    max_count = max((value for _label, value, _colour in counts), default=0)
+    if max_count == 0:
+        return None
+
+    numbers = {
+        row.get("key", ""): row.get("value", "")
+        for row in _rows(project_root / "output" / "manuscript" / "numbers.tsv")
+    }
+    figure = Figure(1040, 430)
+    left = Panel(145, 90, 390, 240)
+    total = sum(value for _label, value, _colour in counts)
+    figure.panel_title(left, "a", f"Gene-family occupancy; {total} total")
+    to_x = scale((0, max_count), (left.left, left.right - 42))
+    for index, (label, value, colour) in enumerate(counts):
+        y = left.top + index * 52 + 8
+        figure.text(left.left - 10, y + 10, label, 10, INK_SOFT, anchor="end")
+        figure.rect(left.left, y, to_x(value) - left.left, 22, colour, radius=4)
+        figure.text(to_x(value) + 6, y + 15, f"{value:,}", 9, INK_SOFT)
+    figure.line(left.left, left.top, left.left, left.bottom, MARK_SOFT, 1)
+    figure.text(left.left + left.width / 2, left.bottom + 20, "gene families", 10, INK_SOFT,
+                anchor="middle")
+
+    right = Panel(635, 90, 330, 240)
+    figure.panel_title(right, "b", "Singletons: assembly-fragment warning")
+    metrics = (
+        ("Median singleton length", numbers.get("singleton_median_nt"), " nt"),
+        ("Median core-family length", numbers.get("core_median_nt"), " nt"),
+        ("Singletons shorter than 300 nt", numbers.get("singleton_short_pct"), ""),
+        ("Singletons annotated hypothetical", numbers.get("singleton_hypothetical_pct"), ""),
+    )
+    for index, (label, value, suffix) in enumerate(metrics):
+        if not value:
+            continue
+        shown = f"{value}{suffix}" if suffix else (
+            value if value.endswith("%") else f"{value}%"
+        )
+        y = right.top + 34 + index * 43
+        figure.text(right.left, y, label, 9, INK_SOFT)
+        figure.text(right.right, y, shown, 10, INK, anchor="end")
+    return figure.save(out_dir / "figure9_pangenome.svg", "Pangenome occupancy and singleton diagnostics")
+
+
+def figure_sequence_typing(project_root: Path, out_dir: Path) -> Path | None:
+    calls = _rows(project_root / "output" / "typing" / "mlst_calls.tsv")
+    if not calls:
+        return None
+    unresolved = sum(row.get("st", "").strip() in {"", "-", "NA", "None"} for row in calls)
+    assigned = len(calls) - unresolved
+    total = len(calls)
+    high = max(assigned, unresolved, 1)
+    figure = Figure(760, 300)
+    panel = Panel(190, 90, 420, 120)
+    figure.panel_title(panel, "", f"Seven-locus MLST assignment across {total:,} genomes")
+    to_x = scale((0, high), (panel.left, panel.right - 55))
+    for index, (label, value, colour) in enumerate((
+        ("ST assigned", assigned, PALETTE[0]),
+        ("Unresolved", unresolved, MARK_SOFT),
+    )):
+        y = panel.top + index * 48 + 4
+        figure.text(panel.left - 10, y + 12, label, 10, INK_SOFT, anchor="end")
+        figure.rect(panel.left, y, to_x(value) - panel.left, 26, colour, radius=4)
+        figure.text(to_x(value) + 6, y + 17, f"{value:,}", 10, INK_SOFT)
+    figure.line(panel.left, panel.top, panel.left, panel.bottom, MARK_SOFT, 1)
+    figure.text(panel.left + panel.width / 2, panel.bottom + 20, "genomes", 10, INK_SOFT,
+                anchor="middle")
+    return figure.save(out_dir / "figure10_sequence_typing.svg", "Sequence typing results")
+
+
 @dataclass(frozen=True)
 class FigureSummary:
     output_dir: Path
@@ -622,9 +755,19 @@ class FigureSummary:
 def run_figures(project_root: Path) -> FigureSummary:
     """Every figure the project's data supports."""
     out_dir = project_root / "output" / "manuscript" / FIGURE_DIR
-    builders = (figure_tree, figure_dataset, figure_emergence, figure_gwas,
-                figure_consumption, figure_validation, figure_trends,
-                figure_protein_lm)
+    builders = (
+        figure_tree,
+        figure_dataset,
+        figure_emergence,
+        figure_gwas,
+        figure_consumption,
+        figure_validation,
+        figure_trends,
+        figure_protein_lm,
+        figure_recombination,
+        figure_pangenome,
+        figure_sequence_typing,
+    )
     written, skipped = [], []
     for builder in builders:
         try:

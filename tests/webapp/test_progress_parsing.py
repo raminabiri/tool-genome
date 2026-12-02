@@ -43,6 +43,20 @@ def test_latest_phase_progress_returns_none_when_only_qc_lines_exist():
     assert app._latest_phase_progress(lines) is None
 
 
+def test_latest_phase_progress_recognizes_amp_candidate_screening():
+    line = _line("Antimicrobial peptide prediction", 17, 100)
+    assert app._latest_phase_progress([line]) == ("Antimicrobial peptide prediction", 17, 100)
+
+
+def test_amp_phase_is_not_selected_by_default(monkeypatch):
+    monkeypatch.setattr(app.st, "session_state", {})
+
+    selected = app._current_selected_phases()
+
+    assert set(range(1, 19)).issubset(selected)
+    assert 19 not in selected
+
+
 def test_phase_progress_marks_annotation_interrupted_despite_trailing_qc_lines(tmp_path, monkeypatch):
     """End-to-end (for the webapp's own pure logic): phase_progress()
     must report Annotation as "running"/interrupted (not "pending") so
@@ -64,6 +78,29 @@ def test_phase_progress_marks_annotation_interrupted_despite_trailing_qc_lines(t
     assert progress[1]["current"] == 121
     assert progress[1]["total"] == 9480
     assert progress[1]["live"] is False
+
+
+def test_phase_progress_tracks_recombination_manuscript_and_amp_outputs(tmp_path, monkeypatch):
+    output = tmp_path / "output"
+    for relative in (
+        "recombination/recombination_summary.tsv",
+        "manuscript/manuscript.md",
+    ):
+        marker = output / relative
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("complete\n", encoding="utf-8")
+    log_path = output / "logs" / "pipeline.log"
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text(_line("Antimicrobial peptide prediction", 17, 100) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(app, "find_running_pipeline_pid", lambda: None)
+
+    progress = app.phase_progress(tmp_path)
+
+    assert progress[17]["status"] == "done"
+    assert progress[18]["status"] == "done"
+    assert progress[19]["status"] == "running"
+    assert (progress[19]["current"], progress[19]["total"]) == (17, 100)
 
 
 def test_phase_progress_live_run_overrides_a_stale_done_marker(tmp_path, monkeypatch):

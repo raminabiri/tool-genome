@@ -56,6 +56,7 @@ from modules.core.pipeline_phases import (  # noqa: E402
     PHASE_OUTPUT_MARKERS,
     PHASE_SHORT_LABELS,
     PHASE_STATUS_ICON,
+    OPTIONAL_PHASES,
 )
 from modules.core.qc_cache import cache_path as qc_cache_path_for, load_qc_cache  # noqa: E402
 from modules.docx_report import write_docx_report  # noqa: E402
@@ -109,6 +110,7 @@ REQUIRE_LOGIN = False
 APP_DESCRIPTION = (
     "Genomepipe is a modular, organism-agnostic pipeline for bacterial genomic analysis. "
     "It covers quality control, functional annotation, AMR and virulence screening, "
+    "antimicrobial peptide candidate prediction, "
     "toxin-antitoxin and defense systems, mobile elements, variant calling, phylogenomics, "
     "pangenomics, in silico PFGE, and an integrated cross-layer report. "
     "Every analysis is driven by caller-supplied configuration, never hardcoded to one organism."
@@ -120,7 +122,7 @@ APP_DESCRIPTION = (
 # no per-stage special-casing.
 PROGRESS_LINE = re.compile(r"^\S+ [\d:,]+ \| INFO \| (.+?) (\d+)/(\d+):")
 
-# Which of the 13 real pipeline stages each real per-genome log stage
+# Which per-genome log stage belongs to each real pipeline phase
 # name belongs to -- Phylogenomics, Pangenomics, and Integration are
 # single-shot (one tool call / one pure-Python pass), not per-genome
 # loops, so they never appear in a "N/M:" log line (handled separately
@@ -139,9 +141,10 @@ STAGE_TO_PHASE = {
     "Typing": 7,
     "Variant calling": 8,
     "PFGE": 12,
+    "Antimicrobial peptide prediction": 19,
 }
 
-# The rest of the 13-stage data (labels/icons/output-file locations)
+# The rest of the stage data (labels/icons/output-file locations)
 # lives in modules.core.pipeline_phases now -- shared with
 # modules.project_report, which needs the exact same "what output file
 # means this stage is done" facts to write its narrative report. Only
@@ -183,7 +186,7 @@ def _latest_progress(log_lines: list[str]) -> tuple[str, int, int] | None:
 
 def _latest_phase_progress(log_lines: list[str]) -> tuple[str, int, int] | None:
     """Same as _latest_progress, but skips any line whose stage name
-    isn't one of the 13 real phases (i.e. skips "QC" lines). QC is a
+    isn't one of the 19 real phases (i.e. skips "QC" lines). QC is a
     mandatory re-validation pass re-run before EVERY phase, not a phase
     itself -- real bug this fixes: a run that was interrupted during a
     LATER QC re-validation pass (after already having made real,
@@ -200,7 +203,7 @@ def _latest_phase_progress(log_lines: list[str]) -> tuple[str, int, int] | None:
 
 
 def phase_progress(project_root: Path) -> dict[int, dict]:
-    """Per stage (1-13): {"status": "done"/"running"/"pending", "current":
+    """Per stage (1-19): {"status": "done"/"running"/"pending", "current":
     int|None, "total": int|None, "live": bool}, determined from real
     state on disk. "running" means the log's last progress line belongs
     to this stage and its aggregate output marker isn't written yet --
@@ -770,7 +773,7 @@ def render_get_genomes(project_name: str) -> None:
 
 
 def render_qc_validation(project_name: str, project_root: Path) -> None:
-    """QC/standardization isn't one of the 13 phases -- it's a real,
+    """QC/standardization isn't one of the 19 phases -- it's a real,
     mandatory step that runs automatically as the first part of every
     phase call (modules.core.runner). This page is a real status view
     over its own output (the cache and the most recent full report),
@@ -881,7 +884,7 @@ def _render_project_and_status_row(candidates: list[tuple[str, Path, int]]) -> s
 
     # A real process can be alive and genuinely working for several real
     # minutes on NO phase at all: every resume re-validates every discovered
-    # genome (QC, modules.core.qc_pipeline) before any of the 13 phases
+    # genome (QC, modules.core.qc_pipeline) before any of the 19 phases
     # gets to run/resume. That step used to log nothing at all, so this
     # multi-minute (for a real multi-thousand-genome project) window was
     # indistinguishable from a hang -- confirmed as the real cause of a
@@ -957,11 +960,8 @@ def _render_project_and_status_row(candidates: list[tuple[str, Path, int]]) -> s
 
 
 def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
-    """Same tiles as the plain icon grid (still real <a> links to each
-    phase's own page) -- but each one now gets a real checkbox BEFORE
-    its name (the user's own explicit placement request), checked by
-    default. Uncheck whichever phases you don't want included, then hit
-    Run Selected above (see _current_selected_phases)."""
+    """Same tiles as the plain icon grid, with a checkbox before each
+    name. Core phases start checked; optional screens start unchecked."""
     selected: list[int] = []
     items = list(PHASE_SHORT_LABELS.items())
     for row_start in range(0, len(items), _ICONS_PER_ROW):
@@ -969,7 +969,11 @@ def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
         cols = st.columns(_ICONS_PER_ROW)
         for col, (phase_number, label) in zip(cols, row_items):
             with col:
-                if st.checkbox(label, value=True, key=f"select_phase_{phase_number}"):
+                if st.checkbox(
+                    label,
+                    value=phase_number not in OPTIONAL_PHASES,
+                    key=f"select_phase_{phase_number}",
+                ):
                     selected.append(phase_number)
                 prereq_number = PHASE_HARD_PREREQUISITES.get(phase_number)
                 warning = None
@@ -985,10 +989,12 @@ def _current_selected_phases() -> list[int]:
     registers), so Run Selected can be rendered above the checkbox grid
     itself -- Streamlit persists widget state across reruns by key, so
     this reflects the real current selection even before that grid's own
-    st.checkbox() calls run later in the same script pass. `True` is the
-    fallback for the very first render, before any checkbox has ever run
-    -- matches the checkboxes' own `value=True` default."""
-    return [n for n in PHASE_SHORT_LABELS if st.session_state.get(f"select_phase_{n}", True)]
+    st.checkbox() calls run later in the same script pass. The fallback
+    preserves the default selection, leaving optional phases unchecked."""
+    return [
+        n for n in PHASE_SHORT_LABELS
+        if st.session_state.get(f"select_phase_{n}", n not in OPTIONAL_PHASES)
+    ]
 
 
 def render_home(project_name: str, project_root: Path) -> None:
@@ -1014,9 +1020,8 @@ def render_home(project_name: str, project_root: Path) -> None:
     st.divider()
     st.subheader("Run phases")
     st.caption(
-        "Every phase is checked by default. Uncheck any you don't want included, then hit Run "
-        "Selected above -- they run in order, one subprocess, in the same session (only the first "
-        "one pays the real QC re-validation cost; modules.core.qc_cache keeps the rest fast)."
+        "Core phases are checked by default; optional screens are unchecked. Select the stages "
+        "you want, then hit Run Selected above -- they run in order in one subprocess."
     )
     statuses = phase_statuses(project_root)
     _render_phase_selection_grid(statuses)
@@ -1058,6 +1063,12 @@ def render_phase_page(phase_number: int, project_name: str, project_root: Path) 
         unsafe_allow_html=True,
     )
     st.header(PHASE_LABELS[phase_number])
+
+    if phase_number == 19:
+        st.info(
+            "Optional in-silico Macrel screen. It predicts peptide candidates and hemolysis; "
+            "it does not confirm antimicrobial activity. Requires the `macrel_env` conda environment."
+        )
 
     info = phase_progress(project_root)[phase_number]
     _autorefresh_while_live(info["live"], key=f"phase_{phase_number}_autorefresh")

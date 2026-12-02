@@ -3,12 +3,11 @@ project under projects/<name>/ -- names no project itself; it asks which
 one to use.
 
 Unlike run.py (one blocking call), this runs one real pipeline stage per
-run_existing_project call -- 13 stages, one per real analysis module, in
-the same order as the pipeline's own roadmap (see PHASE_LABELS) -- and
-prints that stage's real result before asking to continue. You can
-watch each stage's output before committing more compute to the next,
-and stop/resume across sessions without losing anything already
-computed.
+run_existing_project call -- 18 ordered analysis phases plus optional
+Macrel AMP screening -- and prints that stage's real result before asking
+to continue. You can watch each stage's output before committing more
+compute to the next, and stop/resume across sessions without losing
+anything already computed.
 
 Run from the repository root, inside tmux/screen (this can span many
 sessions over hours-to-days -- an interactive y/N prompt will not
@@ -63,15 +62,9 @@ collection this size on this machine; even at the Complete-Genome
 subset's size on 30GB RAM this is a genuine open question, not a
 guaranteed-to-finish case -- the prompt before it says so again.
 
-Stages NOT included here (documented, not silently dropped): Phase 16
-(comparative/comparison_groups) and the epidemiology stage both need
-several other stages' in-memory matrices/tree in the SAME
-run_existing_project call as a real comparison_groups/epi_metadata
-argument -- see manuscripts/case_study/run_case_study.py for how those
-are computed from this project's real NCBI metadata and wired in for a
-curated subset. Doing that honestly for a full deduplicated collection
-needs its own decision about what grouping/metadata to use and is left
-as a follow-up, not folded in here silently.
+Macrel AMP screening is an opt-in, independent phase. It runs on
+standardized contigs, does not require annotation, and reports
+computational candidates rather than experimentally validated activity.
 """
 
 from __future__ import annotations
@@ -602,6 +595,7 @@ PHASE_LABELS = {
     16: "Protein Language Model (ESM-2)",
     17: "Recombination (Gubbins)",
     18: "Manuscript Draft",
+    19: "Antimicrobial Peptide Candidates (Macrel)",
 }
 
 
@@ -746,6 +740,25 @@ def stage_manuscript(config: Path) -> None:
                   f"{packet.fingerprint}; read {packet.packet_dir / 'README.md'} to review it")
 
 
+def stage_antimicrobial_peptides(config: Path, full_ids: tuple[str, ...]) -> None:
+    """Predict AMP candidates directly from the standardized genome contigs."""
+    print(f"--- Antimicrobial Peptide Candidates (Macrel) -- {len(full_ids)} genomes ---")
+    result = run_existing_project(
+        config,
+        genome_ids=full_ids,
+        cpus=CPUS,
+        execute_antimicrobial_peptides=True,
+        amp_conda_env="macrel_env",
+        reuse_existing_outputs=True,
+    )
+    print(
+        f"AMP screening: {result.antimicrobial_peptides_screened} genome(s), "
+        f"{result.antimicrobial_peptide_candidates_found} candidate(s), "
+        f"{result.antimicrobial_peptides_failed} failure(s); "
+        f"output: {config.parents[1] / 'output' / 'antimicrobial_peptides'}"
+    )
+
+
 def _build_phase_functions(
     config: Path, full_ids: tuple[str, ...], complete_ids: tuple[str, ...], reference_genome_id: str | None
 ) -> dict[int, "callable[[], None]"]:
@@ -768,6 +781,7 @@ def _build_phase_functions(
         16: lambda: stage_protein_lm(config, full_ids),
         17: lambda: stage_recombination(config),
         18: lambda: stage_manuscript(config),
+        19: lambda: stage_antimicrobial_peptides(config, full_ids),
     }
 
 

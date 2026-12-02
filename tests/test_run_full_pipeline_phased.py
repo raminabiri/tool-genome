@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -69,6 +70,12 @@ def _prepare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return project_root
 
 
+def test_runtime_phase_labels_distinguish_recombination_manuscript_and_amp():
+    assert pipeline_module.PHASE_LABELS[17] == "Recombination (Gubbins)"
+    assert pipeline_module.PHASE_LABELS[18] == "Manuscript Draft"
+    assert pipeline_module.PHASE_LABELS[19] == "Antimicrobial Peptide Candidates (Macrel)"
+
+
 def test_run_selected_phases_rejects_an_empty_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _prepare(tmp_path, monkeypatch)
     with pytest.raises(SystemExit, match="No phases selected"):
@@ -136,6 +143,31 @@ def test_stage_phylogeny_runs_snp_sites_inside_snippy_env(tmp_path: Path, monkey
     assert calls[0]["phylogeny_use_snp_sites"] is True
     assert calls[0]["phylogeny_memory_limit"] == "6G"
     assert calls[0]["phylogeny_model"] == "GTR+G4"
+
+
+def test_stage_antimicrobial_peptides_runs_resumably_on_selected_genomes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    calls = []
+    monkeypatch.setattr(
+        pipeline_module,
+        "run_existing_project",
+        lambda config, **kwargs: (
+            calls.append((config, kwargs))
+            or SimpleNamespace(
+                antimicrobial_peptides_screened=2,
+                antimicrobial_peptide_candidates_found=3,
+                antimicrobial_peptides_failed=0,
+            )
+        ),
+    )
+
+    pipeline_module.stage_antimicrobial_peptides(tmp_path / "config" / "project.yaml", ("g1", "g2"))
+
+    assert calls[0][1]["genome_ids"] == ("g1", "g2")
+    assert calls[0][1]["execute_antimicrobial_peptides"] is True
+    assert calls[0][1]["amp_conda_env"] == "macrel_env"
+    assert calls[0][1]["reuse_existing_outputs"] is True
 
 
 def test_pipeline_pid_from_pgrep_ignores_anything_that_merely_mentions_the_script():

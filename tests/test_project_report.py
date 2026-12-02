@@ -29,7 +29,7 @@ def test_collect_report_data_empty_project(tmp_path: Path):
     assert data.download_counts == {}
     assert data.biosample_with_date == 0
     assert data.biosample_with_geo == 0
-    assert len(data.phases) == 17
+    assert len(data.phases) == 19
     assert all(not phase.done for phase in data.phases)
     assert all(phase.output_files == () for phase in data.phases)
 

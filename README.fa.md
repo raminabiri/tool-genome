@@ -71,7 +71,9 @@ cd genomepipe
 
 ## پیش‌بینی اختیاری پپتیدهای ضدمیکروبی
 
-در wizard مرحلهٔ **Antimicrobial Peptide Candidates (Macrel)** به‌صورت اختیاری در دسترس است. این مرحله حالت contig در Macrel را مستقیم روی FASTA استانداردشدهٔ ژنوم اجرا می‌کند، بنابراین به annotation وابسته نیست. به‌طور پیش‌فرض خاموش است و نیاز دارد Macrel در محیط conda با نام `macrel_env` نصب شده باشد؛ برای نمونه: `conda create -n macrel_env -c conda-forge -c bioconda macrel`.
+در wizard تعاملی و داشبورد مرحلهٔ **Antimicrobial Peptide Candidates (Macrel)** به‌صورت اختیاری در دسترس است. این مرحله حالت contig در Macrel را مستقیم روی FASTA استانداردشدهٔ ژنوم اجرا می‌کند، بنابراین به annotation وابسته نیست. به‌طور پیش‌فرض خاموش است و نیاز دارد Macrel در محیط conda با نام `macrel_env` نصب شده باشد؛ برای نمونه: `conda create -n macrel_env -c conda-forge -c bioconda macrel`.
+
+این یک ماژول نرم‌افزاری اختیاری و جدا از شماره‌گذاری milestoneهای نقشهٔ راه مقاله است.
 
 خروجی‌ها در `output/antimicrobial_peptides/amp_candidates.tsv`، `amp_summary.tsv` و یک جدول فشردهٔ پیش‌بینی Macrel برای هر ژنوم در `output/antimicrobial_peptides/macrel/` نوشته می‌شوند. این‌ها **کاندیداهای پیش‌بینی‌شدهٔ محاسباتی** هستند، نه فعالیت ضدمیکروبیِ تاییدشدهٔ آزمایشگاهی؛ Macrel پیش‌بینی همولیز را نیز گزارش می‌کند.
 

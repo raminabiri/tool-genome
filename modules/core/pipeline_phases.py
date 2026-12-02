@@ -1,7 +1,7 @@
-"""Pure, static data describing Genomepipe's 17 real pipeline stages --
+"""Pure, static data describing Genomepipe's 19 real pipeline stages --
 shared by the webapp (live status/progress display) and the narrative
 project-report generator (modules.project_report), so both describe the
-same 17 stages from exactly one place rather than two drifting copies.
+same 19 stages from exactly one place rather than two drifting copies.
 
 Deliberately contains no process-liveness or log-parsing logic (that
 stays in webapp/app.py, which is the only caller that needs "is a
@@ -32,7 +32,9 @@ PHASE_OUTPUT_MARKERS = {
     14: "resistance_emergence/determinant_origins.tsv",
     15: "gwas/gwas_summary.tsv",
     16: "protein_lm/gene_summary.tsv",
-    17: "manuscript/manuscript.md",
+    17: "recombination/recombination_summary.tsv",
+    18: "manuscript/manuscript.md",
+    19: "antimicrobial_peptides/amp_summary.tsv",
 }
 
 # Real output subfolder each stage's own Results section reads from.
@@ -56,7 +58,9 @@ PHASE_OUTPUT_DIRS = {
     14: ("resistance_emergence",),
     15: ("gwas",),
     16: ("protein_lm",),
-    17: ("manuscript",),
+    17: ("recombination",),
+    18: ("manuscript",),
+    19: ("antimicrobial_peptides",),
 }
 
 # Short display names for the webapp's icon grid -- PHASE_LABELS
@@ -79,7 +83,9 @@ PHASE_SHORT_LABELS = {
     14: "Resistance Emergence",
     15: "GWAS",
     16: "Protein LM",
-    17: "Manuscript",
+    17: "Recombination",
+    18: "Manuscript",
+    19: "AMP Candidates",
 }
 
 # One icon per stage, picked to match what it actually does.
@@ -100,26 +106,24 @@ PHASE_ICONS = {
     14: "🔁",  # Resistance emergence -- repeated (convergent) origins on the tree
     15: "🎯",  # GWAS -- pinpointing associated genes
     16: "🤖",  # Protein language model -- AI scoring of mutations
-    17: "📝",  # Manuscript -- the draft written from the other stages' output
+    17: "🧬",  # Recombination -- imported sequence in the core genome
+    18: "📝",  # Manuscript -- the draft written from the other stages' output
+    19: "🧫",  # AMP candidates -- predicted peptide candidates
 }
 
 PHASE_STATUS_ICON = {"done": "✅", "running": "🟡", "pending": "⬜"}
 
-# Stages that produce an empty or skipped result -- not a crash, just
-# nothing real to show -- without a specific earlier stage's real output
-# already on disk. Most stages only *benefit* from Annotation having run
-# (e.g. AMR's core AMRFinderPlus/CARD screening works standalone; only
-# its extra mechanism-keyword layer needs the gene catalog) rather than
-# strictly requiring it, so only the two genuinely hard, all-or-nothing
-# dependencies are listed: Phylogenomics needs Variant Calling's real
-# core-genome alignment, and Pangenomics needs 2+ real annotated genomes.
+OPTIONAL_PHASES = frozenset({19})
+
+# Stages whose output is empty or skipped without a required earlier result.
 PHASE_HARD_PREREQUISITES = {
     9: 8,   # Phylogenomics <- Variant Calling
     11: 1,  # Pangenomics <- Annotation
     14: 9,  # Resistance emergence <- Phylogenomics (tree)
     15: 9,  # GWAS <- Phylogenomics (tree); unitigs come from the assemblies
     16: 2,  # Protein LM <- AMR Genomics (mutation catalog genes)
+    17: 9,  # Recombination <- Phylogenomics (tree and core alignment)
     # The draft needs at least one stage's real numbers to describe; AMR is
     # the earliest stage whose output every section of it reads.
-    17: 2,  # Manuscript <- AMR Genomics
+    18: 2,  # Manuscript <- AMR Genomics
 }

@@ -110,3 +110,68 @@ def test_tree_figure_needs_both_a_tree_and_determinants(tmp_path):
          [[f"g{i}", "rrl_A2143G", "resistant", "MACROLIDE", "established", "G"] for i in (0, 1, 5)])
     path = fig.figure_tree(root, root / "figures")
     assert path is not None and "rrl_A2143G" in path.read_text()
+
+
+def test_recombination_figure_compares_branch_signal_and_origins(tmp_path):
+    root = _project(tmp_path)
+    _tsv(
+        root / "output" / "recombination" / "recombination_summary.tsv",
+        ["recombinant_fraction", "branch_fraction_median", "branch_fraction_max", "r_over_m", "branches"],
+        [["0.80", "0.0013", "0.15", "0.024", "797"]],
+    )
+    _tsv(
+        root / "output" / "recombination" / "origins_vs_recombination.tsv",
+        ["determinant", "carriers_raw", "gains_raw", "gains_filtered", "survives"],
+        [["gyrA_D91G", "14", "13", "13", "survives the correction"]],
+    )
+
+    path = fig.figure_recombination(root, root / "figures")
+
+    assert path is not None
+    body = path.read_text()
+    assert "r/m 0.024" in body
+    assert "gyrA_D91G" in body
+    assert "recombination-filtered tree" in body
+
+
+def test_pangenome_figure_shows_occupancy_and_singleton_diagnostics(tmp_path):
+    root = _project(tmp_path)
+    _tsv(
+        root / "output" / "pangenomics" / "pangenome_stats.tsv",
+        ["core_genes", "soft_core_genes", "shell_genes", "cloud_genes"],
+        [["10", "2", "3", "20"]],
+    )
+    _tsv(
+        root / "output" / "manuscript" / "numbers.tsv",
+        ["key", "value", "source"],
+        [
+            ["singleton_median_nt", "254", "gene_presence_absence.csv"],
+            ["core_median_nt", "856", "gene_presence_absence.csv"],
+            ["singleton_short_pct", "58.6%", "gene_presence_absence.csv"],
+            ["singleton_hypothetical_pct", "81.2%", "gene_presence_absence.csv"],
+        ],
+    )
+
+    path = fig.figure_pangenome(root, root / "figures")
+
+    assert path is not None
+    body = path.read_text()
+    assert "Cloud" in body
+    assert "58.6%" in body
+    assert "81.2%" in body
+
+
+def test_sequence_typing_figure_distinguishes_assigned_and_unresolved(tmp_path):
+    root = _project(tmp_path)
+    _tsv(
+        root / "output" / "typing" / "mlst_calls.tsv",
+        ["genome_id", "st"],
+        [["g1", "123"], ["g2", "-"], ["g3", "456"]],
+    )
+
+    path = fig.figure_sequence_typing(root, root / "figures")
+
+    assert path is not None
+    body = path.read_text()
+    assert "ST assigned" in body and "Unresolved" in body
+    assert ">2<" in body and ">1<" in body

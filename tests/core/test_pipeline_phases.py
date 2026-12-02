@@ -5,15 +5,29 @@ from modules.core.pipeline_phases import (
     PHASE_OUTPUT_MARKERS,
     PHASE_SHORT_LABELS,
     PHASE_STATUS_ICON,
+    OPTIONAL_PHASES,
 )
 
 
-def test_all_17_stages_present_and_consistent():
-    expected = set(range(1, 18))
+def test_all_19_stages_present_and_consistent():
+    expected = set(range(1, 20))
     assert set(PHASE_OUTPUT_MARKERS) == expected
     assert set(PHASE_OUTPUT_DIRS) == expected
     assert set(PHASE_SHORT_LABELS) == expected
     assert set(PHASE_ICONS) == expected
+
+
+def test_recombination_manuscript_and_amp_markers_match_runtime_phases():
+    assert PHASE_OUTPUT_MARKERS[17] == "recombination/recombination_summary.tsv"
+    assert PHASE_OUTPUT_MARKERS[18] == "manuscript/manuscript.md"
+    assert PHASE_OUTPUT_MARKERS[19] == "antimicrobial_peptides/amp_summary.tsv"
+    assert PHASE_SHORT_LABELS[17] == "Recombination"
+    assert PHASE_SHORT_LABELS[18] == "Manuscript"
+    assert PHASE_SHORT_LABELS[19] == "AMP Candidates"
+
+
+def test_amp_screen_is_optional_in_the_dashboard():
+    assert OPTIONAL_PHASES == frozenset({19})
 
 
 def test_hard_prerequisites_reference_real_phase_numbers():
