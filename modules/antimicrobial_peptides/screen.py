@@ -38,6 +38,7 @@ def plan_amp_screen(genome_id: str, fasta: Path, config: AMPScreenConfig) -> AMP
         str(fasta),
         "--output",
         str(config.output_root),
+        "--force",
         "--outtag",
         genome_id,
     ]

@@ -803,25 +803,39 @@ def regenerate_project_report(project_root: Path) -> None:
         print(f"(could not regenerate the project report: {exc})")
 
 
+def pipeline_pid_from_argv(
+    pid: int, argv: list[str], current_pid: int, script: str = "run_full_pipeline_phased.py"
+) -> int | None:
+    """Return a real Python process running ``script``, not a shell mentioning it."""
+    if pid == current_pid or not argv or not Path(argv[0]).name.startswith("python"):
+        return None
+    script_name = Path(script).name
+    if any(Path(argument).name == script_name for argument in argv[1:]):
+        return pid
+    return None
+
+
 def pipeline_pid_from_pgrep(output: str, current_pid: int,
                             script: str = "run_full_pipeline_phased.py") -> int | None:
-    """The first real pipeline process in `pgrep -af` output.
+    """Find a matching process from ``pgrep -af`` output using its real argv.
 
-    A pattern match on the whole command line also catches anything that
-    merely mentions the script: the shell that launched this process, an
-    editor, a grep. A real run is a python interpreter with the script as
-    one of its arguments, so that is what is required here -- otherwise a
-    phase started from a terminal refuses to run because the very command
-    line that started it matched."""
+    pgrep joins argv with spaces, which is ambiguous when the interpreter or
+    script path itself contains spaces. Read each candidate's NUL-delimited
+    /proc cmdline instead of splitting that display string.
+    """
     for line in output.splitlines():
-        pid, _, cmdline = line.strip().partition(" ")
-        if not pid.isdigit() or int(pid) == current_pid:
+        pid_text, _, _ = line.strip().partition(" ")
+        if not pid_text.isdigit() or int(pid_text) == current_pid:
             continue
-        parts = cmdline.split()
-        if not parts or not Path(parts[0]).name.startswith("python"):
+        pid = int(pid_text)
+        try:
+            raw_argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except OSError:
             continue
-        if any(part.endswith(script) for part in parts[1:]):
-            return int(pid)
+        argv = [os.fsdecode(argument) for argument in raw_argv if argument]
+        found = pipeline_pid_from_argv(pid, argv, current_pid, script)
+        if found is not None:
+            return found
     return None
 
 

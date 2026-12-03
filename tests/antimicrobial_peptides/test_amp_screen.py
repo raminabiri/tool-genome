@@ -13,6 +13,7 @@ def test_plan_amp_screen_builds_macrel_contigs_command(tmp_path: Path):
 
     assert plan.command[:3] == ("macrel", "contigs", "--fasta")
     assert str(fasta) in plan.command
+    assert "--force" in plan.command
     assert plan.command[-2:] == ("--outtag", "G001")
     assert plan.output_file == tmp_path / "amp" / "G001.prediction.gz"
 
