@@ -35,7 +35,8 @@ from modules.annotation.annotation_qc import (
     AnnotationQCCriteria,
     assess_annotation_quality,
 )
-from modules.annotation.gene_catalog import build_gene_catalog, write_gene_catalog
+from modules.annotation.gene_catalog import build_gene_catalog, write_gene_catalog, parse_gff_genes
+from modules.annotation.streaming import stream_annotation_outputs
 from modules.annotation.functional_annotation import (
     build_functional_annotations,
     write_functional_annotations,
@@ -1128,37 +1129,47 @@ def run_existing_project(
             summary_file,
         )
 
-        gene_catalog = build_gene_catalog(
-            tuple(summary_rows),
-            gene_catalog_feature_types,
-        )
-        gene_catalog_entries = len(gene_catalog)
+        if execute_plasmid_hgt:
+            # Plasmid/HGT needs the whole catalog in memory (high RAM on large projects).
+            gene_catalog = build_gene_catalog(
+                tuple(summary_rows),
+                gene_catalog_feature_types,
+            )
+            gene_catalog_entries = len(gene_catalog)
 
-        write_gene_catalog(
-            gene_catalog,
-            annotation_root / "gene_catalog.tsv",
-        )
+            write_gene_catalog(
+                gene_catalog,
+                annotation_root / "gene_catalog.tsv",
+            )
 
-        functional_annotations = build_functional_annotations(
-            tuple(summary_rows),
-            gene_catalog_feature_types,
-        )
-        functional_annotation_entries = len(functional_annotations)
+            functional_annotations = build_functional_annotations(
+                tuple(summary_rows),
+                gene_catalog_feature_types,
+            )
+            functional_annotation_entries = len(functional_annotations)
 
-        write_functional_annotations(
-            functional_annotations,
-            annotation_root / "functional_annotation.tsv",
-        )
+            write_functional_annotations(
+                functional_annotations,
+                annotation_root / "functional_annotation.tsv",
+            )
 
-        functional_category_summaries = build_functional_category_summaries(
-            functional_annotations
-        )
-        functional_category_genomes = len(functional_category_summaries)
+            functional_category_summaries = build_functional_category_summaries(
+                functional_annotations
+            )
+            functional_category_genomes = len(functional_category_summaries)
 
-        write_functional_category_summary(
-            functional_category_summaries,
-            annotation_root / "functional_category_summary.tsv",
-        )
+            write_functional_category_summary(
+                functional_category_summaries,
+                annotation_root / "functional_category_summary.tsv",
+            )
+        else:
+            (
+                gene_catalog_entries,
+                functional_annotation_entries,
+                functional_category_genomes,
+            ) = stream_annotation_outputs(
+                tuple(summary_rows), gene_catalog_feature_types, annotation_root
+            )
 
     # -------------------------------------------------
     # 14. AMR screening (opt-in)
@@ -1292,7 +1303,16 @@ def run_existing_project(
         # (Phase 4, broadened): catches genes annotated with a recognizable
         # resistance-mechanism product description even when no curated
         # database flags them. Needs annotation to have run.
-        mechanism_hits = screen_gene_catalog_for_mechanisms(gene_catalog)
+        if gene_catalog:
+            mechanism_hits = screen_gene_catalog_for_mechanisms(gene_catalog)
+        else:
+            mechanism_hits = tuple(
+                hit
+                for row in summary_rows
+                for hit in screen_gene_catalog_for_mechanisms(
+                    parse_gff_genes(row.genome_id, row.gff_path, gene_catalog_feature_types)
+                )
+            )
         mechanism_hits_found = len(mechanism_hits)
         write_mechanism_hits(mechanism_hits, amr_root / "mechanism_hits.tsv")
 
@@ -1496,6 +1516,7 @@ def run_existing_project(
         )
 
         protein_path_by_genome = {row.genome_id: row.protein_path for row in summary_rows}
+        gff_path_by_genome = {row.genome_id: row.gff_path for row in summary_rows}
         any_protein_available = any(
             protein_path_by_genome.get(result.genome_id) is not None
             and protein_path_by_genome[result.genome_id].is_file()
@@ -1539,7 +1560,12 @@ def run_existing_project(
                 pfam_returncode = step_reuse.run(pfam_plan.output_file, lambda: execute_pfam_ta_screen(pfam_plan))
                 pfam_domtblout = pfam_plan.output_file if pfam_returncode == 0 else None
                 pfam_hits = parse_pfam_ta_domtblout(result.genome_id, pfam_domtblout, ta_pfam_max_evalue)
-                pfam_ta_hits = resolve_pfam_hits_to_ta_hits(pfam_hits, gene_catalog)
+                pfam_ta_hits = resolve_pfam_hits_to_ta_hits(
+                    pfam_hits,
+                    gene_catalog or parse_gff_genes(
+                        result.genome_id, gff_path_by_genome.get(result.genome_id), gene_catalog_feature_types
+                    ),
+                )
                 all_ta_hits.extend(pfam_ta_hits)
                 pfam_hit_count = len(pfam_ta_hits)
 
