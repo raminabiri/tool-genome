@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BAKTA_FULL_DB_PATH = ROOT / "tools" / "bakta_db" / "extracted" / "db"
 # The light DB lives outside the repo by default; override per machine.
 BAKTA_LIGHT_DB_PATH = Path(
-    os.environ.get("GENOMEPIPE_BAKTA_LIGHT_DB", "/data/1/databases/bakta_db_light/db-light")
+    os.environ.get("GENOMEPIPE_BAKTA_LIGHT_DB", ROOT.parent / "databases" / "bakta_db_light" / "db-light")
 )
 
 DEFAULT_MODE = "bakta_light"

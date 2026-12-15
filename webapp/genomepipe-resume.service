@@ -7,10 +7,10 @@ Description=Genomepipe: resume interrupted pipeline runs after boot
 
 [Service]
 Type=oneshot
-WorkingDirectory=/data/1/genomepipe
+WorkingDirectory=/media/ubuntu/Local Disk/Genoms/genomepipe
 # Give mounts and the desktop a minute to settle before a heavy run starts.
 ExecStartPre=/bin/sleep 60
-ExecStart=/data/1/genomepipe/.venv/bin/python /data/1/genomepipe/webapp/launcher.py resume
+ExecStart="/media/ubuntu/Local Disk/Genoms/genomepipe/.venv/bin/python" "/media/ubuntu/Local Disk/Genoms/genomepipe/webapp/launcher.py" resume
 
 [Install]
 WantedBy=default.target

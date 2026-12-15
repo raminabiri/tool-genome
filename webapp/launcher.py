@@ -60,7 +60,7 @@ def capped_launch_command(command: list[str], unit: str, log_path: Path, record:
         # into the same memory wall.
         "-p", "OOMPolicy=continue",
         "-p", "StartLimitIntervalSec=6h", "-p", f"StartLimitBurst={RESTART_BURST}",
-        "-p", f"ExecStopPost={sys.executable} {Path(__file__).resolve()} finish {record}",
+        "-p", f'ExecStopPost="{sys.executable}" "{Path(__file__).resolve()}" finish "{record}"',
         f"--working-directory={ROOT}",
         "-p", f"StandardOutput=append:{log_path}", "-p", f"StandardError=append:{log_path}",
         *command,

@@ -94,6 +94,11 @@ from modules.qc.assembly_classification import (  # noqa: E402
 from modules.qc.duplicates import select_non_redundant_genome_ids  # noqa: E402
 from modules.qc.input_manager import GenomeInputManager  # noqa: E402
 from modules.annotation.modes import AnnotationMode, load_annotation_mode  # noqa: E402
+# conda and the genomepipe_tools env must be on PATH (a run started from the app icon has no conda)
+import os as _os
+_extra = ["/home/ubuntu/miniforge3/bin", "/home/ubuntu/miniforge3/envs/genomepipe_tools/bin"]
+_parts = _os.environ.get("PATH", "").split(":")
+_os.environ["PATH"] = ":".join(_parts + [x for x in _extra if x not in _parts])
 from modules.amr.amrfinder_support import resolve_amrfinder_database, resolve_amrfinder_organism  # noqa: E402
 from modules.amr.point_mutations import catalog_dir_for, load_catalog  # noqa: E402
 from modules.epidemiology.resistance_trends import run_resistance_trends  # noqa: E402

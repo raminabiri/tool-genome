@@ -19,7 +19,7 @@ LOG_FILE="/tmp/genomepipe_webapp.log"
 cd "$REPO_ROOT"
 
 if ! curl -s -o /dev/null "$URL"; then
-    nohup "$REPO_ROOT/.venv/bin/python3" -m streamlit run "$REPO_ROOT/webapp/app.py" \
+    nohup "$HOME/genomepipe-venv/bin/python3" -m streamlit run "$REPO_ROOT/webapp/app.py" \
         --server.headless true --server.port "$PORT" > "$LOG_FILE" 2>&1 &
     disown
 

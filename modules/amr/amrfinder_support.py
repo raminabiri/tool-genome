@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Checked in order; first one that holds an AMRFinderPlus database wins.
 DEFAULT_DATABASE_CANDIDATES = (
-    Path("/data/1/databases/bakta_db_light/db-light/amrfinderplus-db/latest"),
+    REPO_ROOT.parent / "databases" / "bakta_db_light" / "db-light" / "amrfinderplus-db" / "latest",
     REPO_ROOT / "tools" / "bakta_db" / "extracted" / "db" / "amrfinderplus-db" / "latest",
     Path.home() / "miniforge3" / "envs" / "genomepipe_tools" / "share" / "amrfinderplus" / "data" / "latest",
 )

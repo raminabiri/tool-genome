@@ -1521,6 +1521,11 @@ def _resolve_view() -> str:
     return st.session_state.get("view", "home")
 
 
+@st.cache_data(ttl=300, show_spinner="Scanning projects...")
+def _cached_candidates():
+    return _discover_project_candidates()
+
+
 def main() -> None:
     st.set_page_config(page_title="Genomepipe", page_icon="🧬", layout="wide")
     _inject_page_css()
@@ -1528,7 +1533,7 @@ def main() -> None:
     if REQUIRE_LOGIN and not _login_gate():
         st.stop()
 
-    candidates = [c for c in _discover_project_candidates() if c[2] > 0]
+    candidates = [c for c in _cached_candidates() if c[2] > 0]
     view = _resolve_view()
 
     # Get Genomes creates/points a project at real data itself -- it does

@@ -20,9 +20,12 @@ class GenomeInputManager:
     def discover(self) -> tuple[GenomeInput, ...]:
         if not self.genome_root.exists():
             return ()
+        import os
         files = sorted(
-            path for path in self.genome_root.rglob("*")
-            if path.is_file() and path.suffix.lower() in SUPPORTED_GENOME_SUFFIXES
+            Path(dirpath) / name
+            for dirpath, _dirs, names in os.walk(self.genome_root)
+            for name in names
+            if os.path.splitext(name)[1].lower() in SUPPORTED_GENOME_SUFFIXES
         )
         return tuple(GenomeInput(path=path, genome_id=path.stem) for path in files)
 
