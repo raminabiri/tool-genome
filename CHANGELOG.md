@@ -5,3 +5,8 @@
 - Exclude local environments and editor backups from the source distribution.
 
 پوشه‌های قدیمی بدون تغییر باقی می‌مانند. اتصال مسیرهای جداگانه در نصب تازه اختیاری است.
+
+## 1.5.0-rc.1
+- Add sidebar navigation, SVG shortcuts, adaptive colors, live host usage, elapsed time, stage completion and read-only run history.
+- Bind new dashboard installs to localhost.
+نوار کناری، نمایش مصرف منابع، زمان اجرا و تاریخچهٔ خواندنی به داشبورد اضافه شد.

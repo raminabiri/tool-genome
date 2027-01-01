@@ -74,6 +74,7 @@ from modules.project_report import collect_report_data, write_narrative_report  
 from modules.qc.input_manager import GenomeInputManager  # noqa: E402
 from get_genomes import find_running_download_pid  # noqa: E402
 from modules.epidemiology.resistance_emergence import CONSUMPTION_FILE  # noqa: E402
+import workspace
 from launcher import (  # noqa: E402
     PHASE_MEMORY_MAX,
     PHASE_UNIT_PREFIX,
@@ -633,6 +634,7 @@ def _icon_link(icon: str, label: str, view: str, warning: str | None = None) -> 
     #    three separate stacked elements rather than one real card).
     #    <span> and <br> are inline/phrasing content, which sanitizers
     #    reliably allow nested inside <a>.
+    icon = workspace.icon(view, icon)
     parts = [f'<span class="gp-icon-glyph">{icon}</span>', "<br>", f'<span class="gp-icon-label">{label}</span>']
     if warning:
         parts.append("<br>")
@@ -856,7 +858,7 @@ def _render_project_and_status_row(candidates: list[tuple[str, Path, int]]) -> s
     every real project with real genomes, remembering the last one
     picked across reruns via session_state."""
     new_col, existing_col, status_col = st.columns(3)
-    _label = '<div style="color:#C7D2E3; font-size:1.05rem; margin-bottom:0.3rem;">{}</div>'
+    _label = '<div style="color:var(--text-color); font-size:1.05rem; margin-bottom:0.3rem;">{}</div>'
 
     with new_col:
         st.markdown(_label.format("New Project"), unsafe_allow_html=True)
@@ -1131,6 +1133,7 @@ def render_working(project_root: Path) -> None:
         st.rerun()
 
     statuses = phase_statuses(project_root)
+    workspace.progress(statuses, find_running_pipeline_pid())
     phase_items = list(PHASE_LABELS.items())
     for row_start in range(0, len(phase_items), _ICONS_PER_ROW):
         row_items = phase_items[row_start:row_start + _ICONS_PER_ROW]
@@ -1425,17 +1428,11 @@ def render_help() -> None:
 
 
 def _inject_page_css() -> None:
-    # config.toml sets a flat backgroundColor (Streamlit's theme system
-    # has no gradient option) -- this layers a multi-shade blue gradient
-    # on top of it. Also styles .gp-icon-link (see _icon_link) so a real
-    # <a href> looks like the old icon button, big glyph over a smaller
-    # label -- real links, not JS-only buttons, so the browser's own
-    # right-click menu (open in new tab/window, copy link, ...) works.
     st.markdown(
         """
         <style>
         .stApp {
-            background: linear-gradient(160deg, #060B18 0%, #0B1B33 35%, #123258 70%, #163C66 100%);
+            background: radial-gradient(ellipse at top right, #159b9112, transparent 55%), var(--background-color);
         }
         .gp-icon-link {
             display: flex;
@@ -1462,7 +1459,7 @@ def _inject_page_css() -> None:
         }
         .gp-icon-label {
             font-size: 0.85rem;
-            color: #FAFAFA;
+            color: var(--text-color);
         }
         .gp-icon-warning {
             font-size: 0.68rem;
@@ -1470,7 +1467,7 @@ def _inject_page_css() -> None:
         }
         .gp-app-description {
             font-size: 1.05rem;
-            color: #C7D2E3;
+            color: var(--text-color);
             line-height: 1.5;
             margin-bottom: 0.5rem;
         }
@@ -1479,7 +1476,7 @@ def _inject_page_css() -> None:
             border-left: 4px solid #3B82F6;
             border-radius: 6px;
             padding: 0.9rem 1rem;
-            color: #FFFFFF;
+            color: var(--text-color);
             font-size: 0.95rem;
             display: flex;
             align-items: center;
@@ -1491,7 +1488,7 @@ def _inject_page_css() -> None:
             border-left: 4px solid #3B82F6;
             border-radius: 6px;
             padding: 0.9rem 1rem;
-            color: #FFFFFF;
+            color: var(--text-color);
             font-size: 0.95rem;
             font-weight: 600;
             display: flex;
@@ -1504,6 +1501,10 @@ def _inject_page_css() -> None:
         .gp-status-box-link:hover {
             background: rgba(59, 130, 246, 0.22);
         }
+        .gp-icon-link:focus-visible { outline: 3px solid #209d96; }
+        .gp-icon-link { min-height: 108px; border-radius: 16px; border-color: #209d9655; }
+        .gp-icon-link:hover { background: #209d9618; border-color: #209d96; }
+        [data-testid="stSidebar"] button { border-radius: 10px; }
         </style>
         """,
         unsafe_allow_html=True,
@@ -1534,12 +1535,19 @@ def main() -> None:
     if REQUIRE_LOGIN and not _login_gate():
         st.stop()
 
+    workspace.navigation()
     candidates = [c for c in _cached_candidates() if c[2] > 0]
     view = _resolve_view()
 
     # Get Genomes creates/points a project at real data itself -- it does
     # not need an existing project selected first, so it must stay
     # reachable even before any project has real genomes yet.
+    if view == "portfolio":
+        workspace.portfolio(candidates)
+        return
+    if view == "storage":
+        workspace.storage()
+        return
     if view == "table_audit":
         from table_audit.panel import render
         _top_bar()
