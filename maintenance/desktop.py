@@ -36,7 +36,9 @@ StartupNotify=false
 """, encoding="utf8")
         dest.chmod(0o755)
         if folder == desk:
-            subprocess.run(["gio","set",str(dest),"metadata::trusted","true"],check=True)
+            gio = "/usr/bin/gio" if Path("/usr/bin/gio").is_file() else shutil.which("gio")
+            if not gio or subprocess.run([gio,"set",str(dest),"metadata::trusted","true"]).returncode:
+                print("Right-click the desktop shortcut and choose Allow Launching.")
     print("Previous launchers:", backup)
 
 
