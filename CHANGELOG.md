@@ -19,3 +19,7 @@
 - Preserve local input path handling and TSV viewer changes. Add bilingual release guides, dashboard CI, Linux dependency snapshot and synthetic inventory benchmark.
 - No new statistical or biological analysis was validated by these interface tests.
 تغییرات محلی مسیر ورودی و خواندن جدول، راهنمای دوزبانه، آزمون خودکار و سنجش روی دادهٔ ساختگی ثبت شد.
+
+## 2.0.0-rc.3
+- Add Persian and English onboarding, project shortcuts, folder selection, confirmed project links and tool previews before a project is loaded.
+صفحهٔ شروع دوزبانه، انتخاب پوشه، اتصال پروژه با تأیید کاربر و نمایش ابزارها پیش از باز کردن پروژه اضافه شد.

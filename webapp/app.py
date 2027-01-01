@@ -75,6 +75,7 @@ from modules.qc.input_manager import GenomeInputManager  # noqa: E402
 from get_genomes import find_running_download_pid  # noqa: E402
 from modules.epidemiology.resistance_emergence import CONSUMPTION_FILE  # noqa: E402
 import workspace
+import start_page as start
 from launcher import (  # noqa: E402
     PHASE_MEMORY_MAX,
     PHASE_UNIT_PREFIX,
@@ -634,12 +635,17 @@ def _icon_link(icon: str, label: str, view: str, warning: str | None = None) -> 
     #    three separate stacked elements rather than one real card).
     #    <span> and <br> are inline/phrasing content, which sanitizers
     #    reliably allow nested inside <a>.
+    hint = label
+    if view.startswith("phase_"):
+        fa,desc,en = start.TEXT[int(view.split("_")[1])-1]
+        hint = start.tr(en,desc)
     icon = workspace.icon(view, icon)
     parts = [f'<span class="gp-icon-glyph">{icon}</span>', "<br>", f'<span class="gp-icon-label">{label}</span>']
     if warning:
         parts.append("<br>")
         parts.append(f'<span class="gp-icon-warning">{warning}</span>')
-    html = f'<a href="?view={view}" target="_self" class="gp-icon-link">' + "".join(parts) + "</a>"
+    lang = start.tr("en", "fa")
+    html = f'<a title="{hint}" href="?view={view}&amp;lang={lang}" target="_self" class="gp-icon-link">' + "".join(parts) + "</a>"
     st.markdown(html, unsafe_allow_html=True)
 
 
@@ -717,7 +723,7 @@ def render_get_genomes(project_name: str) -> None:
     pipeline stage, with its own real safety guard: refuses to touch a
     project's config while any pipeline run is active against it."""
     _top_bar()
-    st.header("📥 Get Genomes")
+    st.header(start.tr("New project · Get Genomes", "پروژهٔ جدید"))
 
     pipeline_pid = find_running_pipeline_pid()
     download_pid = find_running_download_pid()
@@ -732,23 +738,24 @@ def render_get_genomes(project_name: str) -> None:
         st.info(f"A download is already in progress (PID {download_pid}). Check back shortly.")
         return
 
-    mode = st.radio("Source", ["💻 Local folder (already on this server)", "🌐 Download from a public database"])
+    mode = st.radio(start.tr("Source","منبع"), [start.tr("💻 Local folder (already on this server)","💻 پوشهٔ محلی"), start.tr("🌐 Download from a public database","🌐 دانلود از پایگاه عمومی")])
 
-    new_project_name = st.text_input("Project name", value=project_name)
-    organism = st.text_input("Organism", placeholder='e.g. "Helicobacter pylori"')
+    new_project_name = st.text_input(start.tr("Project name","نام پروژه"), value=project_name)
+    organism = st.text_input(start.tr("Organism","نام ارگانیسم"), placeholder='e.g. "Helicobacter pylori"')
 
     if mode.startswith("💻"):
-        path_text = st.text_input("Folder path on this server")
-        if st.button("🔍 Scan"):
+        folder = start.browser("new_input_dir")
+        path_text = str(folder) if folder and folder != Path.home() else ""
+        if st.button(start.tr("🔍 Scan","🔍 بررسی پوشه")):
             if path_text and Path(path_text).is_dir():
                 count = len(GenomeInputManager(Path(path_text)).discover())
                 st.success(f"Found {count} real genome file(s) at that path.")
             else:
                 st.error("Not a real directory on this server.")
 
-        force = st.checkbox("Allow repointing an existing project's input (overwrites its current data path)")
+        force = st.checkbox(start.tr("Allow repointing an existing project's input (overwrites its current data path)", "اجازهٔ تغییر مسیر ورودی پروژهٔ موجود (مسیر فعلی جایگزین می‌شود)"))
 
-        if st.button("▶ Use this folder", disabled=not (organism and path_text)):
+        if st.button(start.tr("▶ Use this folder","انتخاب این پوشه"), disabled=not (organism and path_text and new_project_name.strip())):
             command = [
                 sys.executable, str(GET_GENOMES_SCRIPT),
                 "--project", new_project_name, "--organism", organism,
@@ -1443,7 +1450,7 @@ def render_ml_prediction(project_name: str, project_root: Path) -> None:
 
 def render_help() -> None:
     st.header("📖 Help")
-    readme_path = ROOT / "README.md"
+    readme_path = ROOT / start.tr("README.md","README.fa.md")
     if readme_path.is_file():
         st.markdown(readme_path.read_text(encoding="utf-8"))
     else:
@@ -1558,6 +1565,7 @@ def main() -> None:
     if REQUIRE_LOGIN and not _login_gate():
         st.stop()
 
+    start.language()
     workspace.navigation()
     candidates = [c for c in _cached_candidates() if c[2] > 0]
     view = _resolve_view()
@@ -1565,6 +1573,11 @@ def main() -> None:
     # Get Genomes creates/points a project at real data itself -- it does
     # not need an existing project selected first, so it must stay
     # reachable even before any project has real genomes yet.
+    if view in ("open_project","import_project"):
+        if "linked" in st.session_state:
+            st.success(start.tr("Project linked: ", "پروژه متصل شد: ") + st.session_state.pop("linked"))
+        start.choose(view, candidates, PROJECTS_ROOT, _cached_candidates.clear)
+        return
     if view == "portfolio":
         workspace.portfolio(candidates)
         return
@@ -1578,17 +1591,18 @@ def main() -> None:
         return
 
     if view == "get_genomes":
-        default_name = candidates[0][0] if candidates else ""
+        default_name = ""
         render_get_genomes(default_name)
         return
 
+    if view == "help":
+        render_help()
+        return
     if not candidates:
-        st.info("No project with real genomes yet.")
-        _top_bar()
-        st.write("Use Get Genomes to add one.")
-        _icon_link("📥", "Get Genomes", "get_genomes")
-        _icon_link("📋", "Table Audit", "table_audit")
-        st.stop()
+        start.welcome(True, PHASE_ICONS, PHASE_SHORT_LABELS)
+        return
+    if view == "home":
+        start.welcome(False, PHASE_ICONS, PHASE_SHORT_LABELS)
 
     _top_bar()
     st.markdown(f'<div class="gp-app-description">{APP_DESCRIPTION}</div>', unsafe_allow_html=True)

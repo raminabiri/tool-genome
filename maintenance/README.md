@@ -2,6 +2,8 @@
 
 Test target: Linux x86-64, Python 3.12, Git and venv. In Windows use Ubuntu 24.04 in WSL2 with storage inside the Linux filesystem. On macOS the independent CSV audit runs in Python. Use a Linux VM for managed installations. The commands below start in a checkout of release/publication-v2. Use a filesystem supporting symlinks, Unix permissions and executable files. Never use sudo to run the manager.
 
+On the home screen, choose English, then Import previous project. Browse to the folder containing config/project.yaml. Confirm only trusted projects. Linking leaves data in place. Later writes affect the original project. Use Open existing project for registered folders.
+
 ## Install
 
 Choose a new location outside the source tree. Installation uses the committed revision. Uncommitted changes are excluded.

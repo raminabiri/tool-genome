@@ -41,3 +41,29 @@ class Dashboard(unittest.TestCase):
         run_button().click().run()
         self.assertFalse(app.exception)
         self.assertEqual(len(app.get("download_button")), 2)
+
+    def test_empty_workspace(self):
+        app = AppTest.from_file(APP, default_timeout=25)
+        app.query_params["lang"] = "en"
+        app.run()
+        self.assertTrue(any("gp-tile" in block.value and "Annotation" in block.value for block in app.markdown))
+        app.button(key="start_import_project").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.text_input(key="import_dir"))
+
+    def test_link_preserves_original_and_conflicts(self):
+        from webapp.start_page import register
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root/"projects"
+            first = root/"one"/"demo"
+            other = root/"two"/"demo"
+            for item in (first,other):
+                (item/"config").mkdir(parents=True)
+                (item/"config/project.yaml").write_text("project: {organism: sample}")
+            link = register(base,first)
+            self.assertEqual(link.resolve(),first)
+            self.assertEqual(register(base,first),link)
+            with self.assertRaises(FileExistsError):
+                register(base,other)
+            self.assertEqual(link.resolve(),first)

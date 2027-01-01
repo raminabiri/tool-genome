@@ -1,6 +1,6 @@
 # Genomepipe
 
-**2.0.0-rc.2 · Evaluation build** · [Installation, updates, storage and rollback](maintenance/README.md) · [Changes](CHANGELOG.md)
+**2.0.0-rc.3 · Evaluation build** · [Installation, updates, storage and rollback](maintenance/README.md) · [Changes](CHANGELOG.md)
 
 [فارسی (RTL)](README.fa.md)
 

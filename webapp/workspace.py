@@ -47,19 +47,22 @@ def meters():
 
 
 def navigation():
+    from start_page import tr
+    translations = {"home":"صفحهٔ اصلی","portfolio":"پروژه‌ها و تاریخچه","table_audit":"بررسی جدول",
+                    "working":"فعالیت‌ها","storage":"فضای ذخیره‌سازی و نسخه‌ها","settings":"تنظیمات پروژه","help":"راهنما"}
     with st.sidebar:
         st.title("Genomepipe")
         st.caption("WORKSPACE  /  " + (ROOT / "VERSION").read_text().strip())
         for view, label in [("home", "Overview"), ("portfolio", "Projects & history"),
                             ("table_audit", "Table audit"), ("working", "Activity"),
-                            ("storage", "Storage & updates"), ("settings", "Settings")]:
-            if st.button(label, key="nav_"+view, width="stretch"):
+                            ("storage", "Storage & updates"), ("settings", "Settings"), ("help","Help")]:
+            if st.button(tr(label,translations[view]), key="nav_"+view, width="stretch"):
                 st.query_params["view"] = view
                 st.session_state["view"] = view
                 st.rerun()
         st.divider()
         meters()
-        st.caption("Light / dark mode · Settings → Theme in the Streamlit menu")
+        st.caption(tr("Light / dark mode · Settings → Theme", "حالت روشن یا تیره از منوی Settings → Theme"))
 
 
 def history(db):
