@@ -250,7 +250,7 @@ def compute_or_load_genome_selection(project_root: Path) -> tuple[tuple[str, ...
         return _load_ids(non_redundant_file), _load_ids(complete_ids_file)
 
     print("Computing real genome selection (GCA/GCF dedup + assembly-level classification)...")
-    genomes = GenomeInputManager(project_root / "input" / "genomes").discover()
+    genomes = GenomeInputManager(build_context(project_root / "config" / "project.yaml").input_root).discover()
     print(f"  discovered: {len(genomes)} real genome files")
 
     non_redundant_ids = select_non_redundant_genome_ids(genomes)

@@ -2,6 +2,8 @@
 
 # جینوم‌پایپ (Genomepipe)
 
+**نسخهٔ آزمایشی ۲** · [نصب، مسیرها، به‌روزرسانی و بازگشت](maintenance/README.fa.md) · [تغییرات](CHANGELOG.md)
+
 [English (LTR)](README.md)
 
 ## دانلود و اجرای داشبورد
@@ -14,7 +16,7 @@
 sudo apt update
 sudo apt install -y git python3 python3-venv
 DEST="$HOME/Genomepipe"
-git clone --branch feature/table-audit https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+git clone --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt -r webapp/requirements.txt
 .venv/bin/python -m streamlit run webapp/app.py --server.address 127.0.0.1
@@ -36,7 +38,7 @@ wsl --install -d Ubuntu-24.04
 
 ~~~bash
 DEST="$HOME/Genomepipe"
-git clone --branch feature/table-audit https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+git clone --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
 python3.12 -m venv .venv
 .venv/bin/python -m table_audit.audit table_audit/inventory.csv sample-report --key item --consistent color
 ~~~

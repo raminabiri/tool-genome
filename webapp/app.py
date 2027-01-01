@@ -13,7 +13,7 @@ detects a run started the plain terminal way, before this UI ever
 touched it. Run it in a second terminal, independent of any pipeline
 run already going:
 
-    .venv/bin/streamlit run webapp/app.py
+    .venv/bin/python -m streamlit run webapp/app.py
 
 Then open the URL it prints (usually http://localhost:8501).
 """
@@ -657,6 +657,29 @@ def _top_bar() -> None:
         )
 
 
+def _read_tsv_robust(path: Path) -> pd.DataFrame:
+    """Read a result TSV. Handles Bakta-style files whose first lines are
+    '#...' comments and whose header line itself starts with '#'."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    if not lines or not lines[0].startswith("#"):
+        return pd.read_csv(path, sep="\t")
+    header = None
+    rows = []
+    for ln in lines:
+        if ln.startswith("#"):
+            if "\t" in ln:
+                header = ln.lstrip("#").split("\t")
+            continue
+        if ln.strip():
+            rows.append(ln.split("\t"))
+    if header is None:
+        return pd.read_csv(path, sep="\t", comment="#")
+    width = len(header)
+    rows = [(r + [""] * width)[:width] for r in rows]
+    return pd.DataFrame(rows, columns=header)
+
+
 def _render_results(output_root: Path, dirs: tuple[str, ...]) -> None:
     st.subheader("Results")
     tsv_files: list[Path] = []
@@ -674,7 +697,7 @@ def _render_results(output_root: Path, dirs: tuple[str, ...]) -> None:
     chosen_path = output_root / chosen_label
 
     try:
-        df = pd.read_csv(chosen_path, sep="\t")
+        df = _read_tsv_robust(chosen_path)
     except Exception as exc:  # noqa: BLE001 -- surfaced directly to the user, not swallowed
         st.error(f"Error reading file: {exc}")
         return

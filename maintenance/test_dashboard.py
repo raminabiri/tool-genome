@@ -1,7 +1,10 @@
+import importlib.util
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+if any(importlib.util.find_spec(m) is None for m in ("streamlit", "psutil", "streamlit_autorefresh")):
+    raise unittest.SkipTest("Install webapp/requirements.txt for dashboard tests")
 from streamlit.testing.v1 import AppTest
 from webapp.workspace import history
 

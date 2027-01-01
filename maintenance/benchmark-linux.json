@@ -1,0 +1,14 @@
+{
+  "python": "3.12.3",
+  "system": "Linux",
+  "architecture": "x86_64",
+  "wall_seconds": [
+    0.0549,
+    0.0564,
+    0.0545,
+    0.0541,
+    0.054
+  ],
+  "max_rss_KiB": 20076,
+  "child_cpu_s": 0.273
+}

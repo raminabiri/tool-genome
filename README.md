@@ -1,5 +1,7 @@
 # Genomepipe
 
+**2.0.0-rc.2 · Evaluation build** · [Installation, updates, storage and rollback](maintenance/README.md) · [Changes](CHANGELOG.md)
+
 [فارسی (RTL)](README.fa.md)
 
 ## Download and run the dashboard
@@ -12,7 +14,7 @@ Use Git and Python 3.11 or 3.12 with venv. Choose a new, empty destination. Thes
 sudo apt update
 sudo apt install -y git python3 python3-venv
 DEST="$HOME/Genomepipe"
-git clone --branch feature/table-audit https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+git clone --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt -r webapp/requirements.txt
 .venv/bin/python -m streamlit run webapp/app.py --server.address 127.0.0.1
@@ -34,7 +36,7 @@ Install Git and Python 3.12 first. Only the standalone audit is documented for n
 
 ~~~bash
 DEST="$HOME/Genomepipe"
-git clone --branch feature/table-audit https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+git clone --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
 python3.12 -m venv .venv
 .venv/bin/python -m table_audit.audit table_audit/inventory.csv sample-report --key item --consistent color
 ~~~

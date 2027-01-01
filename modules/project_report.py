@@ -17,6 +17,8 @@ is now the single shared source both pull from).
 
 from __future__ import annotations
 
+from modules.core.config import build_context
+
 import csv
 from dataclasses import dataclass
 from pathlib import Path
@@ -91,7 +93,8 @@ def _biosample_coverage(genome_dir: Path) -> tuple[int, int]:
 
 
 def collect_report_data(project_root: Path) -> ProjectReportData:
-    genome_dir = project_root / "input" / "genomes"
+    _cfg = project_root / "config" / "project.yaml"
+    genome_dir = build_context(_cfg).input_root if _cfg.is_file() else project_root / "input" / "genomes"
     output_root = project_root / "output"
 
     genomes = GenomeInputManager(genome_dir).discover()

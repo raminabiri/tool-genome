@@ -14,3 +14,8 @@
 ## 2.0.0-rc.1
 - Add isolated installation, revision comparison, settings snapshots, rollback, health checks and preview-only cache cleanup by default.
 نصب مجزا، مقایسهٔ نسخه، پشتیبان تنظیمات، بازگشت به نسخهٔ قبل و پیش‌نمایش پاک‌سازی کش اضافه شد.
+
+## 2.0.0-rc.2
+- Preserve local input path handling and TSV viewer changes. Add bilingual release guides, dashboard CI, Linux dependency snapshot and synthetic inventory benchmark.
+- No new statistical or biological analysis was validated by these interface tests.
+تغییرات محلی مسیر ورودی و خواندن جدول، راهنمای دوزبانه، آزمون خودکار و سنجش روی دادهٔ ساختگی ثبت شد.
