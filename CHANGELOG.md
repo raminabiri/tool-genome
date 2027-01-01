@@ -23,3 +23,6 @@
 ## 2.0.0-rc.3
 - Add Persian and English onboarding, project shortcuts, folder selection, confirmed project links and tool previews before a project is loaded.
 صفحهٔ شروع دوزبانه، انتخاب پوشه، اتصال پروژه با تأیید کاربر و نمایش ابزارها پیش از باز کردن پروژه اضافه شد.
+
+## 2.0.0-rc.4
+- Use English throughout the dashboard, including the start page, folder browser, help and sidebar. Remove the language selector.

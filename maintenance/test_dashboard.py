@@ -44,7 +44,6 @@ class Dashboard(unittest.TestCase):
 
     def test_empty_workspace(self):
         app = AppTest.from_file(APP, default_timeout=25)
-        app.query_params["lang"] = "en"
         app.run()
         self.assertTrue(any("gp-tile" in block.value and "Annotation" in block.value for block in app.markdown))
         app.button(key="start_import_project").click().run()
@@ -67,3 +66,14 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 register(base,other)
             self.assertEqual(link.resolve(),first)
+
+    def test_english_interface_on_legacy_links(self):
+        for view in ("home", "open_project", "import_project", "get_genomes", "help"):
+            app = AppTest.from_file(APP, default_timeout=25)
+            app.query_params.update({"lang": "fa", "view": view})
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.get("segmented_control"))
+            self.assertEqual(app.button(key="nav_home").label, "Overview")
+            for item in app.button:
+                self.assertNotRegex(item.label, r"[\u0600-\u06ff]")
