@@ -58,3 +58,9 @@ manuscripts/
 
 # Project handoff notes hold project results -- data, not pipeline code.
 PROGRESS.md
+
+.venv.*/
+.claude/
+*.bak*
+/Limosilactobacillus_
+/gp-local/
