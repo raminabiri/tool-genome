@@ -35,3 +35,9 @@
 ## 2.0.0-rc.6
 - Document installation, restarts, updates and automatic project YAML generation in English and Persian.
 - Use a local serif font stack for the dashboard while retaining monospace code and paths.
+
+## 2.0.0-rc.7
+- Add an on-demand local launcher and a stable Linux desktop icon for managed installations.
+- Show the optional ML page before Manuscript. Defer the draft until the end of selected runs.
+- Add Project review, table-based report plugins, project table selection, HTML and ZIP export.
+- Record stage accounting and show median elapsed times by version when available.

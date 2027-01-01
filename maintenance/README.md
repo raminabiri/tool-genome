@@ -52,3 +52,23 @@ The lock file records the tested Python environment on Linux x86-64 with Python 
 Click a blue tool to select it. Click a green checkmarked tool to remove it. Save selection stores the list in config/dashboard-tools.json in the project. This is independent of Run Selected. A saved project list takes priority over the start-page draft. Use the draft button to switch. Open individual results under Tool details. Prerequisites are shown separately.
 
 New project → Projects directory lists folders missing config/project.yaml. For files elsewhere use Local folder. Enter the organism, verify the project name, and choose Create project. The supported input extensions are .fa, .fna and .fasta, uncompressed. Use a separate folder per collection. A project folder containing input/genomes, input or genomes can receive its configuration in place under the projects directory. Flat directories keep inputs separate from a newly registered workspace. Loose files immediately under projects are linked as one group only after confirmation. Review the list before creating that group. Keep linked paths available. Registration does not launch a run or check biological contents.
+
+## Local desktop and reporting
+
+For a managed Ubuntu installation, run from the active release:
+
+    cd "$HOME/Genomepipe-app/current"
+    .venv/bin/python -m maintenance.desktop
+    bash launch_webapp.sh
+
+The installer backs up the previous Genomepipe desktop and application menu entries. The launcher uses the current managed version. It starts the loopback service on demand and opens http://genomepipe.localhost:8513/ in the default browser. The fallback URL is http://127.0.0.1:8513/. Closing a tab leaves the service running. Before switching releases, stop the service with `systemctl --user stop genomepipe-dashboard.service` when no work is active. Reopen the shortcut after the switch. For direct Git installs the launch script uses the checkout's own .venv. The managed desktop installer expects the default installation directory.
+
+**Project review** reads saved summary files. Input counts refer to discovered files. The saved ID list, QC statuses and integrated table can have different modification dates. Timestamps and header-only checks flag items for inspection. Confirm every conclusion before publication. The offline HTML report contains expandable sections. The ZIP includes HTML, JSON and checksums. Draft and provenance attachments are opt-in and could contain local paths or private information.
+
+**Plugin Manager** toggles report sections and defines count-only table reports. Export JSON definitions to reuse in another session. No uploaded program is executed. Database versions are reported only from available local VERSION or version.txt files. Recorded tool versions come from the manuscript inventory. Neither proves the specific database release used in a historical analysis.
+
+**Table audit** accepts an upload or selection from the current project. The menu lists summary tables at the project root and within input and output to one directory below them. Per-assembly GCA/GCF filenames are excluded. The in-memory chooser limit is 50 MiB.
+
+**Stage accounting** in output/logs/stage_usage.jsonl covers new runner invocations. CPU seconds include waited-for child processes. Memory is a sampled sum of process RSS, which can miss short peaks or count shared pages more than once. Project review groups successful returns by release. Do not infer differences in software performance across unequal workloads.
+
+**Manuscript** stays stage 18 for compatibility and runs last in a selected batch. ML is optional and manual. Review existing ML reports before the draft. Selecting a draft does not train a model or incorporate model predictions automatically.

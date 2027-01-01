@@ -68,10 +68,21 @@ def picker(root, labels, icons, descriptions, defaults, warnings=None):
             st.success("Saved for this project.")
         except (OSError,ValueError) as error:
             st.error(str(error))
+    from maintenance.usage import report_last
     with st.container(key="toolgrid"):
-        for idx,n in enumerate(labels):
+        tiles = report_last(labels)
+        if root and 18 in tiles:
+            tiles.insert(tiles.index(18), None)
+        for idx,n in enumerate(tiles):
             if idx % 4 == 0:
                 row = st.columns(4,gap="small")
+            if n is None:
+                if row[idx%4].button("🧠 ML Prediction · optional", key="optional_ml", width="stretch",
+                                    help="Separate page. Opening it does not run a model."):
+                    st.session_state.view = "ml_prediction"
+                    st.query_params["view"] = "ml_prediction"
+                    st.rerun()
+                continue
             on = n in selected
             updated = [m for m in labels if (m in selected) != (m == n)]
             note = (warnings or {}).get(n,"")

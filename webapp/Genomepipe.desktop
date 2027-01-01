@@ -2,8 +2,8 @@
 Type=Application
 Name=Genomepipe
 Comment=Bacterial genomics pipeline dashboard
-Exec="/media/ubuntu/Local Disk3/Genoms/genomepipe/launch_webapp.sh"
-Icon=/media/ubuntu/Local Disk3/Genoms/genomepipe/webapp/assets/icon.png
+Exec=/bin/bash -c "exec /bin/bash \$HOME/Genomepipe-app/current/launch_webapp.sh"
+Icon=applications-science
 Terminal=false
 Categories=Science;Biology;
-StartupNotify=true
+StartupNotify=false

@@ -13,7 +13,7 @@ APP = str(Path(__file__).resolve().parents[1]/"webapp/app.py")
 
 class Dashboard(unittest.TestCase):
     def test_views(self):
-        for view in ("storage", "portfolio", "home"):
+        for view in ("storage", "portfolio", "home", "review", "plugins"):
             a = AppTest.from_file(APP, default_timeout=25)
             a.query_params["view"] = view
             a.run()

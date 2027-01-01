@@ -939,7 +939,7 @@ def _render_project_and_status_row(candidates: list[tuple[str, Path, int]]) -> s
             )
         else:
             done_count = sum(1 for info in progress.values() if info["status"] == "done")
-            status_text = f"{done_count}/{len(progress)} stages complete. Nothing currently in progress."
+            status_text = f"{done_count}/{len(progress)} output markers found. Nothing currently in progress."
         st.markdown(f'<div class="gp-status-box">{status_text}</div>', unsafe_allow_html=True)
 
     if interrupted_stage is not None:
@@ -986,12 +986,18 @@ def render_home(project_name: str, project_root: Path) -> None:
                if n in warnings and PHASE_HARD_PREREQUISITES[n] not in selected_phases]
     if missing:
         st.warning("Missing prerequisites: " + " | ".join(missing))
+    if 18 in selected_phases:
+        st.caption("Manuscript runs last. Optional ML is a separate review step. Existing ML outputs are not automatically incorporated into the draft.")
+        if not list((project_root/"output/ml_prediction").glob("*/summary.txt")):
+            st.caption("No saved ML summaries for this project.")
+    if st.button("Project review & publication package",icon=":material/assignment:"):
+        start.go("review")
     saved_reference = _load_saved_reference(project_root)
     if 8 in selected_phases and not saved_reference:
         st.info("Variant Calling needs a saved reference and will be skipped.")
     running_pid = find_running_pipeline_pid()
     if st.button(
-        "▶ Run Selected", type="primary", disabled=not selected_phases or (selected_phases == [8] and not saved_reference) or running_pid is not None,
+        "▶ Run Selected", type="primary", disabled=not selected_phases or bool(missing) or (selected_phases == [8] and not saved_reference) or running_pid is not None,
     ):
         phases_to_run = [p for p in selected_phases if p != 8 or saved_reference]
         _report_launch(_run_phases(project_name, phases_to_run, saved_reference))
@@ -1006,7 +1012,7 @@ def render_home(project_name: str, project_root: Path) -> None:
         _render_icon_grid([(PHASE_ICONS[n],label,f"phase_{n}") for n,label in PHASE_SHORT_LABELS.items()])
 
     st.divider()
-    _render_icon_grid([("📄", "Report", "report"), ("🧠", "ML Prediction", "ml_prediction"),
+    _render_icon_grid([("📄", "Report", "report"),
                        ("📋", "Table Audit", "table_audit")])
 
     st.divider()
@@ -1336,7 +1342,7 @@ def _render_ml_result(target_dir: Path) -> None:
 
 def render_ml_prediction(project_name: str, project_root: Path) -> None:
     """Genotype -> phenotype prediction (modules.ml_prediction), built on
-    Phase 17's real integrated data. Real phenotype labels ALWAYS come
+    the saved Integration data. Real phenotype labels ALWAYS come
     from a file the user uploads here -- whatever "target" name is
     picked (AMR resistance, virulence potential, or anything else) is
     just a label for organizing results; this page cannot invent or
@@ -1344,7 +1350,7 @@ def render_ml_prediction(project_name: str, project_root: Path) -> None:
     st.header("🧠 ML Prediction")
     st.caption(
         "Beyond the audited roadmap. Trains a genotype→phenotype classifier on this project's "
-        "real Phase 17 integrated data -- but only once you supply real phenotype labels below "
+        "real Integration data -- but only once you supply real phenotype labels below "
         "(drug susceptibility, virulence potential, outbreak risk, or anything else you have real "
         "records for). Nothing here fetches or invents labels."
     )
@@ -1525,6 +1531,10 @@ def main() -> None:
             st.success("Project linked: " + st.session_state.pop("linked"))
         start.choose(view, candidates, PROJECTS_ROOT, _cached_candidates.clear)
         return
+    if view in ("review", "plugins"):
+        from webapp.reviews import render as render_review
+        render_review(candidates, manager=view == "plugins")
+        return
     if view == "portfolio":
         workspace.portfolio(candidates)
         return
@@ -1534,7 +1544,7 @@ def main() -> None:
     if view == "table_audit":
         from table_audit.panel import render
         _top_bar()
-        render()
+        render(candidates)
         return
 
     if view == "get_genomes":

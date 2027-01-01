@@ -1,8 +1,10 @@
 # Genomepipe
 
-**2.0.0-rc.6 · Evaluation build** · [Installation, updates, storage and rollback](maintenance/README.md) · [Changes](CHANGELOG.md)
+**2.0.0-rc.7 · Evaluation build** · [Installation, updates, storage and rollback](maintenance/README.md) · [Changes](CHANGELOG.md)
 
 [Persian documentation](README.fa.md)
+[Local dashboard](http://genomepipe.localhost:8513/) · [Desktop, Project review and report plugins](maintenance/README.md#local-desktop-and-reporting)
+
 
 ## Download and install Genomepipe
 

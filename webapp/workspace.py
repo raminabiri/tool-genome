@@ -51,10 +51,14 @@ def navigation():
         st.title("Genomepipe")
         st.caption("WORKSPACE  /  " + (ROOT / "VERSION").read_text().strip())
         for view, label in [("home", "Overview"), ("portfolio", "Projects & history"),
+                            ("review", "Project review"), ("plugins", "Plugin Manager"),
                             ("table_audit", "Table audit"), ("working", "Activity"),
                             ("storage", "Storage & updates"), ("settings", "Settings"), ("help","Help")]:
             if st.button(label, key="nav_"+view, width="stretch"):
-                st.query_params["view"] = view
+                if view == "home":
+                    st.query_params.clear()
+                else:
+                    st.query_params["view"] = view
                 st.session_state["view"] = view
                 st.rerun()
         st.divider()
@@ -125,3 +129,6 @@ def storage():
         except (OSError, subprocess.SubprocessError):
             st.warning("Could not check GitHub. Check connectivity and the Git installation.")
     st.caption("For updates and rollback see maintenance/README.md. Stop the dashboard first.")
+    st.subheader("Local dashboard")
+    st.code("http://genomepipe.localhost:8513/",language=None)
+    st.caption("Desktop shortcut · Genomepipe. If your browser does not resolve this name, use http://127.0.0.1:8513/.")

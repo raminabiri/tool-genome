@@ -81,6 +81,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+from maintenance.usage import measure, report_last
 from modules.core.config import ConfigError, build_context  # noqa: E402
 from modules.core.runner import run_existing_project  # noqa: E402
 from modules.docx_report import write_docx_report  # noqa: E402
@@ -951,7 +952,8 @@ def run_single_phase_noninteractive(
     full_ids, complete_ids = compute_or_load_genome_selection(project_root)
     phase_functions = _build_phase_functions(config, full_ids, complete_ids, reference_genome_id)
     print(f"Project: {project_root.name} | {PHASE_LABELS[phase]}")
-    phase_functions[phase]()
+    with measure(project_root, PHASE_LABELS[phase]):
+        phase_functions[phase]()
     regenerate_project_report(project_root)
 
 
@@ -959,7 +961,7 @@ def run_selected_phases_noninteractive(
     project_name: str, phases: list[int], reference_genome_id: str | None
 ) -> None:
     """Entry point for --project/--phases (plural): runs exactly the
-    given phases, in ascending order, in ONE process -- for the webapp's
+    given phases, with the manuscript last, in ONE process -- for the webapp's
     per-phase checkboxes (default: every phase checked; unchecking one
     excludes it from this run). Each phase still gets its own real
     run_existing_project call underneath (unchanged from --phase), so
@@ -993,10 +995,11 @@ def run_selected_phases_noninteractive(
     full_ids, complete_ids = compute_or_load_genome_selection(project_root)
     phase_functions = _build_phase_functions(config, full_ids, complete_ids, reference_genome_id)
     print(f"Project: {project_root.name} | {len(phases)} selected phase(s): "
-          f"{', '.join(PHASE_LABELS[p] for p in sorted(phases))}")
-    for phase in sorted(phases):
+          f"{', '.join(PHASE_LABELS[p] for p in report_last(phases))}")
+    for phase in report_last(phases):
         print(f"--- {PHASE_LABELS[phase]} ---")
-        phase_functions[phase]()
+        with measure(project_root, PHASE_LABELS[phase]):
+            phase_functions[phase]()
         regenerate_project_report(project_root)
 
 
@@ -1049,12 +1052,13 @@ def main() -> None:
     phase_functions = _build_phase_functions(config, full_ids, complete_ids, reference_genome_id)
     print(f"\n{len(phase_functions)} phases total. You will be asked before each one starts.\n")
 
-    for index in sorted(phase_functions):
+    for index in report_last(phase_functions):
         if index > 1:
             if not _confirm(f"ادامه بده {PHASE_LABELS[index]}؟ / Continue to {PHASE_LABELS[index]}?"):
                 print("Stopped by user. Re-run this script later to pick up from here.")
                 return
-        phase_functions[index]()
+        with measure(project_root, PHASE_LABELS[index]):
+            phase_functions[index]()
         regenerate_project_report(project_root)
 
     print(f"All {len(phase_functions)} stages complete.")

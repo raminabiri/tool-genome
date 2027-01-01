@@ -2,9 +2,11 @@
 
 # جینوم‌پایپ (Genomepipe)
 
-**نسخهٔ آزمایشی 2.0.0-rc.6** · [نصب، مسیرها، به‌روزرسانی و بازگشت](maintenance/README.fa.md) · [تغییرات](CHANGELOG.md)
+**نسخهٔ آزمایشی 2.0.0-rc.7** · [نصب، مسیرها، به‌روزرسانی و بازگشت](maintenance/README.fa.md) · [تغییرات](CHANGELOG.md)
 
 [English (LTR)](README.md)
+[داشبورد محلی](http://genomepipe.localhost:8513/) · [میان‌بر و گزارش‌ها](maintenance/README.fa.md#میانبر-و-گزارشها)
+
 
 ## دانلود و نصب Genomepipe
 
