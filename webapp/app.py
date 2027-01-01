@@ -1027,7 +1027,8 @@ def render_home(project_name: str, project_root: Path) -> None:
     _render_phase_selection_grid(statuses)
 
     st.divider()
-    _render_icon_grid([("📄", "Report", "report"), ("🧠", "ML Prediction", "ml_prediction")])
+    _render_icon_grid([("📄", "Report", "report"), ("🧠", "ML Prediction", "ml_prediction"),
+                       ("📋", "Table Audit", "table_audit")])
 
     st.divider()
     _render_icon_grid([("⏳", "Working", "working"), ("⚙️", "Settings", "settings"), ("📖", "Help", "help")])
@@ -1539,6 +1540,12 @@ def main() -> None:
     # Get Genomes creates/points a project at real data itself -- it does
     # not need an existing project selected first, so it must stay
     # reachable even before any project has real genomes yet.
+    if view == "table_audit":
+        from table_audit.panel import render
+        _top_bar()
+        render()
+        return
+
     if view == "get_genomes":
         default_name = candidates[0][0] if candidates else ""
         render_get_genomes(default_name)
@@ -1549,6 +1556,7 @@ def main() -> None:
         _top_bar()
         st.write("Use Get Genomes to add one.")
         _icon_link("📥", "Get Genomes", "get_genomes")
+        _icon_link("📋", "Table Audit", "table_audit")
         st.stop()
 
     _top_bar()

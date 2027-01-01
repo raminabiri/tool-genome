@@ -4,6 +4,52 @@
 
 [English (LTR)](README.md)
 
+## دانلود و اجرای داشبورد
+
+گیت و پایتون ۳٫۱۱ یا ۳٫۱۲ همراه با venv لازم‌اند. مسیر مقصد را به پوشه‌ای جدید تغییر دهید. این دستورات داشبورد و ابزار بررسی جدول را نصب می‌کنند. ابزارهای خارجی تحلیل و پایگاه‌های داده به نصب جداگانه روی لینوکس نیاز دارند.
+
+### Linux (Ubuntu 24.04)
+
+~~~bash
+sudo apt update
+sudo apt install -y git python3 python3-venv
+DEST="$HOME/Genomepipe"
+git clone --branch feature/table-audit https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r webapp/requirements.txt
+.venv/bin/python -m streamlit run webapp/app.py --server.address 127.0.0.1
+~~~
+
+آدرس محلی نمایش‌داده‌شده را باز کنید. از 📋 Table Audit فایل CSV یا TSV با کدگذاری UTF-8 را بارگذاری کنید. تیک Confirm table audit را بزنید و Run Table Audit را انتخاب کنید. گزارش‌های JSON و Markdown را پیش از خروج دانلود کنید. پردازش روی سرور داشبورد انجام می‌شود.
+
+### Windows 11 (WSL2)
+
+در پاورشل با دسترسی مدیر اجرا کنید. در صورت درخواست سیستم را راه‌اندازی مجدد کنید. سپس اوبونتو را باز کنید، کاربر لینوکس را بسازید و مراحل لینوکس را انجام دهید.
+
+~~~powershell
+wsl --install -d Ubuntu-24.04
+~~~
+
+### macOS
+
+ابتدا Git و Python 3.12 را نصب کنید. دستورات بومی مک برای ابزار مستقل بررسی جدول هستند. برای داشبورد مراحل لینوکس را داخل ماشین مجازی لینوکس اجرا کنید.
+
+~~~bash
+DEST="$HOME/Genomepipe"
+git clone --branch feature/table-audit https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+python3.12 -m venv .venv
+.venv/bin/python -m table_audit.audit table_audit/inventory.csv sample-report --key item --consistent color
+~~~
+
+### به‌روزرسانی
+
+فقط در پوشهٔ نصب و پس از اطمینان از نبود تغییرات محلی به‌روزرسانی کنید. از داده‌های خارج از گیت جداگانه پشتیبان بگیرید. پس از به‌روزرسانی داشبورد دستور نصب وابستگی‌ها را تکرار کنید.
+
+~~~bash
+git status --short
+git pull --ff-only
+~~~
+
 جینوم‌پایپ یک پایپلاین ماژولار و **مستقل از گونهٔ باکتری** برای تحلیل ژنومیک باکتری‌هاست: شامل کنترل کیفیت و استانداردسازی، annotation عملکردی، و مجموعه‌ای رو‌به‌گسترش از تحلیل‌های بعدی (مقاومت آنتی‌بیوتیکی، ویرولانس، سیستم‌های توکسین-آنتی‌توکسین و ماژول‌های بیشتر طبق roadmap زیر). این پایپلاین **روی ژنوم‌های واقعی Helicobacter pylori توسعه و اعتبارسنجی شده است**؛ با این حال، خودِ کد هیچ‌جا منطق مخصوص یک ارگانیسم ندارد — هر تحلیل با تنظیمات ورودی (رشتهٔ نام ارگانیسم، انتخاب ابزار، آستانه‌ها) هدایت می‌شود، به‌طوری‌که همان کد بدون هیچ تغییری برای هر گونهٔ باکتری دیگری هم اجرا می‌شود.
 
 > **وضعیت فعلی**: فازهای ۱ تا ۹ و ۱۰ تا ۱۸ از [roadmap](#roadmap) تکمیل و با داده واقعی تایید شده‌اند (به‌جز زیرفاز cgMLST در فاز ۹ — به محدودیت‌ها مراجعه کنید). فازهای ۱۹ و ۲۰ باقی مانده‌اند. این سند پس از تکمیل هر فاز به‌روزرسانی می‌شود.

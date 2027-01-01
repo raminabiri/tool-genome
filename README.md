@@ -2,6 +2,52 @@
 
 [فارسی (RTL)](README.fa.md)
 
+## Download and run the dashboard
+
+Use Git and Python 3.11 or 3.12 with venv. Choose a new, empty destination. These commands install the dashboard and Table Audit. External analysis tools and databases require separate installation on Linux.
+
+### Linux (Ubuntu 24.04)
+
+~~~bash
+sudo apt update
+sudo apt install -y git python3 python3-venv
+DEST="$HOME/Genomepipe"
+git clone --branch feature/table-audit https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r webapp/requirements.txt
+.venv/bin/python -m streamlit run webapp/app.py --server.address 127.0.0.1
+~~~
+
+Open the local URL printed by Streamlit. Choose 📋 Table Audit, upload a UTF-8 CSV or TSV, tick Confirm table audit and click Run Table Audit. Download JSON and Markdown before leaving. The file is processed on the dashboard server.
+
+### Windows 11 (WSL2)
+
+Run in an administrator PowerShell window, restart if prompted, then open Ubuntu, create your Linux user and follow the Linux steps.
+
+~~~powershell
+wsl --install -d Ubuntu-24.04
+~~~
+
+### macOS
+
+Install Git and Python 3.12 first. Only the standalone audit is documented for native macOS. Use a Linux VM for the dashboard.
+
+~~~bash
+DEST="$HOME/Genomepipe"
+git clone --branch feature/table-audit https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+python3.12 -m venv .venv
+.venv/bin/python -m table_audit.audit table_audit/inventory.csv sample-report --key item --consistent color
+~~~
+
+### Updates
+
+Update from the same folder only with a clean working tree. Back up ignored data separately. Repeat the dependency installation after updating the dashboard.
+
+~~~bash
+git status --short
+git pull --ff-only
+~~~
+
 Genomepipe is a modular, organism-agnostic pipeline for bacterial genomic analysis, encompassing quality control and standardization, functional annotation, and a progressively expanding suite of downstream analyses (AMR, virulence, toxin-antitoxin systems, and further modules per the roadmap below). It has been **developed and validated against real *Helicobacter pylori* genomes**; however, the codebase itself contains no organism-specific logic anywhere — every analysis is governed by caller-supplied configuration (organism string, tool selection, thresholds), such that the same code executes without modification for any bacterial species.
 
 > **Status**: Phases 1-9 and 10-18 of the [roadmap](#roadmap) have been completed and verified against real data (with the exception of Phase 9's cgMLST subphase — see limitations). Phases 19-20 remain outstanding. This document is updated upon the completion of each phase.
