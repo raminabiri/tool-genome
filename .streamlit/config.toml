@@ -1,6 +1,6 @@
 [theme]
 primaryColor = "#12847d"
-font = "sans serif"
+font = "serif"
 
 [server]
 headless = true

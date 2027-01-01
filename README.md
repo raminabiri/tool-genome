@@ -1,53 +1,110 @@
 # Genomepipe
 
-**2.0.0-rc.5 · Evaluation build** · [Installation, updates, storage and rollback](maintenance/README.md) · [Changes](CHANGELOG.md)
+**2.0.0-rc.6 · Evaluation build** · [Installation, updates, storage and rollback](maintenance/README.md) · [Changes](CHANGELOG.md)
 
 [Persian documentation](README.fa.md)
 
-## Download and run the dashboard
+## Download and install Genomepipe
 
-Use Git and Python 3.11 or 3.12 with venv. Choose a new, empty destination. These commands install the dashboard and Table Audit. External analysis tools and databases require separate installation on Linux.
+[Linux](#linux) · [Windows](#windows) · [macOS](#macos) · [Automatic project YAML](#project-yaml)
 
-### Linux (Ubuntu 24.04)
+Use the **release/publication-v2** branch for this dashboard. The commands install the dashboard and Table Audit. External tools and databases for individual analyses have separate requirements. The tested platform is Linux x86-64 with Python 3.12. Keep an existing installation and its data intact by choosing a new destination.
+
+### Linux
+
+Open Terminal in Ubuntu 24.04. Run the following commands in order. Change DEST if desired and use the same path when restarting. Keep the quotes for paths containing spaces. Stop if a command fails.
 
 ~~~bash
 sudo apt update
-sudo apt install -y git python3 python3-venv
+sudo apt install -y git python3 python3-venv fonts-liberation2
 DEST="$HOME/Genomepipe"
-git clone --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+git clone --single-branch --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST"
+cd "$DEST"
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt -r webapp/requirements.txt
-.venv/bin/python -m streamlit run webapp/app.py --server.address 127.0.0.1
+.venv/bin/python -m pip install -r maintenance/linux-py312.lock
+.venv/bin/python -m pip check
+.venv/bin/python -m maintenance.manage doctor
+.venv/bin/python -m streamlit run webapp/app.py --server.address 127.0.0.1 --server.port 8513
 ~~~
 
-Open the local URL printed by Streamlit. Choose 📋 Table Audit, upload a UTF-8 CSV or TSV, tick Confirm table audit and click Run Table Audit. Download JSON and Markdown before leaving. The file is processed on the dashboard server.
+Visit [the dashboard](http://127.0.0.1:8513) in a browser on the same machine. The health check should show an empty problems list. If the port is busy, use 8514 in both the command and URL. Stop the server with Ctrl+C. To reopen it later, run only these two lines.
 
-### Windows 11 (WSL2)
+~~~bash
+cd "$HOME/Genomepipe"
+.venv/bin/python -m streamlit run webapp/app.py --server.address 127.0.0.1 --server.port 8513
+~~~
 
-Run in an administrator PowerShell window, restart if prompted, then open Ubuntu, create your Linux user and follow the Linux steps.
+For an existing managed installation, replace the first line with `cd "$HOME/Genomepipe-app/current"`. See [updates and rollback](maintenance/README.md) before updating a managed release.
+
+### Windows
+
+1. On Windows 11 open PowerShell as administrator. Check the distribution name with [Microsoft’s WSL guide](https://learn.microsoft.com/en-us/windows/wsl/install) and the first command below. If Ubuntu 24.04 is already installed, skip installation.
 
 ~~~powershell
+wsl --list --online
 wsl --install -d Ubuntu-24.04
 ~~~
 
+2. Restart if requested. In PowerShell check that the VERSION column shows 2, then enter Ubuntu. Create your Linux username and password on first launch.
+
+~~~powershell
+wsl --list --verbose
+wsl -d Ubuntu-24.04
+~~~
+
+3. Inside the Ubuntu terminal, run the entire [Linux installation block](#linux) starting with sudo apt update. Use the Linux home directory for the checkout. Open http://127.0.0.1:8513 in your Windows browser. Windows files on D: are usually available under `/mnt/d` in the folder picker.
+
 ### macOS
 
-Install Git and Python 3.12 first. Only the standalone audit is documented for native macOS. Use a Linux VM for the dashboard.
+**Dashboard in Ubuntu.** Install [UTM](https://mac.getutm.app/) and download an [Ubuntu desktop image](https://ubuntu.com/download/desktop). Use an x86-64 Ubuntu 24.04 guest to match the tested dependencies. Intel Macs can virtualize it. On Apple Silicon choose x86-64 emulation for this image, which is slower. Native ARM guest dependencies have not been verified.
+
+1. Create a Linux VM, select the ISO as boot media, allocate disk space for your installation and data, and start the installer. Follow the [UTM Ubuntu walkthrough](https://docs.getutm.app/guides/ubuntu/) for the VM controls.
+2. Complete Ubuntu setup, eject the ISO and restart the guest.
+3. Open Terminal inside Ubuntu and run the [Linux installation block](#linux). Open http://127.0.0.1:8513 **inside Ubuntu**. Files must be accessible in the guest.
+
+**Native macOS download and standalone Table Audit.** Install [Python 3.12](https://www.python.org/downloads/macos/) and Git. If Git is missing, run `xcode-select --install` in Terminal and finish the installer. Run the following in a fresh directory. Use a new output name on repeat runs.
 
 ~~~bash
 DEST="$HOME/Genomepipe"
-git clone --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+git clone --single-branch --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST"
+cd "$DEST"
 python3.12 -m venv .venv
 .venv/bin/python -m table_audit.audit table_audit/inventory.csv sample-report --key item --consistent color
+ls sample-report
 ~~~
 
-### Updates
+### Project YAML
 
-Update from the same folder only with a clean working tree. Back up ignored data separately. Repeat the dependency installation after updating the dashboard.
+**Create config/project.yaml automatically**
+
+1. Put each collection in a separate directory. For example, place uncompressed .fa, .fna or .fasta files under `projects/demo/input/genomes/`. Use the projects path shown under **Storage & updates**. The managed default is `~/Genomepipe-app/data/projects/`.
+2. Select **New project → Projects directory → Refresh folders**. Choose the folder under **Folders without project.yaml**. For files elsewhere choose **Local folder** and browse to the folder.
+3. Verify **Project name**, enter **Organism**, and click **Create project**. Genomepipe generates the YAML and registers the project. No analysis starts and existing settings are preserved.
+4. Select **Open existing project** and open the registered project. If the folder already contains a YAML file and lives elsewhere, use **Import previous project**.
+
+For the example above, the generated file is `projects/demo/config/project.yaml`. The organism is a placeholder below. Paths are relative to the project root. You do not have to type this example.
+
+~~~yaml
+project:
+  name: demo
+  organism: Example organism
+data_mode: existing
+paths:
+  input: input/genomes
+  output: output
+~~~
+
+**Other layouts.** For a flat folder or an external source, Genomepipe creates a separate workspace with its own config and points it to the original input. For loose files directly in projects, review the file list first. All listed files will be linked as one collection. Keep original paths available. Save selection stores dashboard choices separately in `config/dashboard-tools.json`.
+
+### Update a direct Linux Git installation
+
+Stop Streamlit and back up local data first. Continue only if git status is clean. Run these commands from the source folder on the release branch, then restart the dashboard.
 
 ~~~bash
 git status --short
 git pull --ff-only
+.venv/bin/python -m pip install -r maintenance/linux-py312.lock
+.venv/bin/python -m pip check
 ~~~
 
 Genomepipe is a modular, organism-agnostic pipeline for bacterial genomic analysis, encompassing quality control and standardization, functional annotation, and a progressively expanding suite of downstream analyses (AMR, virulence, toxin-antitoxin systems, and further modules per the roadmap below). It has been **developed and validated against real *Helicobacter pylori* genomes**; however, the codebase itself contains no organism-specific logic anywhere — every analysis is governed by caller-supplied configuration (organism string, tool selection, thresholds), such that the same code executes without modification for any bacterial species.
@@ -96,7 +153,7 @@ A sample of the real-genome verification runs behind the [Current status](#curre
 ## Quick start
 
 ```bash
-cd genomepipe
+cd "$HOME/Genomepipe"
 .venv/bin/python3 genomepipe.py
 ```
 

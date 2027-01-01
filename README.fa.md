@@ -2,54 +2,111 @@
 
 # جینوم‌پایپ (Genomepipe)
 
-**نسخهٔ آزمایشی ۲** · [نصب، مسیرها، به‌روزرسانی و بازگشت](maintenance/README.fa.md) · [تغییرات](CHANGELOG.md)
+**نسخهٔ آزمایشی 2.0.0-rc.6** · [نصب، مسیرها، به‌روزرسانی و بازگشت](maintenance/README.fa.md) · [تغییرات](CHANGELOG.md)
 
 [English (LTR)](README.md)
 
-## دانلود و اجرای داشبورد
+## دانلود و نصب Genomepipe
 
-گیت و پایتون ۳٫۱۱ یا ۳٫۱۲ همراه با venv لازم‌اند. مسیر مقصد را به پوشه‌ای جدید تغییر دهید. این دستورات داشبورد و ابزار بررسی جدول را نصب می‌کنند. ابزارهای خارجی تحلیل و پایگاه‌های داده به نصب جداگانه روی لینوکس نیاز دارند.
+[لینوکس](#linux) · [ویندوز](#windows) · [مک](#macos) · [ساخت خودکار YAML](#project-yaml)
 
-### Linux (Ubuntu 24.04)
+نسخهٔ این داشبورد روی شاخهٔ **release/publication-v2** است. فرمان‌ها داشبورد و ابزار بررسی جدول را نصب می‌کنند. ابزارهای خارجی و پایگاه‌های دادهٔ هر تحلیل جداگانه نصب می‌شوند. محیط آزمایش‌شده لینوکس x86-64 با پایتون ۳٫۱۲ است. برای حفظ نصب و داده‌های قبلی مسیر جدیدی انتخاب کنید.
+
+### Linux
+
+در Ubuntu 24.04 ترمینال را باز کنید و فرمان‌ها را به‌ترتیب اجرا کنید. می‌توانید مقصد DEST را عوض کنید. برای مسیر دارای فاصله، علامت‌های نقل‌قول را نگه دارید. اگر فرمانی خطا داد، پیش از ادامه آن را بررسی کنید.
 
 ~~~bash
 sudo apt update
-sudo apt install -y git python3 python3-venv
+sudo apt install -y git python3 python3-venv fonts-liberation2
 DEST="$HOME/Genomepipe"
-git clone --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+git clone --single-branch --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST"
+cd "$DEST"
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt -r webapp/requirements.txt
-.venv/bin/python -m streamlit run webapp/app.py --server.address 127.0.0.1
+.venv/bin/python -m pip install -r maintenance/linux-py312.lock
+.venv/bin/python -m pip check
+.venv/bin/python -m maintenance.manage doctor
+.venv/bin/python -m streamlit run webapp/app.py --server.address 127.0.0.1 --server.port 8513
 ~~~
 
-آدرس محلی نمایش‌داده‌شده را باز کنید. از 📋 Table Audit فایل CSV یا TSV با کدگذاری UTF-8 را بارگذاری کنید. تیک Confirm table audit را بزنید و Run Table Audit را انتخاب کنید. گزارش‌های JSON و Markdown را پیش از خروج دانلود کنید. پردازش روی سرور داشبورد انجام می‌شود.
+در مرورگر همان رایانه [داشبورد](http://127.0.0.1:8513) را باز کنید. در بررسی سلامت باید فهرست problems خالی باشد. اگر پورت اشغال بود در فرمان و آدرس مرورگر 8514 را جایگزین کنید. برای توقف Ctrl+C را بزنید. برای اجرای بعدی فقط این دو خط را اجرا کنید.
 
-### Windows 11 (WSL2)
+~~~bash
+cd "$HOME/Genomepipe"
+.venv/bin/python -m streamlit run webapp/app.py --server.address 127.0.0.1 --server.port 8513
+~~~
 
-در پاورشل با دسترسی مدیر اجرا کنید. در صورت درخواست سیستم را راه‌اندازی مجدد کنید. سپس اوبونتو را باز کنید، کاربر لینوکس را بسازید و مراحل لینوکس را انجام دهید.
+برای نصب مدیریت‌شدهٔ قبلی به‌جای خط اول از `cd "$HOME/Genomepipe-app/current"` استفاده کنید. پیش از ارتقا [راهنمای به‌روزرسانی و بازگشت](maintenance/README.fa.md) را بخوانید.
+
+### Windows
+
+۱. در ویندوز ۱۱، PowerShell را با گزینهٔ Run as administrator باز کنید. با فرمان اول و [راهنمای رسمی WSL](https://learn.microsoft.com/en-us/windows/wsl/install) نام توزیع را بررسی کنید. اگر Ubuntu 24.04 نصب است، نصب را تکرار نکنید.
 
 ~~~powershell
+wsl --list --online
 wsl --install -d Ubuntu-24.04
 ~~~
 
+۲. در صورت درخواست ویندوز را دوباره راه‌اندازی کنید. در PowerShell با فرمان اول بررسی کنید ستون VERSION عدد ۲ را نشان دهد. با فرمان دوم وارد اوبونتو شوید و در اولین ورود نام کاربری و رمز لینوکس را تعیین کنید.
+
+~~~powershell
+wsl --list --verbose
+wsl -d Ubuntu-24.04
+~~~
+
+۳. در ترمینال اوبونتو، تمام [فرمان‌های نصب لینوکس](#linux) را از sudo apt update اجرا کنید. کد را در پوشهٔ خانگی لینوکس نگه دارید. در مرورگر ویندوز http://127.0.0.1:8513 را باز کنید. در انتخاب‌گر پوشه معمولاً به فایل‌های درایو D از مسیر `/mnt/d` دسترسی دارید.
+
 ### macOS
 
-ابتدا Git و Python 3.12 را نصب کنید. دستورات بومی مک برای ابزار مستقل بررسی جدول هستند. برای داشبورد مراحل لینوکس را داخل ماشین مجازی لینوکس اجرا کنید.
+**داشبورد در اوبونتو.** [UTM](https://mac.getutm.app/) و [تصویر نصب دسکتاپ اوبونتو](https://ubuntu.com/download/desktop) را دریافت کنید. برای تطابق با وابستگی‌های آزموده‌شده از Ubuntu 24.04 نسخهٔ x86-64 استفاده کنید. روی مک اینتل Virtualize و برای همین تصویر روی Apple Silicon گزینهٔ Emulate با معماری x86-64 را انتخاب کنید. شبیه‌سازی کندتر است. وابستگی‌های محیط ARM آزمایش نشده‌اند.
+
+۱. یک ماشین مجازی Linux بسازید، فایل ISO را برای بوت انتخاب کنید، فضای کافی به نرم‌افزار و داده‌ها اختصاص دهید و نصب را شروع کنید. [راهنمای UTM](https://docs.getutm.app/guides/ubuntu/) تنظیمات ماشین را توضیح می‌دهد.
+۲. پس از نصب اوبونتو، ISO را از درایو مجازی خارج و سیستم مهمان را دوباره راه‌اندازی کنید.
+۳. در ترمینال اوبونتو [دستورات نصب لینوکس](#linux) را اجرا کنید. آدرس http://127.0.0.1:8513 را **داخل مرورگر اوبونتو** باز کنید. فایل‌های مورد نیاز نیز باید در ماشین مجازی قابل دسترسی باشند.
+
+**دانلود مستقیم در مک و اجرای مستقل Table Audit.** [پایتون ۳٫۱۲](https://www.python.org/downloads/macos/) و Git را نصب کنید. اگر Git ندارید، در Terminal فرمان `xcode-select --install` را اجرا و نصب را کامل کنید. در مسیر جدید دستورهای زیر را اجرا کنید. برای تکرار آزمون نام پوشهٔ خروجی را عوض کنید.
 
 ~~~bash
 DEST="$HOME/Genomepipe"
-git clone --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST" && cd "$DEST"
+git clone --single-branch --branch release/publication-v2 https://github.com/raminabiri/tool-genome.git "$DEST"
+cd "$DEST"
 python3.12 -m venv .venv
 .venv/bin/python -m table_audit.audit table_audit/inventory.csv sample-report --key item --consistent color
+ls sample-report
 ~~~
 
-### به‌روزرسانی
+### Project YAML
 
-فقط در پوشهٔ نصب و پس از اطمینان از نبود تغییرات محلی به‌روزرسانی کنید. از داده‌های خارج از گیت جداگانه پشتیبان بگیرید. پس از به‌روزرسانی داشبورد دستور نصب وابستگی‌ها را تکرار کنید.
+**ساخت خودکار config/project.yaml**
+
+۱. فایل‌های غیرفشردهٔ هر مجموعه با پسوند .fa یا .fna یا .fasta را در پوشه‌ای جدا مانند `projects/demo/input/genomes/` بگذارید. مسیر اصلی را در **Storage & updates** ببینید. مسیر پیش‌فرض نصب مدیریت‌شده `~/Genomepipe-app/data/projects/` است.
+۲. در **New project → Projects directory → Refresh folders** پوشه را از فهرست **Folders without project.yaml** انتخاب کنید. برای فایل‌های روی دیسک دیگر **Local folder** را بزنید و پوشه را انتخاب کنید.
+۳. **Project name** را بررسی، نام ارگانیسم را در **Organism** وارد و **Create project** را انتخاب کنید. برنامه YAML را می‌سازد و پروژه را ثبت می‌کند. تنظیمات موجود بازنویسی نمی‌شود و تحلیلی آغاز نمی‌شود.
+۴. از **Open existing project** پروژه را باز کنید. اگر پروژه روی دیسک دیگری است و از قبل YAML دارد، از **Import previous project** استفاده کنید.
+
+در این مثال فایل در `projects/demo/config/project.yaml` ساخته می‌شود. مقدار organism نمونه است. مسیرها نسبت به ریشهٔ پروژه محاسبه می‌شوند. نیازی به تایپ این نمونه نیست.
+
+~~~yaml
+project:
+  name: demo
+  organism: Example organism
+data_mode: existing
+paths:
+  input: input/genomes
+  output: output
+~~~
+
+**چیدمان‌های دیگر.** برای پوشه‌ای با فایل‌های مستقیم یا منبعی خارج از پروژه‌ها، برنامه پوشهٔ کاری جدا می‌سازد و مسیر ورودی را به فایل‌های اصلی ارجاع می‌دهد. اگر فایل‌ها مستقیم زیر projects هستند، ابتدا فهرست را بررسی کنید. همهٔ فایل‌های فهرست به‌عنوان یک مجموعه پیوند می‌خورند. مسیرهای اصلی باید در دسترس بمانند. گزینهٔ Save selection انتخاب ابزارها را جداگانه در `config/dashboard-tools.json` نگه می‌دارد.
+
+### به‌روزرسانی نصب مستقیم لینوکس با Git
+
+ابتدا داشبورد را متوقف و از داده‌ها پشتیبان بگیرید. فرمان‌ها را در پوشهٔ کد و روی شاخهٔ انتشار اجرا کنید. فقط اگر git status تغییر محلی نشان نداد ادامه دهید و سپس داشبورد را دوباره راه‌اندازی کنید.
 
 ~~~bash
 git status --short
 git pull --ff-only
+.venv/bin/python -m pip install -r maintenance/linux-py312.lock
+.venv/bin/python -m pip check
 ~~~
 
 جینوم‌پایپ یک پایپلاین ماژولار و **مستقل از گونهٔ باکتری** برای تحلیل ژنومیک باکتری‌هاست: شامل کنترل کیفیت و استانداردسازی، annotation عملکردی، و مجموعه‌ای رو‌به‌گسترش از تحلیل‌های بعدی (مقاومت آنتی‌بیوتیکی، ویرولانس، سیستم‌های توکسین-آنتی‌توکسین و ماژول‌های بیشتر طبق roadmap زیر). این پایپلاین **روی ژنوم‌های واقعی Helicobacter pylori توسعه و اعتبارسنجی شده است**؛ با این حال، خودِ کد هیچ‌جا منطق مخصوص یک ارگانیسم ندارد — هر تحلیل با تنظیمات ورودی (رشتهٔ نام ارگانیسم، انتخاب ابزار، آستانه‌ها) هدایت می‌شود، به‌طوری‌که همان کد بدون هیچ تغییری برای هر گونهٔ باکتری دیگری هم اجرا می‌شود.
@@ -98,7 +155,7 @@ git pull --ff-only
 ## شروع سریع
 
 ```bash
-cd genomepipe
+cd "$HOME/Genomepipe"
 .venv/bin/python3 genomepipe.py
 ```
 

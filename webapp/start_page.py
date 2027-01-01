@@ -31,10 +31,23 @@ TOOL_DESCRIPTIONS = {
 
 def styles():
     st.markdown("""<style>
+    :root {--gp-serif: "Times New Roman", "Liberation Serif", "Noto Serif", Georgia, serif}
+    .stApp, [data-testid="stSidebar"], [data-baseweb="popover"],
+    .stApp :is(h1,h2,h3,h4,h5,h6,p,li,label,button,input,textarea,select,small),
+    [data-baseweb="select"], [role="listbox"], [role="tooltip"],
+    .gp-icon-label,.gp-icon-warning,.gp-lead,.gp-app-description {
+        font-family:var(--gp-serif);
+    }
+    .stApp :is(pre,code,kbd,samp),.stApp pre * {
+        font-family:ui-monospace,"Liberation Mono",Consolas,monospace;
+    }
+    .stApp button p {font-size:1.06rem}
+    .stApp [data-testid="stCaptionContainer"] p {font-size:.97rem}
+    .gp-lead {font-size:1.1rem}
     .block-container {padding-top:3.7rem;max-width:1320px}
     .gp-lead {background:linear-gradient(116deg,#103b79,#1262ac 64%,#087c82);
        color:white;padding:1.1rem 1.5rem;border-radius:20px;margin-bottom:.4rem;line-height:1.65}
-    .gp-lead strong {font-size:1.75rem;letter-spacing:-.025em}
+    .gp-lead strong {font-size:1.95rem;letter-spacing:-.01em}
     .gp-lead small {color:#aff4ee;font-weight:700;letter-spacing:.14em}
     [data-testid="stSidebar"] {background:linear-gradient(175deg,#2370db19,#12a7990e)}
     [data-testid="stButton"] button {min-height:2.7rem}
@@ -43,7 +56,7 @@ def styles():
     .st-key-toolgrid button[kind="secondary"]:hover {background:#3182e627;border-color:#3585dc}
     .st-key-toolgrid button[kind="primary"] {background:#087758;color:white;border:1px solid #046046}
     .st-key-toolgrid button[kind="primary"]:hover {background:#09684e;color:white}
-    .st-key-toolgrid button p {font-weight:600;line-height:1.35}
+    .st-key-toolgrid button p {font-weight:600;line-height:1.25;font-size:1rem;white-space:normal!important;overflow-wrap:anywhere;display:block!important;overflow:visible!important;text-overflow:clip!important}
     .st-key-start_get_genomes button {background:#155cb0;color:white;border:1px solid #155cb0}
     .st-key-start_get_genomes button:hover {background:#114e93;color:white}
     .st-key-start_import_project button {background:#087758;border-color:#087758}

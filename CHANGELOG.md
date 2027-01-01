@@ -31,3 +31,7 @@
 - Toggle stage cards, preview choices, and save a selection per project. Reports and settings remain separate pages.
 - Register manually downloaded inputs through New project. Create missing configuration only after confirmation and preserve existing YAML.
 - Read configured input locations for the dashboard QC and report counts.
+
+## 2.0.0-rc.6
+- Document installation, restarts, updates and automatic project YAML generation in English and Persian.
+- Use a local serif font stack for the dashboard while retaining monospace code and paths.

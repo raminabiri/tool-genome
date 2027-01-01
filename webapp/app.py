@@ -1435,11 +1435,11 @@ def _inject_page_css() -> None:
             line-height: 1.2;
         }
         .gp-icon-label {
-            font-size: 0.85rem;
+            font-size: 1rem;
             color: var(--text-color);
         }
         .gp-icon-warning {
-            font-size: 0.68rem;
+            font-size: 0.85rem;
             color: #F59E0B;
         }
         .gp-app-description {
