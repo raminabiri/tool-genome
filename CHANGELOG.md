@@ -26,3 +26,8 @@
 
 ## 2.0.0-rc.4
 - Use English throughout the dashboard, including the start page, folder browser, help and sidebar. Remove the language selector.
+
+## 2.0.0-rc.5
+- Toggle stage cards, preview choices, and save a selection per project. Reports and settings remain separate pages.
+- Register manually downloaded inputs through New project. Create missing configuration only after confirmation and preserve existing YAML.
+- Read configured input locations for the dashboard QC and report counts.

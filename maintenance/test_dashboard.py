@@ -45,7 +45,11 @@ class Dashboard(unittest.TestCase):
     def test_empty_workspace(self):
         app = AppTest.from_file(APP, default_timeout=25)
         app.run()
-        self.assertTrue(any("gp-tile" in block.value and "Annotation" in block.value for block in app.markdown))
+        self.assertIn("Annotation", app.button(key="tool_1").label)
+        app.button(key="tool_1").click().run()
+        self.assertIn("✓", app.button(key="tool_1").label)
+        app.button(key="tool_1").click().run()
+        self.assertNotIn("✓", app.button(key="tool_1").label)
         app.button(key="start_import_project").click().run()
         self.assertFalse(app.exception)
         self.assertTrue(app.text_input(key="import_dir"))
@@ -77,3 +81,54 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(app.button(key="nav_home").label, "Overview")
             for item in app.button:
                 self.assertNotRegex(item.label, r"[\u0600-\u06ff]")
+
+    def test_manual_folders(self):
+        from webapp.project_setup import create_config, pending, CONFIG
+        from modules.core.config import build_context
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            folder = base/"Manual"
+            data = folder/"input"/"genomes"
+            data.mkdir(parents=True)
+            (data/"item.FNA").write_text("placeholder")
+            self.assertEqual(pending(base), [folder])
+            root = create_config(base,folder,"Manual","sample")
+            self.assertEqual(build_context(root/CONFIG).input_root,data)
+            self.assertFalse(pending(base))
+            before = (root/CONFIG).read_bytes()
+            with self.assertRaises(ValueError):
+                create_config(base,folder,"Alternate","other")
+            self.assertEqual(before,(root/CONFIG).read_bytes())
+
+    def test_flat_input_and_settings(self):
+        from webapp.project_setup import create_config, CONFIG
+        from webapp.tool_picker import save_choices, read_choices
+        from modules.core.config import build_context
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            folder = base/"manual"
+            folder.mkdir()
+            with self.assertRaises(ValueError):
+                create_config(base,folder,"manual","sample")
+            (folder/"item.fa").write_text("placeholder")
+            root = create_config(base,folder,"manual","sample")
+            ctx = build_context(root/CONFIG)
+            self.assertEqual(ctx.input_root,folder)
+            self.assertNotIn(folder,ctx.output_root.parents)
+            save_choices(root,[2,3])
+            self.assertEqual(read_choices(root,[1,2,3]),[2,3])
+            save_choices(root,[])
+            self.assertEqual(read_choices(root,[1,2,3]),[])
+
+    def test_loose_files_are_isolated(self):
+        from webapp.project_setup import register_loose, loose_files
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = base/"single.fa"
+            src.write_text("placeholder")
+            (base/"other").mkdir()
+            (base/"other/skip.fa").write_text("other")
+            root = register_loose(base,"batch","sample",loose_files(base))
+            self.assertEqual([p.resolve() for p in (root/"input/genomes").iterdir()],[src])
+            with self.assertRaises(FileExistsError):
+                register_loose(base,"batch","sample",loose_files(base))

@@ -48,6 +48,7 @@ from run_full_pipeline_phased import (  # noqa: E402
     stop_running_pipeline,
 )
 from modules.annotation.modes import ANNOTATION_MODES, load_annotation_mode, save_annotation_mode  # noqa: E402
+from modules.core.config import build_context
 from modules.core.cli import EXECUTABLE_DOWNLOAD_SOURCES, slugify_project_name  # noqa: E402
 from modules.core.pipeline_phases import (  # noqa: E402
     PHASE_HARD_PREREQUISITES,
@@ -76,6 +77,7 @@ from get_genomes import find_running_download_pid  # noqa: E402
 from modules.epidemiology.resistance_emergence import CONSUMPTION_FILE  # noqa: E402
 import workspace
 import start_page as start
+from webapp import project_setup
 from launcher import (  # noqa: E402
     PHASE_MEMORY_MAX,
     PHASE_UNIT_PREFIX,
@@ -736,40 +738,25 @@ def render_get_genomes(project_name: str) -> None:
         st.info(f"A download is already in progress (PID {download_pid}). Check back shortly.")
         return
 
-    mode = st.radio("Source", ["💻 Local folder (already on this server)", "🌐 Download from a public database"])
+    supplied = st.session_state.pop("setup_folder", None)
+    if supplied:
+        st.session_state.new_input_dir = supplied
+        st.session_state.new_source = "Local folder"
+    mode = st.radio("Source", ["Projects directory", "Local folder", "Download from a public database"],
+                    key="new_source", horizontal=True)
+    if mode == "Projects directory":
+        project_setup.local_setup(PROJECTS_ROOT, _cached_candidates.clear, start.go)
+        return
+    if mode == "Local folder":
+        folder = start.browser("new_input_dir")
+        if folder and folder != Path.home():
+            project_setup.form(PROJECTS_ROOT, folder, _cached_candidates.clear, start.go)
+        return
 
     new_project_name = st.text_input("Project name", value=project_name)
     organism = st.text_input("Organism", placeholder='e.g. "Helicobacter pylori"')
 
-    if mode.startswith("💻"):
-        folder = start.browser("new_input_dir")
-        path_text = str(folder) if folder and folder != Path.home() else ""
-        if st.button("🔍 Scan"):
-            if path_text and Path(path_text).is_dir():
-                count = len(GenomeInputManager(Path(path_text)).discover())
-                st.success(f"Found {count} real genome file(s) at that path.")
-            else:
-                st.error("Not a real directory on this server.")
-
-        force = st.checkbox("Allow repointing an existing project's input (overwrites its current data path)")
-
-        if st.button("▶ Use this folder", disabled=not (organism and path_text and new_project_name.strip())):
-            command = [
-                sys.executable, str(GET_GENOMES_SCRIPT),
-                "--project", new_project_name, "--organism", organism,
-                "local", "--path", path_text,
-            ]
-            if force:
-                command.append("--force")
-            log_path = PROJECTS_ROOT / slugify_project_name(new_project_name) / "output" / "logs" / "download.log"
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            with log_path.open("ab") as log_file:
-                subprocess.Popen(
-                    command, cwd=str(ROOT), stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
-                )
-            st.success("Started -- reload this page shortly to see the result.")
-
-    else:
+    if mode == "Download from a public database":
         st.caption("Only real, working download sources are offered (DDBJ/IMG are not wired to automatic execution).")
         selected_sources: list[str] = []
         cols = st.columns(len(DOWNLOAD_SOURCE_ICONS))
@@ -817,7 +804,7 @@ def render_qc_validation(project_name: str, project_root: Path) -> None:
         "validated, with its real standardized output still on disk, is not re-parsed on later runs."
     )
 
-    genome_dir = project_root / "input" / "genomes"
+    genome_dir = build_context(project_root / "config" / "project.yaml").input_root
     discovered = GenomeInputManager(genome_dir).discover()
     st.metric("Genomes discovered", len(discovered))
 
@@ -989,56 +976,23 @@ def _render_project_and_status_row(candidates: list[tuple[str, Path, int]]) -> s
     return project_name
 
 
-def _render_phase_selection_grid(statuses: dict[int, str]) -> list[int]:
-    """Same tiles as the plain icon grid, with a checkbox before each
-    name. Core phases start checked; optional screens start unchecked."""
-    selected: list[int] = []
-    items = list(PHASE_SHORT_LABELS.items())
-    for row_start in range(0, len(items), _ICONS_PER_ROW):
-        row_items = items[row_start:row_start + _ICONS_PER_ROW]
-        cols = st.columns(_ICONS_PER_ROW)
-        for col, (phase_number, label) in zip(cols, row_items):
-            with col:
-                if st.checkbox(
-                    label,
-                    value=phase_number not in OPTIONAL_PHASES,
-                    key=f"select_phase_{phase_number}",
-                ):
-                    selected.append(phase_number)
-                prereq_number = PHASE_HARD_PREREQUISITES.get(phase_number)
-                warning = None
-                if prereq_number is not None and statuses.get(prereq_number) != "done":
-                    warning = f"⚠ needs {PHASE_SHORT_LABELS[prereq_number]}"
-                _icon_link(PHASE_ICONS[phase_number], label, f"phase_{phase_number}", warning)
-    return selected
-
-
-def _current_selected_phases() -> list[int]:
-    """Reads each phase checkbox's current value straight from
-    st.session_state (by the same key _render_phase_selection_grid()
-    registers), so Run Selected can be rendered above the checkbox grid
-    itself -- Streamlit persists widget state across reruns by key, so
-    this reflects the real current selection even before that grid's own
-    st.checkbox() calls run later in the same script pass. The fallback
-    preserves the default selection, leaving optional phases unchecked."""
-    return [
-        n for n in PHASE_SHORT_LABELS
-        if st.session_state.get(f"select_phase_{n}", n not in OPTIONAL_PHASES)
-    ]
-
-
 def render_home(project_name: str, project_root: Path) -> None:
-    selected_phases = _current_selected_phases()
+    statuses = phase_statuses(project_root)
+    warnings = {n: f" · Needs {PHASE_SHORT_LABELS[prior]}" for n,prior in PHASE_HARD_PREREQUISITES.items()
+                if prior is not None and statuses.get(prior) != "done"}
+    selected_phases = start.picker(project_root, PHASE_SHORT_LABELS, PHASE_ICONS,
+        start.TOOL_DESCRIPTIONS, [n for n in PHASE_SHORT_LABELS if n not in OPTIONAL_PHASES],warnings)
+    missing = [PHASE_SHORT_LABELS[n]+warnings[n] for n in selected_phases
+               if n in warnings and PHASE_HARD_PREREQUISITES[n] not in selected_phases]
+    if missing:
+        st.warning("Missing prerequisites: " + " | ".join(missing))
+    saved_reference = _load_saved_reference(project_root)
+    if 8 in selected_phases and not saved_reference:
+        st.info("Variant Calling needs a saved reference and will be skipped.")
     running_pid = find_running_pipeline_pid()
     if st.button(
-        "▶ Run Selected", type="primary", disabled=not selected_phases or running_pid is not None,
+        "▶ Run Selected", type="primary", disabled=not selected_phases or (selected_phases == [8] and not saved_reference) or running_pid is not None,
     ):
-        saved_reference = _load_saved_reference(project_root)
-        # Variant Calling (8) is the one phase with an external prerequisite
-        # (a reference genome picked in Settings) instead of just an
-        # earlier phase -- rather than blocking every other checked phase
-        # over this one missing piece, drop 8 from this run silently and
-        # still run everything else that was selected.
         phases_to_run = [p for p in selected_phases if p != 8 or saved_reference]
         _report_launch(_run_phases(project_name, phases_to_run, saved_reference))
         st.rerun()
@@ -1048,13 +1002,8 @@ def render_home(project_name: str, project_root: Path) -> None:
     _render_icon_grid([("📥", "Get Genomes", "get_genomes"), ("🔎", "QC Validation", "qc_validation")])
 
     st.divider()
-    st.subheader("Run phases")
-    st.caption(
-        "Core phases are checked by default; optional screens are unchecked. Select the stages "
-        "you want, then hit Run Selected above -- they run in order in one subprocess."
-    )
-    statuses = phase_statuses(project_root)
-    _render_phase_selection_grid(statuses)
+    with st.expander("Tool details and individual results"):
+        _render_icon_grid([(PHASE_ICONS[n],label,f"phase_{n}") for n,label in PHASE_SHORT_LABELS.items()])
 
     st.divider()
     _render_icon_grid([("📄", "Report", "report"), ("🧠", "ML Prediction", "ml_prediction"),
@@ -1290,7 +1239,7 @@ def render_report(project_name: str, project_root: Path, full_ids: tuple[str, ..
     st.subheader("Project")
     st.markdown(f'<div class="gp-status-box">{project_name}</div>', unsafe_allow_html=True)
 
-    genome_dir = project_root / "input" / "genomes"
+    genome_dir = build_context(project_root / "config" / "project.yaml").input_root
     discovered = GenomeInputManager(genome_dir).discover()
     duplicate_count = len(discovered) - len(full_ids)
 

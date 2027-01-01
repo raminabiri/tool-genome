@@ -46,3 +46,9 @@ Settings snapshots contain Streamlit config, storage locations and version only.
     .venv/bin/python -m maintenance.benchmark
 
 The lock file records the tested Python environment on Linux x86-64 with Python 3.12. It excludes third-party analysis executables and databases. This build is a release candidate. License selection, author approval, broader tests and archival deposit remain open.
+
+## Choose tools and register downloads
+
+Click a blue tool to select it. Click a green checkmarked tool to remove it. Save selection stores the list in config/dashboard-tools.json in the project. This is independent of Run Selected. A saved project list takes priority over the start-page draft. Use the draft button to switch. Open individual results under Tool details. Prerequisites are shown separately.
+
+New project → Projects directory lists folders missing config/project.yaml. For files elsewhere use Local folder. Enter the organism, verify the project name, and choose Create project. The supported input extensions are .fa, .fna and .fasta, uncompressed. Use a separate folder per collection. A project folder containing input/genomes, input or genomes can receive its configuration in place under the projects directory. Flat directories keep inputs separate from a newly registered workspace. Loose files immediately under projects are linked as one group only after confirmation. Review the list before creating that group. Keep linked paths available. Registration does not launch a run or check biological contents.

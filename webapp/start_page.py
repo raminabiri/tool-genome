@@ -1,5 +1,6 @@
 """Workspace onboarding. Import registers a directory, never copies it."""
-from html import escape
+from modules.core.pipeline_phases import OPTIONAL_PHASES
+from webapp.tool_picker import picker
 from pathlib import Path
 
 import streamlit as st
@@ -31,17 +32,21 @@ TOOL_DESCRIPTIONS = {
 def styles():
     st.markdown("""<style>
     .block-container {padding-top:3.7rem;max-width:1320px}
-    .gp-lead {border:1px solid #1a978c44;background:linear-gradient(108deg,#12847d14,#537bda0c);
-       padding:1.15rem 1.45rem;border-radius:20px;margin:0 0 .3rem}
-    .gp-lead strong {font-size:1.7rem;letter-spacing:-.02em}
-    .gp-lead small {color:#16877d;font-weight:700;letter-spacing:.08em}
-    .gp-tools {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px}
-    .gp-tile {background:#8194a512;border:1px solid #8194a540;border-radius:13px;
-      display:flex;gap:9px;align-items:center;min-height:74px;padding:10px;font-size:.9rem;cursor:help}
-    .gp-tile span {font-size:1.35rem;filter:grayscale(1)}
-    .gp-tile small {display:block;opacity:.76}
-    .gp-tile:focus,.gp-tile:hover {border-color:#13887c;outline-offset:2px}
+    .gp-lead {background:linear-gradient(116deg,#103b79,#1262ac 64%,#087c82);
+       color:white;padding:1.1rem 1.5rem;border-radius:20px;margin-bottom:.4rem;line-height:1.65}
+    .gp-lead strong {font-size:1.75rem;letter-spacing:-.025em}
+    .gp-lead small {color:#aff4ee;font-weight:700;letter-spacing:.14em}
+    [data-testid="stSidebar"] {background:linear-gradient(175deg,#2370db19,#12a7990e)}
     [data-testid="stButton"] button {min-height:2.7rem}
+    .st-key-toolgrid button {min-height:76px;border-radius:14px;transition:background .16s}
+    .st-key-toolgrid button[kind="secondary"] {background:#3182e614;border:1px solid #4086d861}
+    .st-key-toolgrid button[kind="secondary"]:hover {background:#3182e627;border-color:#3585dc}
+    .st-key-toolgrid button[kind="primary"] {background:#087758;color:white;border:1px solid #046046}
+    .st-key-toolgrid button[kind="primary"]:hover {background:#09684e;color:white}
+    .st-key-toolgrid button p {font-weight:600;line-height:1.35}
+    .st-key-start_get_genomes button {background:#155cb0;color:white;border:1px solid #155cb0}
+    .st-key-start_get_genomes button:hover {background:#114e93;color:white}
+    .st-key-start_import_project button {background:#087758;border-color:#087758}
     </style>""", unsafe_allow_html=True)
 
 
@@ -125,7 +130,10 @@ def choose(view, candidates, base, refresh):
     if folder is None:
         return
     if not (folder/"config/project.yaml").is_file():
-        st.info("No config/project.yaml here. Choose the project root.")
+        st.info("No config/project.yaml here. Register downloaded files using New project.")
+        if st.button("New project from this folder", disabled=folder == Path.home()):
+            st.session_state.setup_folder = str(folder)
+            go("get_genomes")
         return
     from modules.core.config import build_context
     try:
@@ -156,7 +164,7 @@ def choose(view, candidates, base, refresh):
 
 def welcome(empty, icons, labels):
     heading = "Choose a project" if empty else "Project workspace"
-    msg = "Have a project on another drive? Choose Import previous project."
+    msg = "Downloaded files? Choose New project. Have a project with settings? Choose Import previous project."
     st.markdown(f'<div class="gp-lead"><small>GENOMEPIPE</small><br><strong>{heading}</strong><br>{msg}</div>',unsafe_allow_html=True)
     actions = [("get_genomes","New project",":material/add:"),
                ("open_project","Open existing project",":material/folder_open:"),
@@ -166,25 +174,18 @@ def welcome(empty, icons, labels):
         if col.button(label,icon=icon,key="start_"+view,width="stretch",type="primary" if view=="import_project" else "secondary"):
             go(view)
     with st.expander("Step-by-step guide", expanded=False):
-        st.write("1. New project opens the original setup form.\n2. Open lists registered projects.\n3. Import links a previous folder without copying. Select Drives, enter the project folder, check the path, then confirm.\n4. Select the registered project and open it. Hover over an icon for details.")
+        st.write("1. New project finds folders without project.yaml. Enter the organism and click Create project.\n2. Open lists registered projects.\n3. Import links a previous folder without copying. Select Drives, enter the project folder, check the path, then confirm.\n4. Open the project. Toggle tool cards, then choose Save selection to remember your choices.")
     if not empty:
         return
-    if st.button("Table Audit · No project required",icon=":material/table_view:",key="start_audit"):
-        go("table_audit")
-    st.subheader("Available tools")
-    reason = "Open a project with inputs to enable these tools."
-    st.caption(reason)
-    tiles = [(icons[n], label, TOOL_DESCRIPTIONS[n]) for n, label in labels.items()]
-    tiles.extend([
-        ("🔎", "QC Validation", "Review quality checks"),
-        ("📄", "Report", "View project results"),
-        ("🧠", "ML Prediction", "View prediction reports"),
-        ("⏳", "Activity", "Track running tasks"),
-        ("⚙️", "Settings", "Manage project settings"),
-    ])
-    html = "".join(
-        f'<div class="gp-tile" aria-disabled="true" tabindex="0" title="{escape(description)} · {reason}">'
-        f'<span>{icon}</span><div>{escape(title)}<small>{escape(description)}</small></div></div>'
-        for icon, title, description in tiles
-    )
-    st.markdown('<div class="gp-tools">'+html+'</div>',unsafe_allow_html=True)
+    picker(None, labels, icons, TOOL_DESCRIPTIONS, [n for n in labels if n not in OPTIONAL_PHASES])
+    st.subheader("Project shortcuts")
+    st.caption("These pages open separately and are not batch tasks.")
+    shortcuts = [("QC Validation","qc_validation"),("Report","report"),("ML Prediction","ml_prediction"),
+                 ("Activity","working"),("Settings","settings"),("Table Audit","table_audit")]
+    for i,(label,view) in enumerate(shortcuts):
+        if i%3==0:
+            cols = st.columns(3)
+        if cols[i%3].button(label,key="shortcut_"+view,width="stretch"):
+            if view == "table_audit":
+                go(view)
+            st.info(f"Open a project to access {label}.")
