@@ -108,3 +108,20 @@ def storage():
         if not Path(folder).is_dir():
             st.caption("Not configured or drive offline")
     st.info("Use a new installation to change storage. Existing folders are never replaced.")
+    from maintenance.manage import check, health
+    import subprocess
+    if st.button("Check installation"):
+        issues = health()
+        if not issues:
+            st.success("Dashboard files and Python module checks passed.")
+        for issue in issues:
+            st.warning(issue)
+    if st.button("Check GitHub for updates"):
+        try:
+            result = check()
+            st.info("Matches release channel." if result["same_revision"] else
+                    "Different revision on GitHub. Review the changes before installing.")
+            st.json(result)
+        except (OSError, subprocess.SubprocessError):
+            st.warning("Could not check GitHub. Check connectivity and the Git installation.")
+    st.caption("For updates and rollback see maintenance/README.md. Stop the dashboard first.")
